@@ -133,3 +133,19 @@ build provenance attestation. To check an archive:
 sha256sum -c SHA256SUMS
 gh attestation verify libkamak-<version>.tar.gz --repo aoreshkov/libkamak
 ```
+
+The archive can be rebuilt from the tag in a clone of the repository. This prints the checksum to
+compare with the one in `SHA256SUMS`:
+
+```sh
+git -c tar.umask=0002 archive --format=tar --prefix=libkamak-<version>/ v<version> \
+  | gzip -6 -n | sha256sum
+```
+
+This is the command the release workflow runs, with GNU gzip. If your gzip compresses differently,
+compare the uncompressed tar streams instead:
+
+```sh
+gzip -dc libkamak-<version>.tar.gz | sha256sum
+git -c tar.umask=0002 archive --format=tar --prefix=libkamak-<version>/ v<version> | sha256sum
+```
