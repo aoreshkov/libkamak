@@ -58,6 +58,7 @@ Conformance with the [MCP conformance suite](https://github.com/modelcontextprot
   `mkdir -p build/docs && doxygen docs/api/Doxyfile`.
 - [Deploying a libkamak HTTP server](docs/DEPLOYMENT.md) behind a reverse proxy.
 - [Versioning and compatibility](docs/VERSIONING.md).
+- [Packaging libkamak](docs/PACKAGING.md), for distribution and port maintainers.
 
 ## Building
 

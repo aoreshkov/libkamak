@@ -42,7 +42,8 @@ Developer Command Prompt. The build options are:
 | `KAMAK_WARNINGS_AS_ERRORS` | `OFF` | `-Werror` or `/WX`. |
 
 The HTTP server, the stdio transports and the OAuth loopback helper need no
-dependency and are always built.
+dependency and are always built. Distribution and port maintainers will find
+recommended settings in [Packaging libkamak](../PACKAGING.md).
 
 ## Using it from a project
 
