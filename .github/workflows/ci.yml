@@ -315,23 +315,34 @@ jobs:
     name: abi (libabigail)
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      ABI_CMAKE_ARGS: -G Ninja
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y ninja-build libcurl4-openssl-dev abigail-tools
-      - run: git fetch --no-tags --depth=1 origin "$BASE_SHA"
-      - name: ABI of the shared library against the base branch (report only before 1.0)
-        run: ABI_CMAKE_ARGS="-G Ninja" scripts/abi_check.sh "$BASE_SHA"
+      # The base commit, and the release tags: the newest release is the ABI baseline.
+      - run: git fetch --no-tags --depth=1 origin "$BASE_SHA" '+refs/tags/v*:refs/tags/v*'
+      - name: ABI against the base branch (report only)
+        run: |
+          set -o pipefail
+          scripts/abi_check.sh --report "$BASE_SHA" 2>&1 | tee "$RUNNER_TEMP/abi-base.txt"
+      - name: ABI against the latest release (fails an incompatible change that keeps the SONAME)
+        run: |
+          set -o pipefail
+          scripts/abi_check.sh --release 2>&1 | tee "$RUNNER_TEMP/abi-release.txt"
       - name: Report
         if: always()
         run: |
-          if [ -f build/abi/report.txt ]; then
-            { echo '### ABI report'; echo '```'; cat build/abi/report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          fi
+          for part in base:"the base branch" release:"the latest release"; do
+            f="$RUNNER_TEMP/abi-${part%%:*}.txt"
+            if [ -f "$f" ]; then
+              { echo "### ABI against ${part#*:}"; echo '```'; cat "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
 
   clang-tidy:
     runs-on: ubuntu-24.04

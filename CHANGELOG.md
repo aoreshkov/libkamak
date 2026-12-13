@@ -161,9 +161,9 @@ Migration notes for code written against earlier snapshots of `main`:
   resumption with a 4xx.
 - API reference: `doxygen docs/api/Doxyfile` builds it into `build/docs/html`. Every public
   declaration is documented, and CI fails on any Doxygen warning.
-- An ABI check in CI: `scripts/abi_check.sh` compares the shared library with the pull request's
-  base using libabigail. It reports changes before 1.0, and from 1.0 fails on an incompatible one
-  without a new major version.
+- An ABI check in CI: `scripts/abi_check.sh` compares the shared library with the latest release
+  using libabigail, and fails on an incompatible change that keeps the SONAME. It also reports the
+  changes against the pull request's base.
 - `kamak_task_options.max_tasks_per_principal`: how many tasks one caller may have at once, within
   `max_tasks` (off by default).
 - Examples: `stdio_client`, `http_server` (with OAuth bearer-token protection), `http_client`

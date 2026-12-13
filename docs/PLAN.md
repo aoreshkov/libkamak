@@ -1,6 +1,6 @@
 # MCP C SDK: Implementation Plan
 
-Status: draft v2, 2026-12-05 (owner decisions recorded in §11, last 2026-12-12). Progress (§12) updated 2026-12-12: P0–P4 verified in CI (P2's 24 CPU-hours of HTTP fuzzing reached 2026-12-12, with no findings); P5 implemented (the independent auth review remains); two whole-project reviews done and fixed; P6 done except recording the ABI baseline at the first release (Tasks extension, OpenTelemetry trace context, deprecation reporting, API review, per-feature examples, API reference and ABI check, external event loops, SSE stream replay, a user guide, the API reference on GitHub Pages); P7 not started.
+Status: draft v2, 2026-12-05 (owner decisions recorded in §11, last 2026-12-12). Progress (§12) updated 2026-12-13: P0–P4 verified in CI (P2's 24 CPU-hours of HTTP fuzzing reached 2026-12-12, with no findings); P5 implemented (the independent auth review remains); two whole-project reviews done and fixed; P6 done (Tasks extension, OpenTelemetry trace context, deprecation reporting, API review, per-feature examples, API reference and ABI check, external event loops, SSE stream replay, a user guide, the API reference on GitHub Pages, the ABI baseline check, which takes effect with the first release tag); P7 not started.
 Project: repo `libkamak` (github.com/aoreshkov/libkamak), library `libkamak`, CMake package `kamak`, licence Apache-2.0. Community implementation and candidate official SDK
 Target spec: **MCP 2026-07-28** (current), with dual-era support for **2025-11-25** (legacy)
 Target quality bar: **SEP-1730 Tier 2 at 1.0, then Tier 1**
@@ -581,7 +581,7 @@ Related prior art to study (not depend on) in P0: Espressif's ESP32 C SDK, for e
 - **Fuzzing**: `fuzz_server` and `fuzz_http` reach session paths (#12). New targets: `fuzz_oauth` (#26) and `fuzz_stdio` (#28). That makes nine targets, all in the nightly workflow and run for 2 minutes on every PR.
 - **CodeQL**: the alerts in library and example code are fixed (#33).
 
-### P6 (2026-12-09 to 2026-12-12): done except the ABI baseline
+### P6 (2026-12-09 to 2026-12-13): done
 
 - **Tasks extension** (`io.modelcontextprotocol/tasks`; #15, #17, #18):
   - Server: `kamak_server_options.tasks` turns it on, and tools opt in with `kamak_tool_def.task_support`.
@@ -624,8 +624,8 @@ Related prior art to study (not depend on) in P0: Espressif's ESP32 C SDK, for e
 - **API reference and ABI check** (#34):
   - `docs/api/Doxyfile` builds the reference from the public headers.
   - Any Doxygen warning, including an undocumented declaration, fails the `api docs` CI job. CI uses Doxygen 1.15.0, pinned by checksum.
-  - `scripts/abi_check.sh` compares the shared library with the PR base using libabigail's `abidiff`.
-  - The `abi` job only reports before 1.0. From 1.0 it fails an incompatible change without a major version bump (`docs/VERSIONING.md`).
+  - `scripts/abi_check.sh` compares the shared library with a base using libabigail's `abidiff`.
+  - **ABI baseline** (2026-12-13): the latest release tag `vX.Y.Z` at or below `project(VERSION)` (`--release`). The `abi` job fails an incompatible change against it that keeps the SONAME (`libkamak.so.0.<minor>` before 1.0, `libkamak.so.<major>` after), so such a change must raise the version in the same PR (`docs/VERSIONING.md`). It also reports the changes against the PR base. Until `v0.1.0` is tagged there is no baseline and the check passes.
 - **Hosted API reference**: the `pages` workflow publishes the reference of `main` to <https://aoreshkov.github.io/libkamak/> when a push changes `include/` or `docs/api/`, or by hand.
   - A build job without write permissions runs Doxygen and uploads the site; a deploy job with only `pages: write` and `id-token: write` deploys it through the `github-pages` environment, which accepts the default branch only. Pull requests never deploy; the `api docs` job still checks them.
   - Every page shows the branch and commit (`PROJECT_NUMBER` from `KAMAK_DOCS_VERSION`). Both workflows install Doxygen with `.github/scripts/install-doxygen.sh`, so they build with the same pinned release.
@@ -635,7 +635,6 @@ Related prior art to study (not depend on) in P0: Espressif's ESP32 C SDK, for e
   - Server conformance: all 50 scenarios of 2026-07-28 (196/196 checks) and all 33 of 2025-11-25 (80/80).
   - Client conformance: 50 of 50 scenario runs, auth included.
   - Coverage (llvm-cov, `src/`): 89.3% of lines (the gate is 85%), 98.4% of functions, 75.4% of branches.
-- **Still open in P6**: recording the ABI baseline at the first release.
 
 ### Next (as of 2026-12-12)
 
@@ -712,7 +711,7 @@ Related prior art to study (not depend on) in P0: Espressif's ESP32 C SDK, for e
 6. **SDK Working Group**: decided 2026-12-08, contact now (§11); clarified 2026-12-12. The owner writes and sends every message.
    - First contact, now: an introduction on the MCP Contributors Discord (`#introductions`), then technical posts in running threads where a C implementation adds evidence (`#conformance-testing-wg`, `#tasks-events-wg`, `#auth-ig`, `#transports-wg`, `#sdk-wg`). Findings go to GitHub as issues or PRs on the spec, the conformance suite or an SDK. The server's rules allow self-introduction only in `#introductions`, and no AI-written messages.
    - Not yet: a proposal for an official C SDK. Tier review applies to official SDKs with broader community adoption ([modelcontextprotocol#2814](https://github.com/modelcontextprotocol/modelcontextprotocol/issues/2814)), and adding an SDK needs SDK WG consensus and Core Maintainer approval. The proposal comes later, as an issue in `modelcontextprotocol/modelcontextprotocol`, with a sponsor from the maintainers and evidence of adoption: a release, packages, users and a second maintainer.
-7. **P6 remainder**: the ABI baseline at the first release. Done: the API reference on GitHub Pages, the user guide (#40), and the two items deferred from P4, the fd export for external event loops (#36) and server-side replay on `Last-Event-ID`, for response streams (#37) and the session's `GET` stream (#41).
+7. **P6**: done. The ABI baseline check (2026-12-13) takes effect when `v0.1.0` is tagged. Also done: the API reference on GitHub Pages, the user guide (#40), and the two items deferred from P4, the fd export for external event loops (#36) and server-side replay on `Last-Event-ID`, for response streams (#37) and the session's `GET` stream (#41).
 8. **P7 (1.0)**:
    - API freeze.
    - OSS-Fuzz onboarding.
