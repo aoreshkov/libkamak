@@ -2,7 +2,7 @@
 
 Notes for distribution and port maintainers. libkamak has not been released yet. Before 1.0,
 every minor release may break the ABI and changes the SONAME (`libkamak.so.0.<minor>`); see
-[VERSIONING.md](VERSIONING.md). Distributions that ship a runtime package per SONAME may prefer to
+[VERSIONING.md](../VERSIONING.md). Distributions that ship a runtime package per SONAME may prefer to
 wait for 1.0.
 
 ## Configuring
@@ -111,7 +111,7 @@ On Windows, install each variant into its own prefix, because `kamak/config.h` d
 | Component | Version | In the binary | Replaceable |
 |---|---|---|---|
 | yyjson | 0.13.0 | yes, with internal linkage | `KAMAK_USE_SYSTEM_YYJSON=ON` (0.10.0 or later) |
-| Monocypher | 4.0.3 | yes, symbols renamed to `kamak__crypto_*` | no; see [why](DEPENDENCIES.md#why-monocypher-is-bundled) |
+| Monocypher | 4.0.3 | yes, symbols renamed to `kamak__crypto_*` | no; see [why](../DEPENDENCY_POLICY.md#why-monocypher-is-bundled) |
 | utest.h | pinned commit | no, tests only | not needed |
 
 - **Pinned commits** of all three are listed in [third_party/README.md](../third_party/README.md),

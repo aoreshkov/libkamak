@@ -13,7 +13,7 @@ body:
     id: proposal
     attributes:
       label: Proposed API or behaviour
-      description: A header sketch helps. Note any effect on ABI stability (see docs/VERSIONING.md).
+      description: A header sketch helps. Note any effect on ABI stability (see VERSIONING.md).
     validations:
       required: true
   - type: input

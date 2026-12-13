@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/), and this project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described in
-[docs/VERSIONING.md](docs/VERSIONING.md). Before 1.0, any minor release may break the API or ABI.
+[VERSIONING.md](VERSIONING.md). Before 1.0, any minor release may break the API or ABI.
 
 ## [Unreleased]
 
@@ -139,6 +139,10 @@ Migration notes for code written against earlier snapshots of `main`:
 
 ### Added
 
+- `ROADMAP.md`: the path to 1.0 and the SDK tiers (SEP-1730), with the status of each specification
+  component. `VERSIONING.md` and `DEPENDENCY_POLICY.md` move from `docs/` to the top level, where
+  the MCP SDKs keep them. `CONTRIBUTING.md` describes the triage labels and the response targets,
+  and `scripts/labels.sh` creates the labels.
 - `KAMAK_USE_SYSTEM_YYJSON` (default `OFF`), for distributions: builds the JSON backend against an
   installed yyjson 0.10.0 or later, found through its CMake package or pkg-config, instead of the
   bundled copy. A static library built this way names yyjson in `kamakConfig.cmake` and in

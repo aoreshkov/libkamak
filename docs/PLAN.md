@@ -1,6 +1,6 @@
 # MCP C SDK: Implementation Plan
 
-Status: draft v2, 2026-12-05 (owner decisions recorded in §11, last 2026-12-12). Progress (§12) updated 2026-12-13: P0–P4 verified in CI (P2's 24 CPU-hours of HTTP fuzzing reached 2026-12-12, with no findings); P5 implemented (the independent auth review remains); two whole-project reviews done and fixed; P6 done (Tasks extension, OpenTelemetry trace context, deprecation reporting, API review, per-feature examples, API reference and ABI check, external event loops, SSE stream replay, a user guide, the API reference on GitHub Pages, the ABI baseline check, which takes effect with the first release tag); P7 not started.
+Status: draft v2, 2026-12-05 (owner decisions recorded in §11, last 2026-12-12). Progress (§12) updated 2026-12-13: P0–P4 verified in CI (P2's 24 CPU-hours of HTTP fuzzing reached 2026-12-12, with no findings); P5 implemented (the independent auth review remains); two whole-project reviews done and fixed; P6 done (Tasks extension, OpenTelemetry trace context, deprecation reporting, API review, per-feature examples, API reference and ABI check, external event loops, SSE stream replay, a user guide, the API reference on GitHub Pages, the ABI baseline check, which takes effect with the first release tag); P7 started (ROADMAP.md, triage labels and response targets).
 Project: repo `libkamak` (github.com/aoreshkov/libkamak), library `libkamak`, CMake package `kamak`, licence Apache-2.0. Community implementation and candidate official SDK
 Target spec: **MCP 2026-07-28** (current), with dual-era support for **2025-11-25** (legacy)
 Target quality bar: **SEP-1730 Tier 2 at 1.0, then Tier 1**
@@ -335,7 +335,7 @@ libkamak/                    (renamed to modelcontextprotocol/c-sdk if adopted; 
 │   ├─ hello_stdio_server/  weather_http_server/  mrtr_elicitation/  oauth_client/
 ├─ tests/ (unit/, wire/ golden JSON, schema/ validator harness, interop/ vs the TypeScript SDK)
 ├─ fuzz/ (jsonrpc, meta, http1_request, http_headers, sse, base64_sentinel, uritemplate, oauth_metadata, state_unseal)
-├─ docs/ (PLAN.md, guide/ (Markdown → site), api/ (Doxygen), ROADMAP.md, DEPENDENCIES.md, VERSIONING.md)
+├─ docs/ (PLAN.md, guide/ (Markdown → site), api/ (Doxygen)); ROADMAP.md, DEPENDENCY_POLICY.md and VERSIONING.md at the top level
 ├─ conformance-baseline.yml
 └─ .github/workflows/ (ci, sanitizers, fuzz, conformance, codeql, scorecard, release)
 ```
@@ -625,7 +625,7 @@ Related prior art to study (not depend on) in P0: Espressif's ESP32 C SDK, for e
   - `docs/api/Doxyfile` builds the reference from the public headers.
   - Any Doxygen warning, including an undocumented declaration, fails the `api docs` CI job. CI uses Doxygen 1.15.0, pinned by checksum.
   - `scripts/abi_check.sh` compares the shared library with a base using libabigail's `abidiff`.
-  - **ABI baseline** (2026-12-13): the latest release tag `vX.Y.Z` at or below `project(VERSION)` (`--release`). The `abi` job fails an incompatible change against it that keeps the SONAME (`libkamak.so.0.<minor>` before 1.0, `libkamak.so.<major>` after), so such a change must raise the version in the same PR (`docs/VERSIONING.md`). It also reports the changes against the PR base. Until `v0.1.0` is tagged there is no baseline and the check passes.
+  - **ABI baseline** (2026-12-13): the latest release tag `vX.Y.Z` at or below `project(VERSION)` (`--release`). The `abi` job fails an incompatible change against it that keeps the SONAME (`libkamak.so.0.<minor>` before 1.0, `libkamak.so.<major>` after), so such a change must raise the version in the same PR (`VERSIONING.md`). It also reports the changes against the PR base. Until `v0.1.0` is tagged there is no baseline and the check passes.
 - **Hosted API reference**: the `pages` workflow publishes the reference of `main` to <https://aoreshkov.github.io/libkamak/> when a push changes `include/` or `docs/api/`, or by hand.
   - A build job without write permissions runs Doxygen and uploads the site; a deploy job with only `pages: write` and `id-token: write` deploys it through the `github-pages` environment, which accepts the default branch only. Pull requests never deploy; the `api docs` job still checks them.
   - Every page shows the branch and commit (`PROJECT_NUMBER` from `KAMAK_DOCS_VERSION`). Both workflows install Doxygen with `.github/scripts/install-doxygen.sh`, so they build with the same pinned release.
@@ -700,7 +700,7 @@ Related prior art to study (not depend on) in P0: Espressif's ESP32 C SDK, for e
        - Loopback helper: new connections replace silent ones when every slot is busy, and a request followed at once by a FIN is parsed.
        - The `xdg-open` lookup happens before spawning.
        - Wake pair: no double close on failure, and on Windows the accepted peer is checked.
-       - Every entry point reads only `struct_size` bytes of a public struct. A struct newer than the library gets `KAMAK_ERR_UNSUPPORTED`, as `docs/VERSIONING.md` promises; before, all but the JSON limits returned `KAMAK_ERR_INVALID_ARGUMENT`.
+       - Every entry point reads only `struct_size` bytes of a public struct. A struct newer than the library gets `KAMAK_ERR_UNSUPPORTED`, as `VERSIONING.md` promises; before, all but the JSON limits returned `KAMAK_ERR_INVALID_ARGUMENT`.
      - Tests added for each fix. All presets, clang-tidy and clang-format are clean. Conformance against ASan: server 80/80, client 50/50 scenario runs.
      - The findings report stays private.
    - Brief for the independent reviewer: `docs/AUTH-REVIEW.md` (scope, design, threat model, questions, known limits, how to build and test).
@@ -715,12 +715,10 @@ Related prior art to study (not depend on) in P0: Espressif's ESP32 C SDK, for e
 8. **P7 (1.0)**:
    - API freeze.
    - OSS-Fuzz onboarding.
-   - Sigstore-signed releases and an SBOM.
-   - A published ROADMAP, issue labels and SLAs.
-   - A tier-check run.
+   - Sigstore-signed releases and an SBOM. The source archive is attested since #49; the SBOM is open.
+   - Published ROADMAP, issue labels and response targets: done 2026-12-13. `ROADMAP.md` has the tier self-assessment and a status per specification component. `VERSIONING.md` and `DEPENDENCY_POLICY.md` moved to the top level, the paths the conformance suite's `tier-check` and the MCP SDKs use. `CONTRIBUTING.md` lists the labels with the tiering policy's descriptions and the Tier 1 targets (triage in 2 business days, `P0` fixed in 7 days). `scripts/labels.sh` creates the labels; the owner runs it. The bug form sets only the type label, so that a status label marks a maintainer's triage.
+   - A tier-check run. Notes from reading `tier-check` (conformance 0.2.0-alpha.12): it requires the labels above, counts an issue as triaged once it has any label, needs a non-draft, non-prerelease release ≥ 1.0 for `stable_release`, and fails `spec_tracking` (a Tier 1 blocker) when the first release after a spec release comes more than 30 days later. That holds for 2026-07-28 until the next revision.
    - Then the Tier 2 application.
-
-   `docs/VERSIONING.md` and `docs/DEPENDENCIES.md` already exist.
 9. **Repository settings (owner)**: OpenSSF Scorecard also scores the following:
    - the OpenSSF Best Practices badge;
    - branch protection or a ruleset on `main`;

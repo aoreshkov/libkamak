@@ -56,5 +56,5 @@ specification's deprecation window, and are removed only in a major release.
 
 ## Breaking-change process
 
-Breaking changes need an issue labelled `breaking`, a migration note in [`CHANGELOG.md`](../CHANGELOG.md), and, after 1.0,
+Breaking changes need an issue labelled `breaking`, a migration note in [`CHANGELOG.md`](CHANGELOG.md), and, after 1.0,
 one minor release in which the old API is deprecated before it is removed.

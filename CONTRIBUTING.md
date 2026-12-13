@@ -52,8 +52,29 @@ so it can be proposed as an official SDK later.
 
 ## Issue triage
 
-Labels follow the MCP SDK tiering policy (SEP-1730):
+Labels follow the [issue triage labels](https://modelcontextprotocol.io/community/sdk-tiers#issue-triage-labels)
+of the MCP SDK tiering policy (SEP-1730). `scripts/labels.sh` creates them on the repository.
 
-- type: `bug`, `enhancement`, `question`
-- status: `needs confirmation`, `needs repro`, `ready for work`, `good first issue`, `help wanted`
-- priority: `P0` to `P3`. `P0` means a security issue with CVSS ≥ 7, or a failure that blocks connection, message exchange or core primitives.
+- **Type**, one per issue: `bug`, `enhancement`, `question`. The issue form sets it.
+- **Status**, one per issue, set by a maintainer:
+  - `needs confirmation`: unclear if still relevant;
+  - `needs repro`: not enough information to reproduce;
+  - `ready for work`: enough information to start;
+  - `good first issue`: good for newcomers;
+  - `help wanted`: contributions welcome from those familiar with the code.
+- **Priority**, only if actionable:
+  - `P0`, critical: a security vulnerability with a CVSS score of 7.0 or more, or a failure that
+    prevents connecting, exchanging messages or using tools, resources or prompts;
+  - `P1`: a significant bug affecting many users;
+  - `P2`: a moderate issue, or a valuable feature request;
+  - `P3`: a nice to have, or a rare edge case.
+- `breaking`: the change breaks the API or ABI ([VERSIONING.md](VERSIONING.md#breaking-change-process)).
+
+Response targets, the Tier 1 values:
+
+| Step | Target |
+|---|---|
+| Triage: a status label, a priority if actionable, and a decision whether the issue is valid | 2 business days |
+| Fix a `P0` issue (`P0` label to close) | 7 days |
+
+Security issues are reported privately, with the same targets ([SECURITY.md](SECURITY.md)).
