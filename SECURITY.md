@@ -4,9 +4,10 @@
 
 | Version | Supported |
 |---|---|
-| `main` | yes (no release yet; the first will be 0.1.0) |
+| `0.1.x` | yes |
+| `main` | yes |
 
-Once releases exist, security fixes go to the latest minor release line only. Before 1.0, upgrade
+Security fixes go to the latest minor release line only. Before 1.0, upgrade
 to the newest 0.y.z release to receive fixes.
 
 ## Reporting a vulnerability
