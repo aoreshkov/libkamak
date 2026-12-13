@@ -139,6 +139,8 @@ Migration notes for code written against earlier snapshots of `main`:
 
 ### Added
 
+- A [threat model](docs/THREAT-MODEL.md): what libkamak trusts, the attackers it defends against
+  and how, what the application must do itself, and the accepted risks.
 - Each release carries an SPDX 2.3 SBOM, `libkamak-<version>.spdx.json`, attested for the source
   archive like its provenance. It lists the bundled code, the specification files the tests use and
   the optional libcurl. `scripts/release_assets.sh` creates the archive, the SBOM and `SHA256SUMS`
