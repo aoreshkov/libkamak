@@ -9,7 +9,7 @@
 # release tag vX.Y.Z whose version is not above the working tree's project(VERSION). Without such
 # a tag there is nothing to compare, and the script exits 0. Fetch the tags first.
 # An incompatible change needs a new SONAME, which project(VERSION) sets: libkamak.so.0.<minor>
-# before 1.0, libkamak.so.<major> from 1.0 (docs/VERSIONING.md).
+# before 1.0, libkamak.so.<major> from 1.0 (VERSIONING.md).
 # Builds both into build/abi/ (RelWithDebInfo, so the library has the DWARF abidiff reads),
 # prints the report and writes it to build/abi/report.txt. Exit status:
 #   0  no change, compatible changes only, or incompatible changes with a new SONAME

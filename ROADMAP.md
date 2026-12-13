@@ -1,0 +1,98 @@
+# Roadmap
+
+libkamak aims at the [SDK tiers](https://modelcontextprotocol.io/community/sdk-tiers) bar of the
+Model Context Protocol (SEP-1730): Tier 2 at 1.0, then Tier 1. Tiers are assigned to official SDKs
+only, and libkamak is a community implementation, so the table below is a self-assessment against
+that bar. The detailed plan and its history are in [docs/PLAN.md](docs/PLAN.md).
+
+Updated 2026-12-13.
+
+## Tier requirements
+
+| Requirement | Tier 2 | Tier 1 | libkamak today |
+|---|---|---|---|
+| Conformance tests | 80% | 100% | 100% on `main` for both revisions it targets (see [below](#conformance)) |
+| New protocol features | within 6 months | before the spec release | 2026-07-28 is implemented; it landed after that revision's release. The next revision: see [Toward Tier 1](#toward-tier-1) |
+| Issue triage | within a month | within 2 business days | Target: 2 business days ([CONTRIBUTING.md](CONTRIBUTING.md#issue-triage)) |
+| Critical bug (`P0`) resolution | within two weeks | within 7 days | Target: 7 days. No `P0` issue so far |
+| Stable release | at least one | with clear versioning | Not yet: 0.1.0 comes first, 1.0 at the end of [P7](#before-10). Versioning and the breaking-change policy: [VERSIONING.md](VERSIONING.md), with the ABI checked in CI |
+| Documentation | core features | every feature, with examples | The [user guide](docs/guide/README.md) covers every feature, every public declaration is documented in the [API reference](https://aoreshkov.github.io/libkamak/), and each feature area has a runnable example in [examples/](examples/) |
+| Dependency policy | published | published | [DEPENDENCY_POLICY.md](DEPENDENCY_POLICY.md), Dependabot for GitHub Actions and npm |
+| Roadmap | plan toward Tier 1 | published | this document |
+
+### Conformance
+
+CI runs the [conformance suite](https://github.com/modelcontextprotocol/conformance) on every pull
+request and every push to `main` (jobs `conformance` and `conformance-client`). Known failures would
+be listed in `tests/conformance/conformance-baseline.yml`; the list is empty.
+
+| Revision | Server | Client |
+|---|---|---|
+| 2026-07-28 | 50/50 scenarios, the Tasks extension's included | 7/7 core, 25/25 authorization |
+| 2025-11-25 | 33/33 scenarios | 4/4 core, 14/14 authorization |
+
+## Specification components
+
+Every non-experimental component of the two revisions, optional capabilities included:
+
+| Component | Status |
+|---|---|
+| Lifecycle: `server/discover` (2026-07-28); `initialize` and sessions (2025-11-25), on the same server | done |
+| Transports: stdio; Streamable HTTP server (framework-neutral adapter and built-in HTTP/1.1 server) and client (libcurl); SSE resumption on both sides | done |
+| Client fallback to HTTP+SSE (2024-11-05) servers | done (deprecated by the specification) |
+| Tools, resources and resource templates, prompts, completion | done |
+| Resource subscriptions: `subscriptions/listen` (2026-07-28), `resources/subscribe` (2025-11-25); list-changed notifications | done |
+| Elicitation (form and URL mode) | done |
+| Sampling, roots, logging | done (deprecated by the specification; reported at compile and run time) |
+| Input requests: multi round-trip requests (2026-07-28), server-to-client requests (2025-11-25) | done |
+| Progress, cancellation, pagination, `ping` (2025-11-25), `_meta`, trace context | done |
+| Authorization: protected resource side (metadata, Bearer challenges, a verify callback); OAuth 2.1 client (discovery, PKCE, CIMD, Dynamic Client Registration, step-up, refresh) | done; independent review pending |
+| Deprecated features surfaced to users ([Tier 1 obligation](https://modelcontextprotocol.io/community/feature-lifecycle)) | done |
+| Tasks extension (`io.modelcontextprotocol/tasks`; not required for any tier) | done |
+
+## Milestones
+
+### 0.1.0: first pre-release
+
+- Tag `v0.1.0`. The release workflow builds and tests the source archive, attests its provenance
+  and drafts the GitHub release.
+- From then on, CI checks every pull request's ABI against the latest release.
+
+### Before 1.0
+
+Phase P7 of the plan:
+
+- An independent review of the authorization code (brief: [docs/AUTH-REVIEW.md](docs/AUTH-REVIEW.md)).
+- A written threat model ([SECURITY.md](SECURITY.md)).
+- OSS-Fuzz onboarding for the nine fuzz targets in [fuzz/](fuzz/).
+- An SPDX SBOM with every release, attested like the source archive.
+- The issue labels of the tiering policy on the repository, and triage against the targets in
+  [CONTRIBUTING.md](CONTRIBUTING.md#issue-triage).
+- An API freeze. From 1.0, changes follow [VERSIONING.md](VERSIONING.md).
+- A run of the conformance suite's `tier-check`, published with the release.
+
+### 1.0
+
+The first stable release, meeting the Tier 2 bar. A tier request needs an official SDK, so it
+follows the adoption steps in [docs/PLAN.md](docs/PLAN.md) (§12, Next, item 6).
+
+### Toward Tier 1
+
+- **Next specification revision.** Implement accepted SEPs as they are finalised, so that support
+  ships before the revision's release. Run the revision's conformance scenarios in CI, without
+  gating, as soon as the suite has them. Release within 30 days of the specification release.
+- **Response times.** Triage within 2 business days and `P0` fixes within 7 days, measured by
+  `tier-check` over time.
+- **A second maintainer** ([MAINTAINERS.md](MAINTAINERS.md)), so that the response times do not
+  depend on one person.
+
+## Not planned for 1.0
+
+- TLS or HTTP/2 in the built-in HTTP server, which is meant to run behind a reverse proxy
+  ([docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)).
+- The HTTP+SSE (2024-11-05) transport on the server side.
+- JWT and JWKS validation (tokens are checked by a callback), and JSON Schema validation of tool
+  arguments (a hook).
+- A freestanding or RTOS build. The protocol core makes no OS calls, which CI checks, so a port
+  stays possible.
+- MCP Apps and other optional extensions apart from Tasks.

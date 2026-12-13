@@ -1,6 +1,6 @@
 name: Bug report
 description: Something in libkamak does not work as documented.
-labels: [bug, needs confirmation]
+labels: [bug]
 body:
   - type: markdown
     attributes:

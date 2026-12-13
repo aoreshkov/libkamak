@@ -12,10 +12,10 @@ Rules:
   (see `src/core/json_yyjson.c`), never by editing vendored sources.
 - yyjson is compiled with internal linkage, so it never clashes with an application's own copy.
   Distributions can use an installed yyjson instead (`KAMAK_USE_SYSTEM_YYJSON`, see
-  [docs/DEPENDENCIES.md](../docs/DEPENDENCIES.md)).
+  [DEPENDENCY_POLICY.md](../DEPENDENCY_POLICY.md)).
 - Monocypher is compiled into `src/core/crypto_monocypher.c` with every external symbol renamed
   to `kamak__crypto_*` by `src/core/monocypher_prefix.h`, regenerated with
   `cmake -P scripts/gen_monocypher_prefix.cmake` after an update. Why it stays bundled is in
-  [docs/DEPENDENCIES.md](../docs/DEPENDENCIES.md#why-monocypher-is-bundled).
-- Updates follow [docs/DEPENDENCIES.md](../docs/DEPENDENCIES.md): bump in a dedicated PR,
+  [DEPENDENCY_POLICY.md](../DEPENDENCY_POLICY.md#why-monocypher-is-bundled).
+- Updates follow [DEPENDENCY_POLICY.md](../DEPENDENCY_POLICY.md): bump in a dedicated PR,
   update this table and `NOTICE`, and run the full sanitizer and fuzz matrix.

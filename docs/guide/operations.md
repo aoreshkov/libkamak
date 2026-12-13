@@ -204,7 +204,7 @@ use instead.
   the version of the headers.
 - libkamak follows Semantic Versioning. Before 1.0 a minor release may change
   the API; from 1.0 only a major release does. See
-  [Versioning and compatibility](../VERSIONING.md), which also explains how
+  [Versioning and compatibility](../../VERSIONING.md), which also explains how
   the `struct_size` of option structs keeps programs working across
   releases.
 - `kamak_protocol_version_era()` classifies a protocol version, and

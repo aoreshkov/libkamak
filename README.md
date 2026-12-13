@@ -6,9 +6,9 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 > [!IMPORTANT]
-> **Status: pre-alpha, no release yet.** Phases P0 to P4 of the [roadmap](docs/PLAN.md#9-phased-roadmap)
-> are done. Authorization (P5) is implemented and awaits a third-party review. P6 is done except
-> recording the ABI baseline at the first release. Community implementation of the
+> **Status: pre-alpha, no release yet.** Phases P0 to P4 and P6 of the [plan](docs/PLAN.md#9-phased-roadmap)
+> are done. Authorization (P5) is implemented and awaits a third-party review. What remains before
+> 1.0 is in the [roadmap](ROADMAP.md). Community implementation of the
 > [Model Context Protocol](https://modelcontextprotocol.io). Not an official MCP SDK.
 > APIs will change until 1.0.
 
@@ -57,7 +57,8 @@ Conformance with the [MCP conformance suite](https://github.com/modelcontextprot
   documented in its header. To build it locally into `build/docs/html`:
   `mkdir -p build/docs && doxygen docs/api/Doxyfile`.
 - [Deploying a libkamak HTTP server](docs/DEPLOYMENT.md) behind a reverse proxy.
-- [Versioning and compatibility](docs/VERSIONING.md).
+- [Versioning and compatibility](VERSIONING.md) and the [dependency policy](DEPENDENCY_POLICY.md).
+- [Roadmap](ROADMAP.md) to 1.0 and the SDK tiers.
 - [Packaging libkamak](docs/PACKAGING.md), for distribution and port maintainers.
 
 ## Building
