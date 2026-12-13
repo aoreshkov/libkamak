@@ -8,7 +8,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
 
 ## [Unreleased]
 
-Nothing has been released yet. The first release will be 0.1.0.
+## [0.1.0] - 2026-12-13
+
+The first release. It supports the MCP protocol revisions `2026-07-28` and `2025-11-25`.
 
 ### Changed
 
@@ -313,4 +315,5 @@ Migration notes for code written against earlier snapshots of `main`:
   which also resolves under a multiarch libdir such as `lib/x86_64-linux-gnu`. A static install
   links libm by name, not by a host path.
 
-[Unreleased]: https://github.com/aoreshkov/libkamak/commits/main
+[Unreleased]: https://github.com/aoreshkov/libkamak/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/aoreshkov/libkamak/releases/tag/v0.1.0
