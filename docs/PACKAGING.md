@@ -126,13 +126,21 @@ On Windows, install each variant into its own prefix, because `kamak/config.h` d
 
 ## Release archives
 
-Each release has a source archive `libkamak-<version>.tar.gz`, a `SHA256SUMS` file and a signed
-build provenance attestation. To check an archive:
+Each release has a source archive `libkamak-<version>.tar.gz`, an SPDX 2.3 SBOM
+`libkamak-<version>.spdx.json`, a `SHA256SUMS` file covering both, and two signed attestations for
+the archive: its build provenance and the SBOM. To check an archive:
 
 ```sh
 sha256sum -c SHA256SUMS
 gh attestation verify libkamak-<version>.tar.gz --repo aoreshkov/libkamak
+gh attestation verify libkamak-<version>.tar.gz --repo aoreshkov/libkamak \
+  --predicate-type https://spdx.dev/Document/v2.3
 ```
+
+The SBOM lists the bundled code with its upstream commit, version, licence and package URL, the
+specification files the tests use, and libcurl as an optional system dependency. It describes the
+archive, not a build: a build with `KAMAK_USE_SYSTEM_YYJSON=ON` does not contain the bundled yyjson.
+`scripts/sbom.cmake` generates it from `third_party/README.md` and `spec/VERSIONS`.
 
 The archive can be rebuilt from the tag in a clone of the repository. This prints the checksum to
 compare with the one in `SHA256SUMS`:
@@ -142,10 +150,14 @@ git -c tar.umask=0002 archive --format=tar --prefix=libkamak-<version>/ v<versio
   | gzip -6 -n | sha256sum
 ```
 
-This is the command the release workflow runs, with GNU gzip. If your gzip compresses differently,
+This is the command the release workflow runs (`scripts/release_assets.sh`), with GNU gzip. If your gzip compresses differently,
 compare the uncompressed tar streams instead:
 
 ```sh
 gzip -dc libkamak-<version>.tar.gz | sha256sum
 git -c tar.umask=0002 archive --format=tar --prefix=libkamak-<version>/ v<version> | sha256sum
 ```
+
+`scripts/release_assets.sh <dir>`, run in a clone with the tag checked out, writes all three files
+as the release workflow does, so `<dir>/SHA256SUMS` should match the published one. The SBOM
+records the archive's checksum, so it matches only where the archive does.

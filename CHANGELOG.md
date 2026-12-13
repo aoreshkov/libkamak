@@ -139,6 +139,10 @@ Migration notes for code written against earlier snapshots of `main`:
 
 ### Added
 
+- Each release carries an SPDX 2.3 SBOM, `libkamak-<version>.spdx.json`, attested for the source
+  archive like its provenance. It lists the bundled code, the specification files the tests use and
+  the optional libcurl. `scripts/release_assets.sh` creates the archive, the SBOM and `SHA256SUMS`
+  reproducibly. See [docs/PACKAGING.md](docs/PACKAGING.md#release-archives).
 - `ROADMAP.md`: the path to 1.0 and the SDK tiers (SEP-1730), with the status of each specification
   component. `VERSIONING.md` and `DEPENDENCY_POLICY.md` move from `docs/` to the top level, where
   the MCP SDKs keep them. `CONTRIBUTING.md` describes the triage labels and the response targets,

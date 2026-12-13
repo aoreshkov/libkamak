@@ -19,3 +19,7 @@ Rules:
   [DEPENDENCY_POLICY.md](../DEPENDENCY_POLICY.md#why-monocypher-is-bundled).
 - Updates follow [DEPENDENCY_POLICY.md](../DEPENDENCY_POLICY.md): bump in a dedicated PR,
   update this table and `NOTICE`, and run the full sanitizer and fuzz matrix.
+- The release SBOM is generated from this table (`scripts/sbom.cmake`), so keep its format: a
+  GitHub link, a version (or a branch name), the full commit, an SPDX licence expression with
+  `or` for a choice (and `(we use X)` for the one taken), and in the last column `library ...` or
+  `... tests only`. The `sbom` test fails on a row it cannot read.

@@ -40,6 +40,12 @@ jobs:
       - run: cmake --preset ${{ matrix.preset }}
       - run: cmake --build --preset ${{ matrix.preset }}
       - run: ctest --preset ${{ matrix.preset }}
+      - name: Release assets, as the release workflow creates them
+        if: matrix.cc == 'gcc' && matrix.preset == 'release'
+        run: |
+          scripts/release_assets.sh build/dist
+          (cd build/dist && sha256sum -c SHA256SUMS)
+          python3 -I -m json.tool build/dist/libkamak-*.spdx.json > /dev/null
 
   linux-32bit:
     name: linux gcc 32-bit (i686)
