@@ -31,6 +31,6 @@ Advisories, with a CVE where applicable.
 ## Scope
 
 All code in this repository, including vendored dependencies as built by this project.
-A written threat model is planned for the 1.0 release. Until then, see the
-[security properties](docs/DEPLOYMENT.md#security-properties) of the HTTP server and what a
-reverse proxy in front of it must enforce.
+The [threat model](docs/THREAT-MODEL.md) lists what libkamak trusts, what it defends against and
+what it leaves to the application, including what a reverse proxy in front of the built-in HTTP
+server must enforce.

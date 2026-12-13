@@ -57,6 +57,7 @@ Conformance with the [MCP conformance suite](https://github.com/modelcontextprot
   documented in its header. To build it locally into `build/docs/html`:
   `mkdir -p build/docs && doxygen docs/api/Doxyfile`.
 - [Deploying a libkamak HTTP server](docs/DEPLOYMENT.md) behind a reverse proxy.
+- [Threat model](docs/THREAT-MODEL.md): what libkamak trusts and defends against.
 - [Versioning and compatibility](VERSIONING.md) and the [dependency policy](DEPENDENCY_POLICY.md).
 - [Roadmap](ROADMAP.md) to 1.0 and the SDK tiers.
 - [Packaging libkamak](docs/PACKAGING.md), for distribution and port maintainers.

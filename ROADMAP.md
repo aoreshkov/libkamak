@@ -63,7 +63,6 @@ Every non-experimental component of the two revisions, optional capabilities inc
 Phase P7 of the plan:
 
 - An independent review of the authorization code (brief: [docs/AUTH-REVIEW.md](docs/AUTH-REVIEW.md)).
-- A written threat model ([SECURITY.md](SECURITY.md)).
 - OSS-Fuzz onboarding for the nine fuzz targets in [fuzz/](fuzz/).
 - Triage against the targets in [CONTRIBUTING.md](CONTRIBUTING.md#issue-triage), with the issue
   labels of the tiering policy (on the repository since 2026-12-13).
