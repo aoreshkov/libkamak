@@ -31,8 +31,9 @@ so it can be proposed as an official SDK later.
    Every public declaration needs a Doxygen comment: `mkdir -p build/docs && doxygen docs/api/Doxyfile` must finish
    without a warning (CI pins Doxygen 1.15.0, in `.github/scripts/install-doxygen.sh`). After a
    merge, the `pages` workflow publishes the reference of `main` to
-   <https://aoreshkov.github.io/libkamak/>. To compare the ABI with `main` as CI does
-   (libabigail's `abidiff`): `scripts/abi_check.sh origin/main`.
+   <https://aoreshkov.github.io/libkamak/>. To check the ABI as CI does (libabigail's
+   `abidiff`): `git fetch --tags && scripts/abi_check.sh --release` compares with the latest
+   release, and `scripts/abi_check.sh --report origin/main` lists the changes against `main`.
    A change that users see also updates the [user guide](docs/guide/README.md). Its C blocks are
    compiled with the tests (target `kamak_guide_snippets`): each chapter's blocks form one C file,
    so they hold declarations and definitions only.

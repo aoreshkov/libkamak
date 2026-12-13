@@ -8,5 +8,5 @@
 - [ ] Unit tests added or updated; a fuzz target for any new parser of untrusted input
 - [ ] `ctest --preset dev` and `ctest --preset asan` pass locally
 - [ ] `clang-format` applied
-- [ ] Public headers document pointer ownership; no ABI break, or the break is labelled `breaking`
+- [ ] Public headers document pointer ownership; no ABI break against the latest release, or `project(VERSION)` raised to a new SONAME and the PR labelled `breaking`
 - [ ] `CHANGELOG.md` updated under `Unreleased` for user-visible changes
