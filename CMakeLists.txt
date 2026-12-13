@@ -18,8 +18,11 @@ option(KAMAK_ENABLE_HARDENING "Enable compiler/linker hardening flags" ON)
 option(KAMAK_ENABLE_COVERAGE "Instrument for coverage (GCC/Clang)" OFF)
 option(KAMAK_INSTALL "Generate install rules" ${KAMAK_IS_TOP_LEVEL})
 set(KAMAK_SANITIZE "" CACHE STRING "Semicolon list of sanitizers: address;undefined | thread | memory")
-set(KAMAK_FUZZ_ENGINE "standalone" CACHE STRING "Fuzz driver: libfuzzer (Clang) or standalone (replay files)")
-set_property(CACHE KAMAK_FUZZ_ENGINE PROPERTY STRINGS libfuzzer standalone)
+set(KAMAK_FUZZ_ENGINE "standalone" CACHE STRING
+  "Fuzz driver: libfuzzer (Clang), standalone (replay files) or external (KAMAK_FUZZ_LINK_FLAGS)")
+set_property(CACHE KAMAK_FUZZ_ENGINE PROPERTY STRINGS libfuzzer standalone external)
+set(KAMAK_FUZZ_LINK_FLAGS "" CACHE STRING
+  "With KAMAK_FUZZ_ENGINE=external: link flags for the engine (OSS-Fuzz: $LIB_FUZZING_ENGINE)")
 set(KAMAK_WITH_CURL "AUTO" CACHE STRING "Streamable HTTP client on libcurl: AUTO, ON or OFF")
 set_property(CACHE KAMAK_WITH_CURL PROPERTY STRINGS AUTO ON OFF)
 option(KAMAK_USE_SYSTEM_YYJSON "Build the JSON backend against an installed yyjson instead of the bundled copy" OFF)

@@ -8,6 +8,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
 
 ## [Unreleased]
 
+### Added
+
+- An OSS-Fuzz build ([fuzz/oss-fuzz/](fuzz/oss-fuzz/README.md)) and the build option
+  `KAMAK_FUZZ_ENGINE=external`, which builds the fuzz targets with the environment's flags and
+  links the fuzzing engine given in `KAMAK_FUZZ_LINK_FLAGS`.
+
 ## [0.1.0] - 2026-12-13
 
 The first release. It supports the MCP protocol revisions `2026-07-28` and `2025-11-25`.

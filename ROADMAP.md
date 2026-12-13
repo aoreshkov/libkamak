@@ -64,7 +64,9 @@ Every non-experimental component of the two revisions, optional capabilities inc
 Phase P7 of the plan:
 
 - An independent review of the authorization code (brief: [docs/AUTH-REVIEW.md](docs/AUTH-REVIEW.md)).
-- OSS-Fuzz onboarding for the nine fuzz targets in [fuzz/](fuzz/).
+- OSS-Fuzz onboarding for the nine fuzz targets in [fuzz/](fuzz/). The build script and the
+  project files are ready ([fuzz/oss-fuzz/](fuzz/oss-fuzz/README.md)); OSS-Fuzz accepts projects
+  with a significant user base, so the application may have to wait for adoption.
 - Triage against the targets in [CONTRIBUTING.md](CONTRIBUTING.md#issue-triage), with the issue
   labels of the tiering policy (on the repository since 2026-12-13).
 - An API freeze. From 1.0, changes follow [VERSIONING.md](VERSIONING.md).

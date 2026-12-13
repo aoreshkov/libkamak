@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Fuzz targets. With KAMAK_FUZZ_ENGINE=libfuzzer (Clang) they are real libFuzzer
-# binaries; otherwise they link a replay driver and run over the seed corpus in CTest.
+# binaries. With external, the build environment sets the compiler flags and links the
+# engine through KAMAK_FUZZ_LINK_FLAGS, as OSS-Fuzz does (fuzz/oss-fuzz/build.sh); the
+# targets are linked by the C++ compiler, because an engine may be a C++ library.
+# Otherwise they link a replay driver and run over the seed corpus in CTest.
 
 set(KAMAK_FUZZ_TARGETS fuzz_json fuzz_text fuzz_server fuzz_uritemplate fuzz_http
   fuzz_sse fuzz_client fuzz_oauth fuzz_stdio)
@@ -18,10 +21,22 @@ file(GLOB fuzz_client_SEEDS "${CMAKE_CURRENT_SOURCE_DIR}/corpus/client/*")
 file(GLOB fuzz_oauth_SEEDS "${CMAKE_CURRENT_SOURCE_DIR}/corpus/oauth/*")
 file(GLOB fuzz_stdio_SEEDS "${CMAKE_CURRENT_SOURCE_DIR}/corpus/stdio/*")
 
+if(KAMAK_FUZZ_ENGINE STREQUAL "external")
+  if(NOT KAMAK_FUZZ_LINK_FLAGS)
+    message(FATAL_ERROR "KAMAK_FUZZ_ENGINE=external needs KAMAK_FUZZ_LINK_FLAGS")
+  endif()
+  enable_language(CXX)
+  separate_arguments(_fuzz_link_flags UNIX_COMMAND "${KAMAK_FUZZ_LINK_FLAGS}")
+endif()
+
 foreach(t IN LISTS KAMAK_FUZZ_TARGETS)
   if(KAMAK_FUZZ_ENGINE STREQUAL "libfuzzer")
     add_executable(${t} ${t}.c)
     target_link_options(${t} PRIVATE -fsanitize=fuzzer)
+  elseif(KAMAK_FUZZ_ENGINE STREQUAL "external")
+    add_executable(${t} ${t}.c)
+    target_link_options(${t} PRIVATE ${_fuzz_link_flags})
+    set_target_properties(${t} PROPERTIES LINKER_LANGUAGE CXX)
   else()
     add_executable(${t} ${t}.c standalone_main.c)
   endif()
@@ -35,12 +50,14 @@ foreach(t IN LISTS KAMAK_FUZZ_TARGETS)
   endif()
   if(KAMAK_FUZZ_ENGINE STREQUAL "libfuzzer")
     add_test(NAME ${t}_seeds COMMAND ${t} -runs=0 ${${t}_SEEDS})
+  elseif(KAMAK_FUZZ_ENGINE STREQUAL "external")
+    # The engine may not take libFuzzer's flags; build.sh packs the seeds instead.
   else()
     add_test(NAME ${t}_seeds COMMAND ${t} ${${t}_SEEDS})
   endif()
 endforeach()
 
-if(NOT KAMAK_FUZZ_ENGINE STREQUAL "libfuzzer")
+if(KAMAK_FUZZ_ENGINE STREQUAL "standalone")
   # The replay driver must fail on an input it cannot read (here a directory),
   # not replay it as empty.
   add_test(NAME fuzz_replay_unreadable COMMAND fuzz_json "${CMAKE_CURRENT_SOURCE_DIR}/corpus")

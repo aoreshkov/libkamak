@@ -69,6 +69,10 @@ if(KAMAK_BUILD_FUZZERS AND KAMAK_FUZZ_ENGINE STREQUAL "libfuzzer")
   add_compile_options(-fsanitize=fuzzer-no-link)
   set(_kamak_sanitizing ON)
 endif()
+if(KAMAK_BUILD_FUZZERS AND KAMAK_FUZZ_ENGINE STREQUAL "external")
+  # The environment's CFLAGS instrument the code (OSS-Fuzz: a sanitizer, often MemorySanitizer).
+  set(_kamak_sanitizing ON)
+endif()
 
 if(KAMAK_ENABLE_COVERAGE)
   if(CMAKE_C_COMPILER_ID MATCHES "Clang")

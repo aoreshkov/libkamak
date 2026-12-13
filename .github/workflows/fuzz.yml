@@ -47,3 +47,59 @@ jobs:
         with:
           name: crash-${{ matrix.target }}
           path: artifacts/
+
+  # The OSS-Fuzz build (fuzz/oss-fuzz/build.sh) with OSS-Fuzz's flags for libFuzzer, and the
+  # pinned curl source it builds against (fuzz/oss-fuzz/README.md). Each target replays its packed
+  # seed corpus.
+  oss-fuzz-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [address, undefined, memory]
+    env:
+      CURL_TAG: curl-8_24_0
+      CURL_COMMIT: e84766b621302deca6061aa5687a24e73bfaabbe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y clang zip unzip
+      - name: Fetch curl
+        run: |
+          git clone --quiet --depth 1 --branch "$CURL_TAG" https://github.com/curl/curl.git \
+            "$RUNNER_TEMP/src/curl"
+          test "$(git -C "$RUNNER_TEMP/src/curl" rev-parse HEAD)" = "$CURL_COMMIT"
+      - name: Build
+        env:
+          SANITIZER: ${{ matrix.sanitizer }}
+        run: |
+          common="-O1 -fno-omit-frame-pointer -gline-tables-only"
+          common="$common -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION -fsanitize=fuzzer-no-link"
+          # As OSS-Fuzz: unsigned wraparound is reported but not fatal.
+          ubsan=array-bounds,bool,builtin,enum,function,integer-divide-by-zero,null,object-size
+          ubsan=$ubsan,return,returns-nonnull-attribute,shift,signed-integer-overflow,unreachable
+          ubsan=$ubsan,vla-bound
+          case $SANITIZER in
+            address) san="-fsanitize=address -fsanitize-address-use-after-scope" ;;
+            undefined)
+              san="-fsanitize=$ubsan,unsigned-integer-overflow -fno-sanitize-recover=$ubsan" ;;
+            memory) san="-fsanitize=memory -fsanitize-memory-track-origins" ;;
+          esac
+          mkdir -p "$RUNNER_TEMP/work" "$RUNNER_TEMP/out"
+          export CC=clang CXX=clang++ CFLAGS="$common $san" CXXFLAGS="$common $san"
+          export LIB_FUZZING_ENGINE=-fsanitize=fuzzer
+          export SRC="$RUNNER_TEMP/src" WORK="$RUNNER_TEMP/work" OUT="$RUNNER_TEMP/out"
+          fuzz/oss-fuzz/build.sh
+      - name: Replay the seed corpora
+        env:
+          UBSAN_OPTIONS: silence_unsigned_overflow=1 # as ClusterFuzz: a signal, not a finding
+        run: |
+          cd "$RUNNER_TEMP/out"
+          for zip in *_seed_corpus.zip; do
+            target=${zip%_seed_corpus.zip}
+            mkdir "seeds-$target"
+            unzip -q "$zip" -d "seeds-$target"
+            "./$target" -runs=0 "seeds-$target"
+          done
