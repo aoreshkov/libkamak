@@ -55,7 +55,7 @@ Every non-experimental component of the two revisions, optional capabilities inc
 ### 0.1.0: first pre-release
 
 - Tag `v0.1.0`. The release workflow builds and tests the source archive, attests its provenance
-  and drafts the GitHub release.
+  and its SPDX SBOM, and drafts the GitHub release.
 - From then on, CI checks every pull request's ABI against the latest release.
 
 ### Before 1.0
@@ -65,9 +65,8 @@ Phase P7 of the plan:
 - An independent review of the authorization code (brief: [docs/AUTH-REVIEW.md](docs/AUTH-REVIEW.md)).
 - A written threat model ([SECURITY.md](SECURITY.md)).
 - OSS-Fuzz onboarding for the nine fuzz targets in [fuzz/](fuzz/).
-- An SPDX SBOM with every release, attested like the source archive.
-- The issue labels of the tiering policy on the repository, and triage against the targets in
-  [CONTRIBUTING.md](CONTRIBUTING.md#issue-triage).
+- Triage against the targets in [CONTRIBUTING.md](CONTRIBUTING.md#issue-triage), with the issue
+  labels of the tiering policy (on the repository since 2026-12-13).
 - An API freeze. From 1.0, changes follow [VERSIONING.md](VERSIONING.md).
 - A run of the conformance suite's `tier-check`, published with the release.
 

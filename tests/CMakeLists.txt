@@ -275,3 +275,10 @@ endif()
 add_test(NAME freestanding_core
   COMMAND "${CMAKE_COMMAND}" "-DROOT=${PROJECT_SOURCE_DIR}/src"
     -P "${PROJECT_SOURCE_DIR}/scripts/check_freestanding.cmake")
+
+# ---- The release SBOM can be generated from this tree ---------------------------
+# Fixed commit and time, so that the test needs no git checkout (the release builds from the archive).
+add_test(NAME sbom
+  COMMAND "${CMAKE_COMMAND}" -DCOMMIT=0000000000000000000000000000000000000000 -DEPOCH=0
+    "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/libkamak.spdx.json"
+    -P "${PROJECT_SOURCE_DIR}/scripts/sbom.cmake")

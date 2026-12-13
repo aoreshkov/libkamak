@@ -2,7 +2,8 @@
 name: release
 
 # Push a tag vX.Y.Z that matches project(VERSION) in CMakeLists.txt. The workflow builds and tests
-# the source archive, attests its provenance and opens a draft release with the archive attached.
+# the source archive, attests its provenance and its SPDX SBOM, and opens a draft release with the
+# archive, the SBOM and their checksums attached.
 # Review the draft and publish it (with immutable releases on, assets cannot change afterwards).
 
 on:
@@ -39,14 +40,8 @@ jobs:
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
       # Reproducible: anyone can rebuild the same bytes from the tag (see docs/PACKAGING.md).
-      # tar.umask is pinned because it changes the file modes in the archive.
-      - name: Create the source archive
-        run: |
-          set -o pipefail
-          mkdir dist
-          git -c tar.umask=0002 archive --format=tar --prefix="libkamak-$VERSION/" HEAD \
-            | gzip -6 -n > "dist/libkamak-$VERSION.tar.gz"
-          (cd dist && sha256sum "libkamak-$VERSION.tar.gz" > SHA256SUMS)
+      - name: Create the source archive, the SBOM and SHA256SUMS
+        run: scripts/release_assets.sh dist
       - run: sudo apt-get update && sudo apt-get install -y ninja-build libcurl4-openssl-dev
       - name: Build and test from the archive
         run: |
@@ -59,6 +54,10 @@ jobs:
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: dist/libkamak-*.tar.gz
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/libkamak-*.tar.gz
+          sbom-path: dist/libkamak-${{ env.VERSION }}.spdx.json
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
