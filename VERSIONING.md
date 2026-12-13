@@ -36,8 +36,7 @@ The ABI baseline is the latest release: the newest tag `vX.Y.Z` whose version is
 it, using libabigail (`scripts/abi_check.sh --release`, which you can also run locally after
 fetching the tags). The check fails on an incompatible change that keeps the SONAME. Such a
 change raises `project(VERSION)` in the same pull request: to the next minor version before 1.0,
-or the next major version from 1.0. Until the first release there is no baseline, so nothing
-fails.
+or the next major version from 1.0. The first baseline is `v0.1.0`.
 
 The same job also reports the ABI changes against the pull request's base branch, for review. A
 new member at the end of an option struct is a compatible change.
