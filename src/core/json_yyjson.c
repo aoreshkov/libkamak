@@ -862,7 +862,7 @@ kamak_json_mut *kamak_json_mut_copy(kamak_json_builder *b, const kamak_json *v)
 }
 
 /* The kind of a raw value, from its first non-whitespace byte (the text was validated). */
-static kamak_json_type raw_type(const yyjson_mut_val *v)
+static kamak_json_type raw_type(yyjson_mut_val *v)
 {
     const char *p = yyjson_mut_get_raw(v);
     size_t n = yyjson_mut_get_len(v);
