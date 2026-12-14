@@ -1,0 +1,12 @@
+id: a
+retry: 999999999999
+event: delta
+data: {"x":1}
+data
+
+id
+retry: 86400000
+data: y
+
+: cut
+data: half

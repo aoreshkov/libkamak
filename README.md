@@ -29,6 +29,7 @@ Design goals (see [docs/PLAN.md](docs/PLAN.md)):
 |---|---|---|
 | Status codes, strings, UTF-8 validation, allocators, arenas | `kamak/core.h` | done |
 | JSON read/build (strict RFC 8259 + I-JSON, limits) | `kamak/json.h` | done |
+| Incremental server-sent events parser (WHATWG rules, limits, reconnect state) | `kamak/sse.h` | done |
 | Server engine: discover, tools, resources, templates, prompts, completion, progress, logging, multi round-trip requests, `subscriptions/listen`, runtime list changes | `kamak/server.h` | done |
 | stdio transport | `kamak/stdio.h` | done |
 | Streamable HTTP: framework-neutral adapter and built-in HTTP/1.1 server | `kamak/http.h` | done |

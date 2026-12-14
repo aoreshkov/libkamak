@@ -17,6 +17,7 @@
 #include "kamak/oauth.h"
 #include "kamak/protocol.h"
 #include "kamak/server.h"
+#include "kamak/sse.h"
 #include "kamak/stdio.h"
 
 #endif /* KAMAK_KAMAK_H */
