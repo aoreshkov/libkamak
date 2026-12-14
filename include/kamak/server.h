@@ -439,7 +439,11 @@ KAMAK_NODISCARD KAMAK_API kamak_status kamak_server_remove_prompt(kamak_server *
  * exchanges must be thread-safe.
  */
 typedef struct kamak_sink {
-    /** One serialized JSON-RPC message or array of responses, without a trailing newline. */
+    /**
+     * One serialized JSON-RPC message or array of responses, without a trailing newline. It holds
+     * CR or LF bytes only as whitespace inside a raw value (kamak_json_mut_raw()); a sink that
+     * frames messages by line writes them as spaces, as the built-in transports do.
+     */
     kamak_status (*send)(void *ctx, kamak_str message, unsigned flags);
     /** The exchange is over; no further calls for it. Optional. */
     void (*done)(void *ctx);

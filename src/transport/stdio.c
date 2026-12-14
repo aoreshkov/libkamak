@@ -100,7 +100,7 @@ static kamak_status sink_send(void *ctx, kamak_str message, unsigned flags)
     if (s->write_failed) {
         st = KAMAK_ERR_IO;
     } else {
-        st = s->o.write_fn(s->o.io_user, message.ptr, message.len);
+        st = kamak__write_blanking_newlines(s->o.write_fn, s->o.io_user, message);
         if (st == KAMAK_OK) {
             st = s->o.write_fn(s->o.io_user, "\n", 1);
         }

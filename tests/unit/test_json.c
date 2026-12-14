@@ -496,3 +496,246 @@ UTEST(json, spec_examples_roundtrip)
         free(text);
     }
 }
+
+/* Writes v of b into a NUL-terminated heap string (NULL on failure). */
+static char *mut_text(kamak_json_builder *b, const kamak_json_mut *v)
+{
+    char *out = NULL;
+    return kamak_json_mut_write(b, v, NULL, &out, NULL) == KAMAK_OK ? out : NULL;
+}
+
+UTEST(json, raw_values_keep_their_bytes)
+{
+    kamak_json_builder *b = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_json_builder_create(NULL, &b));
+    /* Interior whitespace (CR/LF included), non-default escapes and number spellings stay. */
+    static const char input[] = "{ \"path\" :\r\n \"a\\/b\", \"name\":\"caf\\u00e9\",\"n\":1E2 }";
+    kamak_json_mut *msgs = kamak_json_mut_array(b);
+    kamak_json_mut *msg = kamak_json_mut_object(b);
+    kamak_json_mut *content = kamak_json_mut_array(b);
+    kamak_json_mut *block = kamak_json_mut_object(b);
+    ASSERT_EQ(KAMAK_OK, kamak_json_mut_obj_put(b, block, KAMAK_STR("type"),
+                                               kamak_json_mut_string(b, KAMAK_STR("tool_use"))));
+    ASSERT_EQ(KAMAK_OK, kamak_json_mut_obj_put(
+                            b, block, KAMAK_STR("input"),
+                            kamak_json_mut_raw(b, (kamak_str){input, sizeof input - 1}, NULL)));
+    ASSERT_EQ(KAMAK_OK, kamak_json_mut_arr_push(b, content, block));
+    ASSERT_EQ(KAMAK_OK, kamak_json_mut_obj_put(b, msg, KAMAK_STR("content"), content));
+    ASSERT_EQ(KAMAK_OK, kamak_json_mut_arr_push(b, msgs, msg));
+    ASSERT_EQ(KAMAK_OK,
+              kamak_json_mut_arr_push(b, msgs, kamak_json_mut_raw(b, KAMAK_STR(" 7 "), NULL)));
+    char *out = mut_text(b, msgs);
+    ASSERT_TRUE(out != NULL);
+    ASSERT_STREQ("[{\"content\":[{\"type\":\"tool_use\",\"input\":"
+                 "{ \"path\" :\r\n \"a\\/b\", \"name\":\"caf\\u00e9\",\"n\":1E2 }}]}, 7 ]",
+                 out);
+    /* The output is still valid JSON with the value the text holds. */
+    kamak_json_doc *doc = NULL;
+    ASSERT_EQ(KAMAK_OK, parse_lim(out, NULL, &doc));
+    const kamak_json *in = kamak_json_obj_get(
+        kamak_json_arr_get(kamak_json_obj_get(kamak_json_arr_get(kamak_json_doc_root(doc), 0),
+                                              KAMAK_STR("content")),
+                           0),
+        KAMAK_STR("input"));
+    kamak_str s;
+    ASSERT_EQ(KAMAK_OK, kamak_json_get_string(kamak_json_obj_get(in, KAMAK_STR("path")), &s));
+    ASSERT_TRUE(kamak_str_eq(s, KAMAK_STR("a/b")));
+    kamak_json_doc_free(doc);
+    kamak_free(NULL, out);
+    kamak_json_builder_free(b);
+}
+
+UTEST(json, raw_values_are_sealed)
+{
+    kamak_json_builder *b = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_json_builder_create(NULL, &b));
+    static const struct {
+        const char *text;
+        kamak_json_type type;
+    } kinds[] = {{"null", KAMAK_JSON_NULL},         {" true", KAMAK_JSON_BOOL},
+                 {"\nfalse", KAMAK_JSON_BOOL},      {"-0.5", KAMAK_JSON_NUMBER},
+                 {"\t\"s\"", KAMAK_JSON_STRING},    {"\r[1]", KAMAK_JSON_ARRAY},
+                 {" {\"k\":1} ", KAMAK_JSON_OBJECT}};
+    for (size_t i = 0; i < sizeof kinds / sizeof kinds[0]; i++) {
+        kamak_json_mut *v = kamak_json_mut_raw(b, kamak_str_from_cstr(kinds[i].text), NULL);
+        ASSERT_TRUE(v != NULL);
+        EXPECT_EQ(kinds[i].type, kamak_json_mut_type_of(v));
+    }
+    kamak_json_mut *obj = kamak_json_mut_raw(b, KAMAK_STR("{\"k\":1}"), NULL);
+    kamak_json_mut *str = kamak_json_mut_raw(b, KAMAK_STR("\"s\""), NULL);
+    EXPECT_TRUE(kamak_json_mut_obj_get(obj, KAMAK_STR("k")) == NULL);
+    kamak_str s;
+    EXPECT_EQ(KAMAK_ERR_TYPE_MISMATCH, kamak_json_mut_get_string(str, &s));
+    ASSERT_EQ(KAMAK_OK, kamak_json_builder_status(b));
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT,
+              kamak_json_mut_obj_put(b, obj, KAMAK_STR("x"), kamak_json_mut_null(b)));
+    kamak_json_builder_free(b);
+
+    ASSERT_EQ(KAMAK_OK, kamak_json_builder_create(NULL, &b));
+    kamak_json_mut *arr = kamak_json_mut_raw(b, KAMAK_STR("[]"), NULL);
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_json_mut_arr_push(b, arr, kamak_json_mut_null(b)));
+    kamak_json_builder_free(b);
+}
+
+UTEST(json, raw_values_are_checked)
+{
+    kamak_json_limits small = KAMAK_JSON_LIMITS_INIT;
+    small.max_input_bytes = 4;
+    kamak_json_limits dup = KAMAK_JSON_LIMITS_INIT;
+    dup.allow_duplicate_keys = true;
+    kamak_json_limits bad_size = KAMAK_JSON_LIMITS_INIT;
+    bad_size.struct_size = 1;
+    static const kamak_str invalid_utf8 = {"\"\xFF\"", 3};
+    const struct {
+        kamak_str text;
+        const kamak_json_limits *limits;
+        kamak_status want;
+    } cases[] = {
+        {KAMAK_STR("{\"a\":1"), NULL, KAMAK_ERR_PARSE},
+        {KAMAK_STR("1 2"), NULL, KAMAK_ERR_PARSE},
+        {KAMAK_STR("  "), NULL, KAMAK_ERR_PARSE},
+        {{NULL, 0}, NULL, KAMAK_ERR_PARSE},
+        {{NULL, 3}, NULL, KAMAK_ERR_INVALID_ARGUMENT},
+        {invalid_utf8, NULL, KAMAK_ERR_INVALID_UTF8},
+        {KAMAK_STR("[1,2,3]"), &small, KAMAK_ERR_LIMIT_EXCEEDED},
+        {KAMAK_STR("{\"a\":1,\"a\":2}"), NULL, KAMAK_ERR_DUPLICATE_KEY},
+        {KAMAK_STR("{\"a\":1,\"a\":2}"), &dup, KAMAK_OK},
+        {KAMAK_STR("1"), &bad_size, KAMAK_ERR_INVALID_ARGUMENT},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        kamak_json_builder *b = NULL;
+        ASSERT_EQ(KAMAK_OK, kamak_json_builder_create(NULL, &b));
+        kamak_json_mut *v = kamak_json_mut_raw(b, cases[i].text, cases[i].limits);
+        EXPECT_EQ(cases[i].want, kamak_json_builder_status(b));
+        EXPECT_EQ(cases[i].want == KAMAK_OK, v != NULL);
+        /* Sticky: once failed, raw values are not created either. */
+        if (cases[i].want != KAMAK_OK) {
+            EXPECT_TRUE(kamak_json_mut_raw(b, KAMAK_STR("1"), NULL) == NULL);
+            EXPECT_TRUE(kamak_json_mut_parse_ex(b, KAMAK_STR("1"), NULL) == NULL);
+        }
+        kamak_json_builder_free(b);
+    }
+    EXPECT_TRUE(kamak_json_mut_raw(NULL, KAMAK_STR("1"), NULL) == NULL);
+    EXPECT_TRUE(kamak_json_mut_parse_ex(NULL, KAMAK_STR("1"), NULL) == NULL);
+}
+
+UTEST(json, parse_ex_applies_its_limits)
+{
+    kamak_json_builder *b = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_json_builder_create(NULL, &b));
+    kamak_json_limits small = KAMAK_JSON_LIMITS_INIT;
+    small.max_string_bytes = 2;
+    EXPECT_TRUE(kamak_json_mut_parse_ex(b, KAMAK_STR("\"abc\""), &small) == NULL);
+    EXPECT_EQ(KAMAK_ERR_LIMIT_EXCEEDED, kamak_json_builder_status(b));
+    kamak_json_builder_free(b);
+
+    /* Larger than the default 4 MiB document limit. */
+    size_t n = (size_t)5 * 1024 * 1024;
+    char *big = malloc(n);
+    ASSERT_TRUE(big != NULL);
+    memset(big, ' ', n);
+    big[0] = '[';
+    big[n - 1] = ']';
+    ASSERT_EQ(KAMAK_OK, kamak_json_builder_create(NULL, &b));
+    EXPECT_TRUE(kamak_json_mut_parse(b, (kamak_str){big, n}) == NULL);
+    EXPECT_EQ(KAMAK_ERR_LIMIT_EXCEEDED, kamak_json_builder_status(b));
+    kamak_json_builder_free(b);
+    kamak_json_limits large = KAMAK_JSON_LIMITS_INIT;
+    large.max_input_bytes = n;
+    ASSERT_EQ(KAMAK_OK, kamak_json_builder_create(NULL, &b));
+    kamak_json_mut *v = kamak_json_mut_parse_ex(b, (kamak_str){big, n}, &large);
+    EXPECT_EQ(KAMAK_JSON_ARRAY, kamak_json_mut_type_of(v));
+    char *out = mut_text(b, v);
+    EXPECT_STREQ("[]", out);
+    kamak_free(NULL, out);
+    kamak_json_builder_free(b);
+    free(big);
+}
+
+/* The output rules json.h promises, pinned so that a backend change cannot drift silently. */
+UTEST(json, output_is_pinned)
+{
+    static const struct {
+        const char *in;
+        const char *out;
+    } golden[] = {
+        {"[1.0,1e2,1E+30,-0.0,0.1,1.5e-7,5e-324,1.7976931348623157e308,1e21,1e20,123.456]",
+         "[1.0,100.0,1e30,-0.0,0.1,1.5e-7,5e-324,1.7976931348623157e308,1e21,"
+         "100000000000000000000.0,123.456]"},
+        {"[-9223372036854775808,18446744073709551615,123456789012345678901234567890,0,-1]",
+         "[-9223372036854775808,18446744073709551615,1.2345678901234568e29,0,-1]"},
+        {"[\"a\\/b\",\"\\u00e9\",\"\\u2028\",\"\\u007f\",\"\\ud83d\\ude00\"]",
+         "[\"a/b\",\"\xC3\xA9\",\"\xE2\x80\xA8\",\"\x7F\",\"\xF0\x9F\x98\x80\"]"},
+        {"[\"\\u0000\\u0001\\u001F\\b\\f\\n\\r\\t\\\"\\\\\"]",
+         "[\"\\u0000\\u0001\\u001F\\b\\f\\n\\r\\t\\\"\\\\\"]"},
+        {" { \"z\" : 1 , \"a\" : { \"y\" : [ ] , \"b\" : { } } } ",
+         "{\"z\":1,\"a\":{\"y\":[],\"b\":{}}}"},
+    };
+    for (size_t i = 0; i < sizeof golden / sizeof golden[0]; i++) {
+        kamak_json_doc *doc = NULL;
+        ASSERT_EQ(KAMAK_OK, parse_lim(golden[i].in, NULL, &doc));
+        char *out = NULL;
+        ASSERT_EQ(KAMAK_OK, kamak_json_write(kamak_json_doc_root(doc), NULL, &out, NULL));
+        EXPECT_STREQ(golden[i].out, out);
+        kamak_free(NULL, out);
+
+        /* A builder copy writes the same bytes. */
+        kamak_json_builder *b = NULL;
+        ASSERT_EQ(KAMAK_OK, kamak_json_builder_create(NULL, &b));
+        out = mut_text(b, kamak_json_mut_copy(b, kamak_json_doc_root(doc)));
+        EXPECT_STREQ(golden[i].out, out);
+        kamak_free(NULL, out);
+        kamak_json_builder_free(b);
+        kamak_json_doc_free(doc);
+    }
+
+    /* Built values: insertion order, and a replaced member keeps its place. */
+    kamak_json_builder *b = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_json_builder_create(NULL, &b));
+    kamak_json_mut *o = kamak_json_mut_object(b);
+    ASSERT_EQ(KAMAK_OK, kamak_json_mut_obj_put(b, o, KAMAK_STR("b"), kamak_json_mut_int64(b, 1)));
+    ASSERT_EQ(KAMAK_OK, kamak_json_mut_obj_put(b, o, KAMAK_STR("a"), kamak_json_mut_int64(b, 2)));
+    ASSERT_EQ(KAMAK_OK, kamak_json_mut_obj_put(b, o, KAMAK_STR("b"), kamak_json_mut_double(b, 3)));
+    ASSERT_EQ(KAMAK_OK,
+              kamak_json_mut_obj_put(b, o, KAMAK_STR("c"), kamak_json_mut_double(b, 1e300)));
+    ASSERT_EQ(KAMAK_OK,
+              kamak_json_mut_obj_put(b, o, KAMAK_STR("d"), kamak_json_mut_int64(b, INT64_MIN)));
+    char *out = mut_text(b, o);
+    EXPECT_STREQ("{\"b\":3.0,\"a\":2,\"c\":1e300,\"d\":-9223372036854775808}", out);
+    kamak_free(NULL, out);
+    kamak_json_builder_free(b);
+}
+
+UTEST(json, out_of_memory_sweep_raw)
+{
+    for (long n = 0;; n++) {
+        test_alloc t;
+        test_alloc_init(&t, n);
+        kamak_json_builder *b = NULL;
+        kamak_status st = kamak_json_builder_create(&t.base, &b);
+        if (st != KAMAK_OK) {
+            ASSERT_EQ(KAMAK_ERR_NO_MEMORY, st);
+            ASSERT_EQ(0L, t.live);
+            continue;
+        }
+        kamak_json_mut *arr = kamak_json_mut_array(b);
+        st = kamak_json_mut_arr_push(
+            b, arr, kamak_json_mut_raw(b, KAMAK_STR("{\"k\":[1,2,{\"x\":\"yyyyyyyy\"}]}"), NULL));
+        ASSERT_TRUE(st == KAMAK_OK || st == KAMAK_ERR_NO_MEMORY);
+        char *out = NULL;
+        if (st == KAMAK_OK) {
+            st = kamak_json_mut_write(b, arr, &t.base, &out, NULL);
+            ASSERT_TRUE(st == KAMAK_OK || st == KAMAK_ERR_NO_MEMORY);
+        }
+        if (st == KAMAK_OK) {
+            ASSERT_STREQ("[{\"k\":[1,2,{\"x\":\"yyyyyyyy\"}]}]", out);
+        }
+        kamak_free(&t.base, out);
+        kamak_json_builder_free(b);
+        ASSERT_EQ(0L, t.live);
+        if (st == KAMAK_OK && t.failures == 0) {
+            break;
+        }
+        ASSERT_LT(n, 1000L);
+    }
+}

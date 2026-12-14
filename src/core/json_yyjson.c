@@ -861,9 +861,39 @@ kamak_json_mut *kamak_json_mut_copy(kamak_json_builder *b, const kamak_json *v)
     return builder_result(b, yyjson_val_mut_copy(b->doc, V(v)));
 }
 
+/* The kind of a raw value, from its first non-whitespace byte (the text was validated). */
+static kamak_json_type raw_type(const yyjson_mut_val *v)
+{
+    const char *p = yyjson_mut_get_raw(v);
+    size_t n = yyjson_mut_get_len(v);
+    size_t i = 0;
+    while (i < n && (p[i] == ' ' || p[i] == '\t' || p[i] == '\n' || p[i] == '\r')) {
+        i++;
+    }
+    switch (i < n ? p[i] : '\0') {
+    case 'n':
+        return KAMAK_JSON_NULL;
+    case 't':
+    case 'f':
+        return KAMAK_JSON_BOOL;
+    case '"':
+        return KAMAK_JSON_STRING;
+    case '[':
+        return KAMAK_JSON_ARRAY;
+    case '{':
+        return KAMAK_JSON_OBJECT;
+    case '\0':
+        return KAMAK_JSON_INVALID;
+    default:
+        return KAMAK_JSON_NUMBER;
+    }
+}
+
 kamak_json_type kamak_json_mut_type_of(const kamak_json_mut *v)
 {
     switch (yyjson_mut_get_type(MV(v))) {
+    case YYJSON_TYPE_RAW:
+        return raw_type(MV(v));
     case YYJSON_TYPE_NULL:
         return KAMAK_JSON_NULL;
     case YYJSON_TYPE_BOOL:
@@ -903,19 +933,41 @@ kamak_status kamak_json_mut_get_string(const kamak_json_mut *v, kamak_str *out)
     return KAMAK_OK;
 }
 
-kamak_json_mut *kamak_json_mut_parse(kamak_json_builder *b, kamak_str text)
+kamak_json_mut *kamak_json_mut_parse_ex(kamak_json_builder *b, kamak_str text,
+                                        const kamak_json_limits *limits)
 {
     if (b == NULL || b->status != KAMAK_OK) {
         return NULL;
     }
     kamak_json_doc *doc = NULL;
-    kamak_status st = kamak_json_parse(text.ptr, text.len, NULL, b->alloc, &doc, NULL);
+    kamak_status st = kamak_json_parse(text.ptr, text.len, limits, b->alloc, &doc, NULL);
     if (st != KAMAK_OK) {
         return builder_fail(b, st);
     }
     kamak_json_mut *copy = kamak_json_mut_copy(b, kamak_json_doc_root(doc));
     kamak_json_doc_free(doc);
     return copy;
+}
+
+kamak_json_mut *kamak_json_mut_parse(kamak_json_builder *b, kamak_str text)
+{
+    return kamak_json_mut_parse_ex(b, text, NULL);
+}
+
+kamak_json_mut *kamak_json_mut_raw(kamak_json_builder *b, kamak_str text,
+                                   const kamak_json_limits *limits)
+{
+    if (b == NULL || b->status != KAMAK_OK) {
+        return NULL;
+    }
+    /* Validate with a full parse, then keep only the text: the writer emits it verbatim. */
+    kamak_json_doc *doc = NULL;
+    kamak_status st = kamak_json_parse(text.ptr, text.len, limits, b->alloc, &doc, NULL);
+    if (st != KAMAK_OK) {
+        return builder_fail(b, st);
+    }
+    kamak_json_doc_free(doc);
+    return builder_result(b, yyjson_mut_rawncpy(b->doc, text.ptr, text.len));
 }
 
 /* Common prologue for container mutators: validates and propagates errors. */

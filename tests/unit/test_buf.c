@@ -47,3 +47,50 @@ UTEST(buf, max_and_oom)
     kamak__buf_dispose(&b);
     ASSERT_EQ(0L, t.live);
 }
+
+typedef struct piece_sink {
+    char out[64];
+    size_t len;
+    size_t calls;
+    size_t fail_at; /* fail this call (1-based); 0: never */
+} piece_sink;
+
+static kamak_status piece_write(void *ctx, const void *data, size_t len)
+{
+    piece_sink *s = ctx;
+    if (++s->calls == s->fail_at) {
+        return KAMAK_ERR_IO;
+    }
+    memcpy(s->out + s->len, data, len);
+    s->len += len;
+    return KAMAK_OK;
+}
+
+UTEST(line_framing, newlines_become_spaces)
+{
+    char text[] = "{\"a\":\r\n1,\n\"b\":2}\r";
+    piece_sink s = {0};
+    ASSERT_EQ(KAMAK_OK,
+              kamak__write_blanking_newlines(piece_write, &s, (kamak_str){text, sizeof text - 1}));
+    ASSERT_EQ(sizeof text - 1, s.len);
+    ASSERT_EQ(0, memcmp(s.out, "{\"a\":  1, \"b\":2} ", s.len));
+
+    kamak__blank_newlines(text, sizeof text - 1);
+    ASSERT_STREQ("{\"a\":  1, \"b\":2} ", text);
+
+    /* No newline: one write of the whole message. */
+    piece_sink one = {0};
+    ASSERT_EQ(KAMAK_OK, kamak__write_blanking_newlines(piece_write, &one, KAMAK_STR("[1]")));
+    ASSERT_EQ((size_t)1, one.calls);
+    piece_sink none = {0};
+    ASSERT_EQ(KAMAK_OK, kamak__write_blanking_newlines(piece_write, &none, KAMAK_STR("")));
+    ASSERT_EQ((size_t)0, none.calls);
+
+    /* A failed write stops at once. */
+    for (size_t k = 1; k <= 3; k++) {
+        piece_sink f = {0};
+        f.fail_at = k;
+        ASSERT_EQ(KAMAK_ERR_IO, kamak__write_blanking_newlines(piece_write, &f, KAMAK_STR("a\nb")));
+        ASSERT_EQ(k, f.calls);
+    }
+}

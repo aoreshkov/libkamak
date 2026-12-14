@@ -271,6 +271,11 @@ static void channel_received(kamak_server *srv, kamak_conn *conn, kamak_session 
 - To serve clients of the earlier revisions, create one `kamak_session` per
   connection with `kamak_session_create()`, pass it with every message, and
   give it a sink for notifications with `kamak_session_set_sink()`.
+- A message holds no newline unless a handler put a raw JSON value
+  ([Raw values](json.md#raw-values)) holding one into it. A transport that
+  frames messages by line should write each CR or LF byte as a space, as the
+  stdio and SSE transports do: JSON strings cannot contain them, so only
+  whitespace changes.
 
 `kamak_inbound.principal` and `scopes` carry the caller's identity if the
 transport authenticated it; `http` and `headers` are for HTTP transports.

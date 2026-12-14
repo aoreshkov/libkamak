@@ -18,6 +18,19 @@
  * UTF-8, no unpaired surrogate escapes, no NaN/Infinity, no comments or
  * trailing commas, and (by default) no duplicate object member names. Input is
  * bounded by ::kamak_json_limits.
+ *
+ * Output is deterministic: for a given value, kamak_json_write() and
+ * kamak_json_mut_write() produce the same bytes in every release, whatever the
+ * backend:
+ * - no whitespace (except inside a raw value, see kamak_json_mut_raw());
+ * - object members in document order (parsed values) or insertion order (built
+ *   values; replacing a member keeps its position);
+ * - integers that fit int64 or uint64 in plain decimal; every other number in
+ *   the shortest form that reads back as the same double, always with a
+ *   fraction or an exponent (`1.0`, `100.0`, `1e30`, `1.5e-7`);
+ * - in strings, `"` and `\` escaped, the control characters U+0000 to U+001F
+ *   escaped as `\b`, `\t`, `\n`, `\f`, `\r` or `\u00XX` (uppercase hex), and
+ *   every other character, `/`, U+007F and non-ASCII included, written as itself.
  */
 #ifndef KAMAK_JSON_H
 #define KAMAK_JSON_H
@@ -197,6 +210,50 @@ KAMAK_API kamak_json_mut *kamak_json_mut_copy(kamak_json_builder *b, const kamak
 KAMAK_API kamak_json_mut *kamak_json_mut_parse(kamak_json_builder *b, kamak_str text);
 
 /**
+ * Like kamak_json_mut_parse(), with explicit limits.
+ *
+ * @param b      The builder that owns the result.
+ * @param text   The JSON text.
+ * @param limits NULL selects #KAMAK_JSON_LIMITS_INIT.
+ * @return The value, or NULL with the error recorded in @p b: KAMAK_ERR_PARSE,
+ *         KAMAK_ERR_INVALID_UTF8, KAMAK_ERR_LIMIT_EXCEEDED, KAMAK_ERR_DUPLICATE_KEY,
+ *         KAMAK_ERR_NO_MEMORY or KAMAK_ERR_INVALID_ARGUMENT.
+ */
+KAMAK_API kamak_json_mut *kamak_json_mut_parse_ex(kamak_json_builder *b, kamak_str text,
+                                                  const kamak_json_limits *limits);
+
+/**
+ * A value that serialises as exactly @p text, whitespace and escapes included. Use it to
+ * splice JSON received from elsewhere into a built document without re-encoding it, when the
+ * bytes must not change.
+ *
+ * @p text is copied. It must be one complete JSON value, optionally surrounded by whitespace,
+ * and it is checked like kamak_json_parse() under @p limits.
+ *
+ * A raw value is sealed:
+ * - kamak_json_mut_type_of() reports the kind of value @p text holds;
+ * - kamak_json_mut_obj_get() on it returns NULL, and kamak_json_mut_obj_put() or
+ *   kamak_json_mut_arr_push() into it fails with KAMAK_ERR_INVALID_ARGUMENT, so it cannot
+ *   be used where libkamak adds members (for example as a result's `_meta`);
+ * - kamak_json_mut_get_string() fails with KAMAK_ERR_TYPE_MISMATCH even when @p text is a
+ *   string, because the text still holds its quotes and escapes.
+ *
+ * Inside @p text, whitespace may include CR and LF, so kamak_json_mut_write() output that
+ * holds a raw value may hold raw newlines. The MCP transports that frame messages by line
+ * (stdio, and the HTTP server's SSE events) write each such CR or LF as a space; JSON strings
+ * cannot contain them, so only whitespace changes.
+ *
+ * @param b      The builder that owns the result.
+ * @param text   One JSON value.
+ * @param limits NULL selects #KAMAK_JSON_LIMITS_INIT.
+ * @return The value, or NULL with the error recorded in @p b: KAMAK_ERR_PARSE,
+ *         KAMAK_ERR_INVALID_UTF8, KAMAK_ERR_LIMIT_EXCEEDED, KAMAK_ERR_DUPLICATE_KEY,
+ *         KAMAK_ERR_NO_MEMORY or KAMAK_ERR_INVALID_ARGUMENT.
+ */
+KAMAK_API kamak_json_mut *kamak_json_mut_raw(kamak_json_builder *b, kamak_str text,
+                                             const kamak_json_limits *limits);
+
+/**
  * Sets member @p key of @p obj to @p value, replacing any existing member with
  * that name. @p key is copied. A NULL @p value propagates the builder's error.
  */
@@ -215,11 +272,18 @@ KAMAK_API kamak_json_type kamak_json_mut_type_of(const kamak_json_mut *v);
 /** Member @p key of object @p obj, or NULL if absent or @p obj is not an object. */
 KAMAK_API kamak_json_mut *kamak_json_mut_obj_get(kamak_json_mut *obj, kamak_str key);
 
-/** Borrows the bytes of a builder string value (valid while the builder lives). */
+/**
+ * Borrows the bytes of a builder string value (valid while the builder lives). Fails with
+ * KAMAK_ERR_TYPE_MISMATCH for a raw value (see kamak_json_mut_raw()).
+ */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_json_mut_get_string(const kamak_json_mut *v,
                                                                  kamak_str *out);
 
-/** Serialises @p v like kamak_json_write(). Fails if the builder holds an error. */
+/**
+ * Serialises @p v like kamak_json_write(), except that each raw value is written as its exact
+ * text, so the output holds whitespace and raw newlines only where a raw value does. Fails if
+ * the builder holds an error.
+ */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_json_mut_write(const kamak_json_builder *b,
                                                             const kamak_json_mut *v,
                                                             const kamak_allocator *alloc,
