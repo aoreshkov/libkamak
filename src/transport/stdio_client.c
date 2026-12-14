@@ -1278,9 +1278,6 @@ static kamak_status t_send(void *ctx, const kamak_client_message *msg)
     if (!writable(t) || t->eof) {
         return KAMAK_ERR_IO;
     }
-    if (memchr(msg->body.ptr, '\n', msg->body.len) != NULL) {
-        return KAMAK_ERR_INVALID_ARGUMENT; /* never happens: messages are compact */
-    }
     /* A server that does not read its stdin cannot make the queue grow without bound. */
     size_t queued = t->out.len;
 #if defined(_WIN32)
@@ -1296,7 +1293,9 @@ static kamak_status t_send(void *ctx, const kamak_client_message *msg)
         return KAMAK_ERR_NO_MEMORY;
     }
     KAMAK__TRY(kamak__buf_reserve(&t->out, need));
+    size_t at = t->out.len;
     KAMAK__TRY(kamak__buf_append(&t->out, msg->body.ptr, msg->body.len));
+    kamak__blank_newlines(t->out.data + at, msg->body.len); /* one line per message */
     KAMAK__TRY(kamak__buf_append_byte(&t->out, '\n'));
     return flush_out(t);
 }

@@ -171,3 +171,46 @@ UTEST(stdio, io_errors)
     EXPECT_EQ(KAMAK_ERR_UNSUPPORTED, kamak_stdio_serve(srv, &so));
     kamak_server_destroy(srv);
 }
+
+static kamak_status h_raw(kamak_call *call, void *user)
+{
+    (void)user;
+    kamak_json_builder *b = kamak_call_builder(call);
+    return kamak_call_add_content(
+        call, kamak_json_mut_raw(b, KAMAK_STR("{\"type\":\"text\",\r\n\"text\":\"raw\"}"), NULL));
+}
+
+/* A raw value's CR and LF are written as spaces, so the response stays one line. */
+UTEST(stdio, raw_newlines_stay_on_one_line)
+{
+    kamak_server_options o = KAMAK_SERVER_OPTIONS_INIT;
+    o.info.name = KAMAK_STR("stdio-test");
+    o.info.version = KAMAK_STR("1");
+    kamak_server *srv = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_server_create(&o, &srv));
+    kamak_tool_def t = KAMAK_TOOL_DEF_INIT;
+    t.name = KAMAK_STR("raw");
+    t.fn = h_raw;
+    ASSERT_EQ(KAMAK_OK, kamak_server_add_tool(srv, &t));
+    ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
+
+    static const char in[] =
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"raw\","
+        "\"arguments\":{},\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\","
+        "\"io.modelcontextprotocol/clientCapabilities\":{}}}}\n";
+    io_script s = {0};
+    s.in = in;
+    s.in_len = sizeof in - 1;
+    s.chunk = sizeof in;
+    kamak_stdio_options so = KAMAK_STDIO_OPTIONS_INIT;
+    so.read_fn = s_read;
+    so.write_fn = s_write;
+    so.io_user = &s;
+    ASSERT_EQ(KAMAK_OK, kamak_stdio_serve(srv, &so));
+    kamak_server_destroy(srv);
+
+    EXPECT_EQ((size_t)1, count_lines(s.out));
+    EXPECT_EQ('\n', s.out[s.out_len - 1]);
+    EXPECT_TRUE(strchr(s.out, '\r') == NULL);
+    EXPECT_TRUE(strstr(s.out, "{\"type\":\"text\",  \"text\":\"raw\"}") != NULL);
+}

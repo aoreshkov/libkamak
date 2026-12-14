@@ -200,4 +200,21 @@ struct kamak_json_limits;
 kamak_status kamak__json_limits_resolve(const struct kamak_json_limits *in,
                                         struct kamak_json_limits *out);
 
+/*
+ * Line framing (stdio, SSE): a serialised message holds a CR or LF byte only as whitespace inside
+ * a raw JSON value (kamak_json_mut_raw()), since JSON strings cannot contain one. Transports that
+ * frame messages by line write each such byte as a space.
+ */
+
+/* Replaces each CR and LF byte of @p p with a space. */
+KAMAK__HIDDEN void kamak__blank_newlines(char *p, size_t len);
+
+/* A transport's byte sink, as in kamak_stdio_options.write_fn and kamak_http_responder.write. */
+typedef kamak_status (*kamak__write_fn)(void *ctx, const void *data, size_t len);
+
+/* Writes @p msg through @p write in pieces, each CR or LF byte as a space. Stops at the first
+ * failed write and returns its status. */
+KAMAK__HIDDEN kamak_status kamak__write_blanking_newlines(kamak__write_fn write, void *ctx,
+                                                          kamak_str msg);
+
 #endif /* KAMAK_INTERNAL_H */

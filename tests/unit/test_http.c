@@ -1042,6 +1042,44 @@ UTEST(http_adapter, a_resumed_stream_replays_and_carries_on)
     kamak_server_destroy(srv);
 }
 
+/* A raw value's CR and LF reach an SSE event as spaces, so it stays one data line. */
+UTEST(http_adapter, raw_newlines_stay_in_one_data_line)
+{
+    kamak_server *srv = make_server();
+    ASSERT_TRUE(srv != NULL);
+    kamak__mutex_init(&g_def.mu);
+    for (int replay = 0; replay < 2; replay++) {
+        kamak_http_endpoint *ep = NULL;
+        if (replay != 0) {
+            ep = replay_endpoint(srv, 65536, 0); /* events are kept: the stored copy is blanked */
+        } else {
+            ASSERT_EQ(KAMAK_OK, kamak_http_endpoint_create(srv, NULL, &ep));
+        }
+        ASSERT_TRUE(ep != NULL);
+        char sid[33];
+        ASSERT_TRUE(open_session(ep, sid));
+        resp r;
+        kamak_http_exchange *x = start_deferred(ep, sid, &r);
+        ASSERT_TRUE(x != NULL);
+        ASSERT_TRUE(g_def.call != NULL);
+        ASSERT_EQ(KAMAK_OK, kamak_call_progress(g_def.call, 1, 2, KAMAK_STR("")));
+        kamak_json_builder *b = kamak_call_builder(g_def.call);
+        ASSERT_EQ(KAMAK_OK,
+                  kamak_call_add_content(
+                      g_def.call,
+                      kamak_json_mut_raw(b, KAMAK_STR("{\"type\":\"text\",\r\n\"text\":\"raw\"}"),
+                                         NULL)));
+        kamak_call_complete(g_def.call, KAMAK_OK);
+        g_def.call = NULL;
+        EXPECT_TRUE(strstr(r.body, "{\"type\":\"text\",  \"text\":\"raw\"}") != NULL);
+        EXPECT_TRUE(strchr(r.body, '\r') == NULL);
+        EXPECT_EQ(1, r.ended);
+        kamak_http_exchange_close(x);
+        kamak_http_endpoint_destroy(ep);
+    }
+    kamak_server_destroy(srv);
+}
+
 UTEST(http_adapter, a_response_stored_while_away_is_replayed_whole)
 {
     kamak_server *srv = make_server();

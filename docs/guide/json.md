@@ -142,6 +142,50 @@ checked once.
 Two shortcuts help with fixed shapes:
 
 - `kamak_json_mut_parse()` parses JSON text into the builder, for a schema or a
-  template that is easier to write as text.
+  template that is easier to write as text. `kamak_json_mut_parse_ex()` does
+  the same under explicit `kamak_json_limits`, for text larger than the
+  defaults allow.
 - `kamak_json_mut_copy()` copies a value of a parsed document, for example a
   part of the request to echo back.
+
+### Raw values
+
+`kamak_json_mut_raw()` makes a value that is written as exactly the text
+given, whitespace and escapes included. It is for JSON received from
+elsewhere that must be passed on byte for byte, for example a value that a
+remote API echoes back and compares:
+
+```c
+/* body: {"model":"m","input":<stored bytes, unchanged>} */
+static kamak_status build_body(kamak_json_builder *b, kamak_str stored, char **out, size_t *len)
+{
+    kamak_json_mut *body = kamak_json_mut_object(b);
+    kamak_status st =
+        kamak_json_mut_obj_put(b, body, KAMAK_STR("model"), kamak_json_mut_string(b, KAMAK_STR("m")));
+    if (st == KAMAK_OK) {
+        /* Checked like kamak_json_parse() under the default limits, then copied as is. */
+        st = kamak_json_mut_obj_put(b, body, KAMAK_STR("input"), kamak_json_mut_raw(b, stored, NULL));
+    }
+    return st == KAMAK_OK ? kamak_json_mut_write(b, body, NULL, out, len) : st;
+}
+```
+
+- The text must be one complete, valid JSON value; it is checked like
+  `kamak_json_parse()` under the limits given.
+- A raw value is sealed. `kamak_json_mut_type_of()` reports its kind, but
+  members cannot be read or added: `kamak_json_mut_obj_get()` returns NULL,
+  and `obj_put` or `arr_push` into it fails. `kamak_json_mut_get_string()`
+  fails too, because the text still holds its quotes and escapes. Do not
+  use one where libkamak adds members, such as a result's `_meta`.
+- The text may hold CR or LF between tokens, so the output may too.
+  Transports that frame messages by line (stdio, SSE) write those bytes as
+  spaces; an HTTP body built for another service keeps them.
+
+### Output
+
+`kamak_json_write()` and `kamak_json_mut_write()` produce the same bytes for
+the same value in every release, which matters wherever output is compared or
+cached: no whitespace outside raw values, members in document or insertion
+order, numbers in their shortest exact form (`100.0`, `1e30`, `1.5e-7`), and
+only `"`, `\` and control characters escaped in strings. `json.h` states the
+rules in full.

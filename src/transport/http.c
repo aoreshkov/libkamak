@@ -631,7 +631,7 @@ static kamak_status write_event(const kamak_http_responder *res, kamak_str id_li
         st = res->write(res->ctx, pre, sizeof pre - 1);
     }
     if (st == KAMAK_OK) {
-        st = res->write(res->ctx, message.ptr, message.len);
+        st = kamak__write_blanking_newlines(res->write, res->ctx, message); /* one data line */
     }
     if (st == KAMAK_OK) {
         st = res->write(res->ctx, "\n\n", 2);
@@ -675,6 +675,7 @@ static void stream_send_locked(kamak_http_exchange *x, kamak_str message, unsign
         w += sizeof pre - 1;
         if (message.len != 0) {
             memcpy(w, message.ptr, message.len);
+            kamak__blank_newlines(w, message.len); /* one data line */
         }
         w += message.len;
         memcpy(w, "\n\n", 2);

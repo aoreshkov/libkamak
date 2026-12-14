@@ -13,6 +13,19 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
 - An OSS-Fuzz build ([fuzz/oss-fuzz/](fuzz/oss-fuzz/README.md)) and the build option
   `KAMAK_FUZZ_ENGINE=external`, which builds the fuzz targets with the environment's flags and
   links the fuzzing engine given in `KAMAK_FUZZ_LINK_FLAGS`.
+- `kamak_json_mut_raw()`: a builder value written as exactly the JSON text given, whitespace and
+  escapes included, for passing JSON received from elsewhere on byte for byte. The text is checked
+  like `kamak_json_parse()` under the limits given. A raw value can be placed in a container but
+  not read into or added to.
+- `kamak_json_mut_parse_ex()`: `kamak_json_mut_parse()` with explicit `kamak_json_limits`.
+- `json.h` now states the output rules of `kamak_json_write()` and `kamak_json_mut_write()` (member
+  order, number form, escaping), and they hold in every release.
+
+### Changed
+
+- The stdio transports and the HTTP server's SSE events write each CR or LF byte of a message as a
+  space, so a raw value holding newlines between its tokens keeps the message on one line. The
+  stdio client transport no longer refuses such a message with `KAMAK_ERR_INVALID_ARGUMENT`.
 
 ## [0.1.0] - 2026-12-13
 
