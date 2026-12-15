@@ -20,12 +20,18 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
 - `kamak_json_mut_parse_ex()`: `kamak_json_mut_parse()` with explicit `kamak_json_limits`.
 - `json.h` now states the output rules of `kamak_json_write()` and `kamak_json_mut_write()` (member
   order, number form, escaping), and they hold in every release.
+- `kamak/sse.h`: the incremental parser for server-sent events that the HTTP transports use, now
+  public. `kamak_sse_feed()` takes a stream in pieces of any size and passes each event's type,
+  data and last event ID to a callback; `kamak_sse_last_event_id()`, `kamak_sse_retry_ms()` and
+  `kamak_sse_reset()` support reconnecting. See the [guide](docs/guide/sse.md).
 
 ### Changed
 
 - The stdio transports and the HTTP server's SSE events write each CR or LF byte of a message as a
   space, so a raw value holding newlines between its tokens keeps the message on one line. The
   stdio client transport no longer refuses such a message with `KAMAK_ERR_INVALID_ARGUMENT`.
+- A `retry` field above 86400000 ms (a day) now counts as a day. Before, some such values (from
+  86400001 to about 864000000) were taken as sent and larger ones were ignored.
 
 ## [0.1.0] - 2026-12-13
 

@@ -4,11 +4,12 @@
  * stream"): CRLF, LF or CR line endings, an optional leading BOM, comments,
  * multi-line data. Portable core: no OS dependencies.
  */
-#ifndef KAMAK_SSE_H
-#define KAMAK_SSE_H
+#ifndef KAMAK_TRANSPORT_SSE_H
+#define KAMAK_TRANSPORT_SSE_H
 
 #include "buf.h"
 #include "internal.h"
+#include "kamak/sse.h"
 
 /* One dispatched event. @p event is "message" unless an `event:` field set it. */
 typedef kamak_status (*kamak__sse_event_fn)(void *user, kamak_str event, kamak_str data);
@@ -21,7 +22,7 @@ typedef struct kamak__sse {
     size_t id_buf_len;
     char last_id[256]; /* the last event ID: id_buf as of the last dispatch */
     size_t last_id_len;
-    int64_t retry_ms; /* the last valid `retry` field; -1: none */
+    int64_t retry_ms; /* the last valid `retry` field, at most a day; -1: none */
     size_t bom_len;   /* bytes of a leading BOM read so far */
     bool started;     /* past the optional BOM */
     bool after_cr;    /* the previous byte was CR: a following LF belongs to it */
@@ -37,6 +38,13 @@ KAMAK__HIDDEN void kamak__sse_init(kamak__sse *p, const kamak_allocator *alloc, 
 KAMAK__HIDDEN void kamak__sse_dispose(kamak__sse *p);
 
 /*
+ * Prepares @p p for a new stream: clears the line, the event being read (its
+ * `id` field included), the failure and the BOM state. Keeps last_id and
+ * retry_ms.
+ */
+KAMAK__HIDDEN void kamak__sse_reset(kamak__sse *p);
+
+/*
  * Feeds bytes; dispatches each complete event to @p fn. Returns KAMAK_OK,
  * KAMAK_ERR_LIMIT_EXCEEDED, KAMAK_ERR_NO_MEMORY or the first error of @p fn;
  * after an error the parser refuses further input.
@@ -44,4 +52,4 @@ KAMAK__HIDDEN void kamak__sse_dispose(kamak__sse *p);
 KAMAK__HIDDEN kamak_status kamak__sse_feed(kamak__sse *p, const char *bytes, size_t len,
                                            kamak__sse_event_fn fn, void *user);
 
-#endif /* KAMAK_SSE_H */
+#endif /* KAMAK_TRANSPORT_SSE_H */

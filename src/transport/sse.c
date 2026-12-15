@@ -20,6 +20,21 @@ void kamak__sse_dispose(kamak__sse *p)
     kamak__buf_dispose(&p->event);
 }
 
+void kamak__sse_reset(kamak__sse *p)
+{
+    kamak__buf_clear(&p->line);
+    kamak__buf_clear(&p->data);
+    kamak__buf_clear(&p->event);
+    /* An `id` field of the discarded event does not count. */
+    memcpy(p->id_buf, p->last_id, p->last_id_len);
+    p->id_buf_len = p->last_id_len;
+    p->bom_len = 0;
+    p->started = false;
+    p->after_cr = false;
+    p->has_data = false;
+    p->failed = false;
+}
+
 static bool field_is(kamak_str f, const char *name)
 {
     return kamak_str_eq(f, kamak_str_from_cstr(name));
@@ -84,13 +99,16 @@ static kamak_status process_line(kamak__sse *p, kamak__sse_event_fn fn, void *us
         return KAMAK_OK;
     }
     if (field_is(field, "retry")) {
+        enum { DAY_MS = 86400000 };
         int64_t ms = 0;
         size_t i = 0;
-        while (i < value.len && value.ptr[i] >= '0' && value.ptr[i] <= '9' && ms < 86400000) {
-            ms = ms * 10 + (value.ptr[i++] - '0');
+        for (; i < value.len && value.ptr[i] >= '0' && value.ptr[i] <= '9'; i++) {
+            if (ms <= DAY_MS) { /* past a day the value no longer matters */
+                ms = ms * 10 + (value.ptr[i] - '0');
+            }
         }
         if (i == value.len && i != 0) {
-            p->retry_ms = ms; /* only ASCII digits; capped at a day */
+            p->retry_ms = ms < DAY_MS ? ms : DAY_MS; /* only ASCII digits; at most a day */
         }
         return KAMAK_OK;
     }
@@ -143,4 +161,93 @@ kamak_status kamak__sse_feed(kamak__sse *p, const char *bytes, size_t len, kamak
         p->failed = true;
     }
     return st;
+}
+
+/* ---- The public parser (kamak/sse.h) ------------------------------------ */
+
+struct kamak_sse {
+    kamak__sse inner;
+    const kamak_allocator *alloc;
+    kamak_sse_event_fn fn; /* set for the duration of a feed */
+    void *user;
+    bool feeding;
+};
+
+kamak_status kamak_sse_create(const kamak_sse_options *options, const kamak_allocator *alloc,
+                              kamak_sse **out)
+{
+    if (out == NULL) {
+        return KAMAK_ERR_INVALID_ARGUMENT;
+    }
+    *out = NULL;
+    kamak_sse_options o = KAMAK_SSE_OPTIONS_INIT;
+    if (options != NULL) {
+        if (!KAMAK__OPTS_VALID(options, kamak_sse_options)) {
+            return KAMAK__OPTS_ERROR(options, kamak_sse_options);
+        }
+        memcpy(&o, options, options->struct_size);
+    }
+    alloc = kamak__alloc_or_default(alloc);
+    kamak_sse *p = kamak__malloc(alloc, sizeof *p);
+    if (p == NULL) {
+        return KAMAK_ERR_NO_MEMORY;
+    }
+    memset(p, 0, sizeof *p);
+    p->alloc = alloc;
+    kamak__sse_init(&p->inner, alloc, o.max_event_bytes);
+    *out = p;
+    return KAMAK_OK;
+}
+
+/* The internal callback has no id: the last event ID is set just before it runs. */
+static kamak_status trampoline(void *user, kamak_str event, kamak_str data)
+{
+    kamak_sse *p = user;
+    kamak_str id = {p->inner.last_id, p->inner.last_id_len};
+    return p->fn(p->user, event, data, id);
+}
+
+kamak_status kamak_sse_feed(kamak_sse *p, const char *bytes, size_t len, kamak_sse_event_fn fn,
+                            void *user)
+{
+    if (p == NULL || fn == NULL || (bytes == NULL && len != 0) || p->feeding) {
+        return KAMAK_ERR_INVALID_ARGUMENT;
+    }
+    p->fn = fn;
+    p->user = user;
+    p->feeding = true;
+    kamak_status st = kamak__sse_feed(&p->inner, bytes != NULL ? bytes : "", len, trampoline, p);
+    p->feeding = false;
+    p->fn = NULL;
+    p->user = NULL;
+    return st;
+}
+
+kamak_str kamak_sse_last_event_id(const kamak_sse *p)
+{
+    if (p == NULL) {
+        return (kamak_str){"", 0};
+    }
+    return (kamak_str){p->inner.last_id, p->inner.last_id_len};
+}
+
+int64_t kamak_sse_retry_ms(const kamak_sse *p)
+{
+    return p != NULL ? p->inner.retry_ms : -1;
+}
+
+void kamak_sse_reset(kamak_sse *p)
+{
+    if (p != NULL) {
+        kamak__sse_reset(&p->inner);
+    }
+}
+
+void kamak_sse_free(kamak_sse *p)
+{
+    if (p == NULL) {
+        return;
+    }
+    kamak__sse_dispose(&p->inner);
+    kamak__free(p->alloc, p);
 }

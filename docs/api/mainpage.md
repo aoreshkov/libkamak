@@ -9,6 +9,7 @@ Include `kamak/kamak.h` for everything, or a single header:
 |---|---|
 | kamak/core.h | Status codes, strings, allocators, arenas, version |
 | kamak/json.h | JSON parser, reader and builder |
+| kamak/sse.h | Incremental parser for server-sent events |
 | kamak/protocol.h | Protocol versions, method names, error codes and shared types |
 | kamak/server.h | Server engine: tools, resources, prompts, calls, sessions |
 | kamak/client.h | Client engine and the client transport interface |
