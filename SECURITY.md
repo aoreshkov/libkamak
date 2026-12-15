@@ -4,7 +4,8 @@
 
 | Version | Supported |
 |---|---|
-| `0.1.x` | yes |
+| `0.2.x` | yes |
+| `0.1.x` | no |
 | `main` | yes |
 
 Security fixes go to the latest minor release line only. Before 1.0, upgrade
