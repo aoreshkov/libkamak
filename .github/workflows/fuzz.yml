@@ -22,7 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         target: [fuzz_json, fuzz_text, fuzz_server, fuzz_uritemplate, fuzz_http, fuzz_sse, fuzz_client,
-                 fuzz_oauth, fuzz_stdio, fuzz_http_agent, fuzz_json_partial]
+                 fuzz_oauth, fuzz_stdio, fuzz_http_agent, fuzz_json_partial, fuzz_schema]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,7 +39,9 @@ jobs:
           # Seeds are read-only inputs: libFuzzer writes only to corpus-run.
           seeds="fuzz/corpus/${TARGET#fuzz_}"
           [ "$TARGET" = fuzz_json ] && seeds="$seeds spec/2026-07-28/examples/*"
-          ./build/fuzz/fuzz/$TARGET corpus-run $seeds \
+          dict=()
+          [ -f "fuzz/$TARGET.dict" ] && dict=("-dict=fuzz/$TARGET.dict")
+          ./build/fuzz/fuzz/$TARGET corpus-run $seeds "${dict[@]}" \
             -max_total_time=$SECONDS_TO_RUN -max_len=65536 -timeout=10 -rss_limit_mb=2048 \
             -artifact_prefix=artifacts/
       - if: failure()

@@ -10,8 +10,8 @@
 # documents, and every line is instrumented, as MemorySanitizer needs. Without it, libkamak is
 # built without libcurl.
 #
-# Writes to $OUT, for each fuzz/fuzz_<name>.c: the target fuzz_<name> and its seed corpus
-# fuzz_<name>_seed_corpus.zip.
+# Writes to $OUT, for each fuzz/fuzz_<name>.c: the target fuzz_<name>, its seed corpus
+# fuzz_<name>_seed_corpus.zip, and its dictionary fuzz_<name>.dict if fuzz/ has one.
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 jobs=$(nproc)
@@ -49,6 +49,9 @@ for src in "$root"/fuzz/fuzz_*.c; do
   target=$(basename "$src" .c)
   name=${target#fuzz_}
   cp "$WORK/kamak-build/fuzz/$target" "$OUT/"
+  if [ -f "$root/fuzz/$target.dict" ]; then
+    cp "$root/fuzz/$target.dict" "$OUT/"
+  fi
 
   seeds=("$root/fuzz/corpus/$name"/*)
   case $name in

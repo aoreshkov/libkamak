@@ -551,7 +551,7 @@ static bool template_expression(const char *e, size_t n)
     }
 }
 
-/* RFC 6570 section 2: literals and expressions */
+/* RFC 6570 section 2: literals and expressions. Literals may hold "'" (erratum 6937). */
 static bool format_uri_template(const char *s, size_t n)
 {
     size_t i = 0;
@@ -569,7 +569,7 @@ static bool format_uri_template(const char *s, size_t n)
                 return false;
             }
             i += 3;
-        } else if (c < 0x80 && (c <= 0x20 || c == 0x7F || strchr("\"'<>\\^`{|}", c) != NULL)) {
+        } else if (c < 0x80 && (c <= 0x20 || c == 0x7F || strchr("\"<>\\^`{|}", c) != NULL)) {
             return false;
         } else {
             i++; /* bytes >= 0x80 are ucschar / iprivate; the parser checked UTF-8 */

@@ -38,6 +38,15 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
   reports, parses the finished value with `kamak_json_parse()`, and gives a best-effort snapshot of
   an unfinished value, with open strings and containers closed. See the
   [guide](docs/guide/json.md#values-that-arrive-in-pieces).
+- `kamak/schema.h`: a JSON Schema (draft 2020-12) validator, for tool `inputSchema` and
+  `outputSchema` among others. `kamak_schema_compile()` checks a schema once and
+  `kamak_schema_validate()` reports each violation with a JSON Pointer to it. Every keyword is
+  implemented except `pattern`, `patternProperties`, `$dynamicRef` and embedded schema resources;
+  by default, a schema that uses one does not compile, and `KAMAK_SCHEMA_UNKNOWN_IGNORE` skips them
+  for schemas written by others. References stay within the schema; numbers compare exactly;
+  `format` is checked on request (`date-time`, `uri`, `uri-template`, `byte`); `max_depth` and
+  `max_steps` bound the work. It passes the official JSON Schema Test Suite for the keywords it
+  implements. New status `KAMAK_ERR_SCHEMA_VIOLATION`. See the [guide](docs/guide/schema.md).
 
 ### Changed
 

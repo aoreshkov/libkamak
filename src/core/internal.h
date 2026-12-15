@@ -200,6 +200,25 @@ struct kamak_json_limits;
 kamak_status kamak__json_limits_resolve(const struct kamak_json_limits *in,
                                         struct kamak_json_limits *out);
 
+/* A JSON number as the backend holds it: a signed or unsigned 64-bit integer, or a double. */
+typedef enum kamak__num_kind { KAMAK__NUM_SINT, KAMAK__NUM_UINT, KAMAK__NUM_REAL } kamak__num_kind;
+typedef struct kamak__num {
+    kamak__num_kind kind;
+    int64_t i;  /* KAMAK__NUM_SINT: a negative value; non-negative ones are KAMAK__NUM_UINT */
+    uint64_t u; /* KAMAK__NUM_UINT */
+    double d;   /* KAMAK__NUM_REAL: always finite */
+} kamak__num;
+
+/* Reads number @p v exactly. Returns false if @p v is not a number. */
+struct kamak_json;
+KAMAK__HIDDEN bool kamak__json_get_num(const struct kamak_json *v, kamak__num *out);
+
+/* Like kamak_json_obj_iter_next(), but gives the member name as a string value of the same
+ * document, so it can be passed where a value is expected. */
+struct kamak_json_iter;
+KAMAK__HIDDEN const struct kamak_json *
+kamak__json_obj_iter_next_name(struct kamak_json_iter *it, const struct kamak_json **name);
+
 /*
  * Line framing (stdio, SSE): a serialised message holds a CR or LF byte only as whitespace inside
  * a raw JSON value (kamak_json_mut_raw()), since JSON strings cannot contain one. Transports that

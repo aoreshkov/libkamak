@@ -16,7 +16,7 @@
 
 UTEST(status, every_code_has_a_name)
 {
-    for (int s = KAMAK_OK; s <= KAMAK_ERR_UNAUTHORIZED; s++) {
+    for (int s = KAMAK_OK; s <= KAMAK_ERR_SCHEMA_VIOLATION; s++) {
         const char *name = kamak_status_str((kamak_status)s);
         ASSERT_TRUE(name != NULL);
         ASSERT_NE(0, strcmp(name, "unknown status"));

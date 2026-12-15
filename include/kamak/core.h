@@ -76,10 +76,12 @@ typedef enum kamak_status {
     KAMAK_PENDING = 15, /**< The handler deferred; it will call kamak_call_complete() later. */
     KAMAK_INPUT_REQUIRED = 16, /**< The handler needs client input (multi round-trip request). */
     /* Client request outcomes (see kamak/client.h). */
-    KAMAK_ERR_RPC = 17,         /**< The peer answered with a JSON-RPC error. */
-    KAMAK_ERR_CANCELLED = 18,   /**< The request was cancelled before it completed. */
-    KAMAK_ERR_TIMEOUT = 19,     /**< The request did not complete in time. */
-    KAMAK_ERR_UNAUTHORIZED = 20 /**< The server refused the request, and authorization failed. */
+    KAMAK_ERR_RPC = 17,          /**< The peer answered with a JSON-RPC error. */
+    KAMAK_ERR_CANCELLED = 18,    /**< The request was cancelled before it completed. */
+    KAMAK_ERR_TIMEOUT = 19,      /**< The request did not complete in time. */
+    KAMAK_ERR_UNAUTHORIZED = 20, /**< The server refused the request, and authorization failed. */
+    /* Validation outcome (see kamak/schema.h). */
+    KAMAK_ERR_SCHEMA_VIOLATION = 21 /**< A value does not match its JSON Schema. */
 } kamak_status;
 
 /** Returns a static, human-readable name for @p status (never NULL). */

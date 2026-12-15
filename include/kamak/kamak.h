@@ -17,6 +17,7 @@
 #include "kamak/json.h"
 #include "kamak/oauth.h"
 #include "kamak/protocol.h"
+#include "kamak/schema.h"
 #include "kamak/server.h"
 #include "kamak/sse.h"
 #include "kamak/stdio.h"

@@ -24,8 +24,10 @@
  * "<capture:NAME>" matches any value and stores it. "<ref:NAME>" stands for a
  * stored value, both in expected JSON and, quotes included, in sent lines.
  *
- * The harness frames lines and compares JSON itself, with a separate yyjson
- * build: it shares no code with the library it tests.
+ * The harness frames lines, validates and compares JSON itself, with a separate
+ * yyjson build: it shares no code with the library it tests. Each message is
+ * also validated with libkamak's own validator (kamak/schema.h), and the two
+ * verdicts must agree.
  * Exit status: 0 every case passed, 1 a case failed, 2 usage or case file error.
  */
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
@@ -38,6 +40,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "kamak/json.h"
+#include "kamak/schema.h"
 #include "schema_check.h"
 #include "yyjson.h"
 
@@ -903,6 +907,97 @@ typedef struct {
     const char *prefix;
 } schema_report;
 
+/* libkamak's validator: the schema with "$ref":"#/$defs/<def>" at its root, compiled per def. */
+static struct {
+    char *spec;
+    size_t spec_len;
+    struct {
+        char *def;
+        kamak_schema *s;
+    } cache[64];
+    size_t n;
+} g_kamak;
+
+static kamak_schema *kamak_def_schema(const char *def)
+{
+    for (size_t i = 0; i < g_kamak.n; i++) {
+        if (strcmp(g_kamak.cache[i].def, def) == 0) {
+            return g_kamak.cache[i].s;
+        }
+    }
+    if (g_kamak.n == sizeof g_kamak.cache / sizeof g_kamak.cache[0]) {
+        return NULL;
+    }
+    kamak_json_doc *doc = NULL;
+    kamak_json_builder *b = NULL;
+    kamak_schema *s = NULL;
+    char *text_out = NULL;
+    size_t len = 0;
+    char ref[256];
+    (void)snprintf(ref, sizeof ref, "#/$defs/%s", def);
+    bool ok =
+        kamak_json_parse(g_kamak.spec, g_kamak.spec_len, NULL, NULL, &doc, NULL) == KAMAK_OK &&
+        kamak_json_builder_create(NULL, &b) == KAMAK_OK;
+    if (ok) {
+        kamak_json_mut *root = kamak_json_mut_copy(b, kamak_json_doc_root(doc));
+        ok = kamak_json_mut_obj_put(b, root, KAMAK_STR("$ref"),
+                                    kamak_json_mut_string(b, kamak_str_from_cstr(ref))) ==
+                 KAMAK_OK &&
+             kamak_json_mut_write(b, root, NULL, &text_out, &len) == KAMAK_OK;
+    }
+    kamak_json_builder_free(b);
+    kamak_json_doc_free(doc);
+    doc = NULL;
+    kamak_schema_options o = KAMAK_SCHEMA_OPTIONS_INIT;
+    o.assert_formats = true;
+    kamak_json_error err;
+    ok = ok && kamak_json_parse(text_out, len, NULL, NULL, &doc, NULL) == KAMAK_OK &&
+         kamak_schema_compile(kamak_json_doc_root(doc), &o, NULL, &s, &err) == KAMAK_OK;
+    kamak_free(NULL, text_out);
+    kamak_json_doc_free(doc);
+    if (!ok) {
+        return NULL;
+    }
+    g_kamak.cache[g_kamak.n].def = xstrndup(def, strlen(def));
+    g_kamak.cache[g_kamak.n].s = s;
+    return g_kamak.cache[g_kamak.n++].s;
+}
+
+static void kamak_side_free(void)
+{
+    for (size_t i = 0; i < g_kamak.n; i++) {
+        free(g_kamak.cache[i].def);
+        kamak_schema_free(g_kamak.cache[i].s);
+    }
+    free(g_kamak.spec);
+    memset(&g_kamak, 0, sizeof g_kamak);
+}
+
+/* Validates with both validators; a disagreement is a problem of its own. */
+static void check_both(const schema_check *sc, schema_report *r, const char *json, size_t len,
+                       schema_check_report_fn *report)
+{
+    bool theirs = schema_check_text(sc, r->def, json, len, report, r);
+    kamak_schema *s = kamak_def_schema(r->def);
+    kamak_json_doc *doc = NULL;
+    if (s == NULL) {
+        text_addf(r->problems, "kamak_schema: cannot compile the schema for %s\n", r->def);
+        return;
+    }
+    if (kamak_json_parse(json, len, NULL, NULL, &doc, NULL) != KAMAK_OK) {
+        if (theirs) {
+            text_addf(r->problems, "kamak_schema: the message does not parse\n");
+        }
+        return;
+    }
+    kamak_status st = kamak_schema_validate(s, kamak_json_doc_root(doc), NULL, NULL);
+    kamak_json_doc_free(doc);
+    if ((st == KAMAK_OK) != theirs) {
+        text_addf(r->problems, "the validators disagree on %s: kamak_schema says %s\n", r->def,
+                  kamak_status_str(st));
+    }
+}
+
 static void report_violation(void *ctx, const char *where, const char *message)
 {
     schema_report *r = ctx;
@@ -914,7 +1009,7 @@ static void check_schema(const schema_check *sc, const char *def, const char *li
 {
     schema_report r = {problems, def, ""};
     if (strncmp(def, "result:", 7) != 0) {
-        (void)schema_check_text(sc, def, line, len, report_violation, &r);
+        check_both(sc, &r, line, len, report_violation);
         return;
     }
     r.def = def + 7;
@@ -930,7 +1025,7 @@ static void check_schema(const schema_check *sc, const char *def, const char *li
         (void)fputs("out of memory\n", stderr);
         exit(2);
     }
-    (void)schema_check_text(sc, r.def, json, n, report_violation, &r);
+    check_both(sc, &r, json, n, report_violation);
     free(json);
 }
 
@@ -1119,6 +1214,7 @@ int main(int argc, char **argv)
         (void)fprintf(stderr, "ERROR %s: %s\n", schema_path, err);
         return 2;
     }
+    g_kamak.spec = schema_check_read_file(schema_path, &g_kamak.spec_len);
     case_list cl = {0};
     int status = 2;
     if (load_cases(cases_path, sc, &cl)) {
@@ -1128,5 +1224,6 @@ int main(int argc, char **argv)
     }
     free_cases(&cl);
     schema_check_free(sc);
+    kamak_side_free();
     return status;
 }

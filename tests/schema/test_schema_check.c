@@ -352,6 +352,7 @@ UTEST(schema_check, format_uri_template)
         "/users/{id}/repos{?page,per_page}",
         "caf\xc3\xa9/{x}",
         "{/a,b*,c:9999}",
+        "a'b", /* RFC 6570 erratum 6937 */
     };
     static const char *const bad[] = {
         "{",   "}",    "{}",  "{=x}",   "{a,}", "{a:0}", "{a:10000}", "{a b}",
