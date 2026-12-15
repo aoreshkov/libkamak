@@ -211,12 +211,15 @@ static kamak_server *make_server(bool sessions)
     if (sessions) {
         o.list_changed = KAMAK_LIST_TOOLS | KAMAK_LIST_PROMPTS | KAMAK_LIST_RESOURCES;
         o.resource_updates = true;
+        o.validate_tool_arguments = true; /* the session server checks echo's arguments */
     }
     kamak_server *srv = NULL;
     CHECK(kamak_server_create(&o, &srv) == KAMAK_OK);
     kamak_tool_def t = KAMAK_TOOL_DEF_INIT;
     t.name = KAMAK_STR("echo");
-    t.input_schema = KAMAK_STR("{\"type\":\"object\",\"required\":[\"text\"]}");
+    t.input_schema = KAMAK_STR("{\"type\":\"object\",\"properties\":{\"text\":{\"type\":"
+                               "\"string\",\"maxLength\":64},\"n\":{\"type\":\"integer\","
+                               "\"minimum\":0}},\"required\":[\"text\"]}");
     t.fn = h_text;
     CHECK(kamak_server_add_tool(srv, &t) == KAMAK_OK);
     t.name = KAMAK_STR("ask");

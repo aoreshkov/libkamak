@@ -92,8 +92,10 @@ static kamak_status add_forecast_tool(kamak_server *srv)
 
 The definition is validated and copied, so it can live on the stack. An empty
 `input_schema` means the tool takes no arguments. The schemas are passed to
-clients as they are; libkamak does not validate arguments against them, so the
-handler checks what it uses.
+clients as they are. Unless the server is created with
+`validate_tool_arguments`, libkamak does not validate arguments against them,
+and the handler checks what it uses, by hand as below or with the
+[JSON Schema validator](schema.md#validating-a-tools-arguments).
 
 The handler reads the arguments with the [JSON functions](json.md):
 

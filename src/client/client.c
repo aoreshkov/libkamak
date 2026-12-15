@@ -205,6 +205,33 @@ static kamak_status client_init(kamak_client *c)
 {
     KAMAK__TRY(kamak_arena_create(c->alloc, 1024, 0, &c->arena));
     KAMAK__TRY(kamak_arena_create(c->alloc, 1024, 0, &c->tools_arena));
+    if (c->o.validate_structured_content) {
+        /* Output schemas come from the server: by default, unknown keywords are ignored. */
+        kamak_schema_options so = KAMAK_SCHEMA_OPTIONS_INIT;
+        const kamak_schema_options *given = c->o.output_schema_options;
+        if (given != NULL) {
+            if (!KAMAK__OPTS_VALID(given, kamak_schema_options)) {
+                return KAMAK__OPTS_ERROR(given, kamak_schema_options);
+            }
+            memcpy(&so, given, given->struct_size);
+            so.struct_size = (uint32_t)sizeof so;
+        } else {
+            so.unknown_keywords = KAMAK_SCHEMA_UNKNOWN_IGNORE;
+        }
+        c->schema_opts = so;
+        c->o.output_schema_options = &c->schema_opts;
+        /* Compiling `true` checks the remaining options, such as max_depth, once. */
+        kamak_json_doc *doc = NULL;
+        KAMAK__TRY(kamak_json_parse("true", 4, NULL, c->alloc, &doc, NULL));
+        kamak_schema *probe = NULL;
+        kamak_status st =
+            kamak_schema_compile(kamak_json_doc_root(doc), &c->schema_opts, c->alloc, &probe, NULL);
+        kamak_schema_free(probe);
+        kamak_json_doc_free(doc);
+        KAMAK__TRY(st);
+    } else {
+        c->o.output_schema_options = NULL;
+    }
     const kamak_implementation *in = &c->o.info;
     if (in->name.len == 0 || in->version.len == 0 || !kamak_utf8_valid(in->name) ||
         !kamak_utf8_valid(in->version) || !kamak_utf8_valid(in->title) ||
@@ -578,6 +605,10 @@ static void finish(kamak_client_request *rq, kamak_status st)
         return;
     }
     kamak_client *c = rq->c;
+    if (st == KAMAK_OK && rq->kind == KAMAK__RQ_USER && c->o.validate_structured_content &&
+        str_is(rq->method, KAMAK_METHOD_TOOLS_CALL)) {
+        st = kamak__tools_check_result(c, rq);
+    }
     rq->state = KAMAK__RQ_DONE;
     rq->status = st;
     if (!rq->asking) {
@@ -766,6 +797,7 @@ static void client_free(kamak_client *c)
     kamak_json_doc_free(c->server_doc);
     kamak__cache_dispose(c);
     kamak__free(c->alloc, c->auth);
+    kamak__tools_forget(c);
     kamak_arena_destroy(c->tools_arena);
     kamak_arena_destroy(c->arena);
     kamak__free(c->alloc, c);
@@ -2588,7 +2620,8 @@ static void handle_response(kamak_client_request *rq, kamak_json_doc *doc, const
         return;
     }
     kamak_status st = KAMAK_OK;
-    if (c->http && !rq->legacy && str_is(rq->method, KAMAK_METHOD_TOOLS_LIST)) {
+    if (((c->http && !rq->legacy) || c->o.validate_structured_content) &&
+        str_is(rq->method, KAMAK_METHOD_TOOLS_LIST)) {
         st = kamak__tools_filter(c, rq);
     }
     if (!rq->legacy && !rq->probe && str_is(rq->method, KAMAK_METHOD_SERVER_DISCOVER)) {
@@ -3200,7 +3233,9 @@ kamak_status kamak_client_request_status(const kamak_client_request *rq)
 
 const kamak_json *kamak_client_request_result(const kamak_client_request *rq)
 {
-    return rq != NULL && rq->status == KAMAK_OK ? rq->result : NULL;
+    return rq != NULL && (rq->status == KAMAK_OK || rq->status == KAMAK_ERR_SCHEMA_VIOLATION)
+               ? rq->result
+               : NULL;
 }
 
 const kamak_json *kamak_client_request_error(const kamak_client_request *rq)

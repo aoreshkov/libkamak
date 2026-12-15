@@ -40,6 +40,7 @@
 #include "kamak/core.h"
 #include "kamak/json.h"
 #include "kamak/protocol.h"
+#include "kamak/schema.h"
 
 KAMAK_BEGIN_DECLS
 
@@ -172,6 +173,23 @@ typedef struct kamak_server_options {
      */
     kamak_deprecation_fn on_deprecation;
     void *deprecation_user; /**< Passed to @ref on_deprecation. */
+    /**
+     * Check the arguments of each `tools/call` against the tool's
+     * `input_schema` (see kamak/schema.h) before its handler runs. Each
+     * tool's schema is then compiled when the tool is added: a schema that
+     * does not compile fails kamak_server_add_tool() with the status of
+     * kamak_schema_compile(). Arguments that do not match are answered with a
+     * tool error (`isError`) that lists the violations, so the model can
+     * correct them, and the handler does not run. Missing arguments are
+     * checked as an empty object. Default false.
+     */
+    bool validate_tool_arguments;
+    /**
+     * How tools' input schemas are compiled when @ref validate_tool_arguments
+     * is set; copied by create. NULL: the defaults, under which a keyword the
+     * validator does not implement, such as `pattern`, fails the registration.
+     */
+    const kamak_schema_options *tool_schema_options;
 } kamak_server_options;
 
 /** Initializes an ::kamak_server_options with its defaults. */
@@ -204,6 +222,8 @@ typedef struct kamak_server_options {
        NULL,                                                                                       \
        NULL,                                                                                       \
        NULL,                                                                                       \
+       NULL,                                                                                       \
+       false,                                                                                      \
        NULL}
 #else
 /* Designated, so that the deprecated `logging` member is not named. */

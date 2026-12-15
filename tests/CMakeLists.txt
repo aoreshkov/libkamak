@@ -30,8 +30,10 @@ add_executable(kamak_unit_tests
   unit/test_http.c
   unit/test_http_parser.c
   unit/test_json.c
+  unit/test_json_partial.c
   unit/test_jsonrpc.c
   unit/test_notify.c
+  unit/test_schema.c
   unit/test_server.c
   unit/test_sse.c
   unit/test_tasks.c
@@ -39,6 +41,7 @@ add_executable(kamak_unit_tests
   unit/test_stdio.c
   unit/test_stdio_client.c
   unit/test_http_client.c
+  unit/test_http_agent.c
   unit/test_oauth.c
   unit/test_oauth_loopback.c
   unit/test_uritemplate.c
@@ -101,7 +104,8 @@ kamak_target_warnings(kamak_stdio_peer)
 add_dependencies(kamak_unit_tests kamak_stdio_peer)
 target_compile_definitions(kamak_unit_tests PRIVATE
   KAMAK_TEST_STDIO_PEER="$<TARGET_FILE:kamak_stdio_peer>"
-  KAMAK_SPEC_DIR="${PROJECT_SOURCE_DIR}/spec")
+  KAMAK_SPEC_DIR="${PROJECT_SOURCE_DIR}/spec"
+  KAMAK_JSTS_DIR="${PROJECT_SOURCE_DIR}/third_party/json-schema-test-suite/tests")
 # The Tasks tests validate what the server sends against the extension's schema.
 target_link_libraries(kamak_unit_tests PRIVATE kamak_test_schema)
 
@@ -206,7 +210,7 @@ endforeach()
 # kamak_wire_test --server PATH --schema FILE CASES: drives a stdio server through
 # the cases in tests/wire/<version>.cases and validates everything it writes.
 add_executable(kamak_wire_test wire/wire_test.c)
-target_link_libraries(kamak_wire_test PRIVATE kamak_test_schema)
+target_link_libraries(kamak_wire_test PRIVATE kamak_test_schema kamak::kamak)
 kamak_target_warnings(kamak_wire_test)
 if(TARGET hello_stdio_server)
   foreach(v IN ITEMS 2026-07-28 2025-11-25)

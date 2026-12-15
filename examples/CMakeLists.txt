@@ -38,3 +38,7 @@ add_executable(http_client http_client/main.c) # reports KAMAK_ERR_UNSUPPORTED w
 target_link_libraries(http_client PRIVATE kamak::kamak)
 kamak_target_warnings(http_client)
 
+
+add_executable(http_stream http_stream/main.c) # reports KAMAK_ERR_UNSUPPORTED without libcurl
+target_link_libraries(http_stream PRIVATE kamak::kamak)
+kamak_target_warnings(http_stream)

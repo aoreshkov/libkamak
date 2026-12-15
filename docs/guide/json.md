@@ -189,3 +189,63 @@ cached: no whitespace outside raw values, members in document or insertion
 order, numbers in their shortest exact form (`100.0`, `1e30`, `1.5e-7`), and
 only `"`, `\` and control characters escaped in strings. `json.h` states the
 rules in full.
+
+## Values that arrive in pieces
+
+A JSON value sometimes arrives in fragments, for example tool-call arguments
+streamed by a model API. `kamak_json_partial` collects the fragments and,
+after each one, says what the text so far is. Create one with
+`kamak_json_partial_create()`, which takes `kamak_json_limits` like
+`kamak_json_parse()`.
+
+| State | Meaning |
+|---|---|
+| `KAMAK_JSON_PARTIAL_EMPTY` | Nothing yet, or only whitespace. |
+| `KAMAK_JSON_PARTIAL_INCOMPLETE` | The start of a value. |
+| `KAMAK_JSON_PARTIAL_COMPLETE` | One whole value, then only whitespace. |
+| `KAMAK_JSON_PARTIAL_INVALID` | Cannot become a value any more, or over a limit. Final. |
+
+```c
+/* For each fragment. Returns false once the value cannot be valid any more. */
+static bool on_fragment(kamak_json_partial *p, kamak_str fragment)
+{
+    if (kamak_json_partial_append(p, fragment.ptr, fragment.len) != KAMAK_OK) {
+        return false; /* over max_input_bytes, or out of memory */
+    }
+    return kamak_json_partial_state_of(p) != KAMAK_JSON_PARTIAL_INVALID;
+}
+
+/* At the end of the stream: the arguments, or why there are none. */
+static kamak_status on_end(kamak_json_partial *p, kamak_json_doc **args)
+{
+    kamak_json_error err;
+    kamak_status st = kamak_json_partial_finish(p, args, &err);
+    if (st != KAMAK_OK) {
+        kamak_str text = kamak_json_partial_text(p); /* the whole text, even when invalid */
+        fprintf(stderr, "bad arguments at byte %zu (%s): %.*s\n", err.offset, err.message,
+                (int)text.len, text.ptr);
+    }
+    kamak_json_partial_free(p);
+    return st;
+}
+```
+
+- The bytes are checked as they arrive, under the rules of
+  `kamak_json_parse()` and the `kamak_json_limits` given. At the first byte
+  that cannot continue a value, the state becomes INVALID and
+  `kamak_json_partial_error()` gives its offset and the reason. Later
+  fragments are still stored, so the whole text can be reported; only
+  `max_input_bytes` refuses them.
+- `kamak_json_partial_finish()` parses the text with `kamak_json_parse()`,
+  so the two never disagree. Two checks need the whole value and are left to
+  it: duplicate member names, and numbers too large for a double (`1e400`).
+  So a COMPLETE text can still fail there.
+- A number at the top level is COMPLETE as soon as it is one: `12` may still
+  become `123`. Values that end in a bracket or a quote have no such case.
+- `kamak_json_partial_snapshot()` gives a best-effort value while the text
+  is unfinished, for example to show a file that is still being written. Open
+  strings and containers are closed. An incomplete member name, a member
+  with no value yet, an incomplete literal, and a number that has not been
+  ended by the next byte are left out: `{"path":"src/ma` gives
+  `{"path":"src/ma"}`, and `[1,2` gives `[1]`. It fails with
+  `KAMAK_ERR_NOT_FOUND` while there is nothing to show.

@@ -11,7 +11,8 @@
  * `initialize` handshake for a 2025-era server), lists the tools and calls
  * each one (with the
  * calls from MCP_CONFORMANCE_CONTEXT's "toolCalls" if present, otherwise with
- * arguments made up from the input schema), then reads every resource and
+ * arguments made up from the input schema), checks each structured result
+ * against the tool's output schema, then reads every resource and
  * gets every prompt the server offers. Elicitations are accepted with the
  * schema's defaults, sampling gets a canned answer and roots an empty list.
  * Progress goes to stderr; the exit status is 0 unless the server could not
@@ -457,6 +458,9 @@ int main(int argc, char **argv)
     o.on_sample = on_sample;
     o.on_roots = on_roots;
     o.on_warning = on_warning;
+    /* A structuredContent that does not match the tool's outputSchema ends the call with
+       KAMAK_ERR_SCHEMA_VIOLATION, and on_warning says what is wrong. */
+    o.validate_structured_content = true;
     o.request_timeout_ms = 20000;
     if (pinned.len != 0) {
         o.versions = &pinned;

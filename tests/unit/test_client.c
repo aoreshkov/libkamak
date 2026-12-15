@@ -3325,3 +3325,285 @@ UTEST(client, transport_struct_size_is_checked)
     EXPECT_TRUE(s.destroyed);
     script_free(&s);
 }
+
+/* ------------------------------------------------------------------------- */
+/* structuredContent validation (validate_structured_content)               */
+/* ------------------------------------------------------------------------- */
+
+static char g_warnings[2048];
+static int g_warning_count;
+
+static void collect_warning(void *user, kamak_str message)
+{
+    (void)user;
+    size_t len = strlen(g_warnings);
+    snprintf(g_warnings + len, sizeof g_warnings - len, "%s%.*s", len != 0 ? "\n" : "",
+             (int)message.len, message.ptr);
+    g_warning_count++;
+}
+
+static kamak_status create_validating(script *s, const kamak_schema_options *so, kamak_client **c)
+{
+    memset(s, 0, sizeof *s);
+    kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
+    tr.attach = s_attach;
+    tr.send = s_send;
+    tr.destroy = s_destroy;
+    tr.ctx = s;
+    kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
+    o.info.name = KAMAK_STR("c");
+    o.info.version = KAMAK_STR("1");
+    o.on_warning = collect_warning;
+    o.versions = modern_only;
+    o.version_count = 1;
+    o.validate_structured_content = true;
+    o.output_schema_options = so;
+    g_warnings[0] = '\0';
+    g_warning_count = 0;
+    return kamak_client_create(&o, &tr, c);
+}
+
+/* Calls `name` and answers with `result`; returns the request's status. */
+static kamak_status call_with(script *s, const char *name, const char *result)
+{
+    kamak_client_request *rq = NULL;
+    kamak_status st =
+        kamak_client_call_tool(s->client, kamak_str_from_cstr(name), KAMAK_STR(""), NULL, &rq);
+    if (st != KAMAK_OK) {
+        return st;
+    }
+    char payload[1024];
+    snprintf(payload, sizeof payload, "\"result\":%s", result);
+    st = reply(s, s->count - 1, payload);
+    if (st == KAMAK_OK) {
+        st = kamak_client_request_status(rq);
+        /* The result stays readable after a violation. */
+        if ((st == KAMAK_OK || st == KAMAK_ERR_SCHEMA_VIOLATION) &&
+            kamak_client_request_result(rq) == NULL) {
+            st = KAMAK_ERR_INTERNAL;
+        }
+    }
+    kamak_client_request_free(rq);
+    return st;
+}
+
+static const char typed_tools[] =
+    "\"result\":{\"tools\":["
+    "{\"name\":\"typed\",\"inputSchema\":{\"type\":\"object\"},\"outputSchema\":{\"type\":"
+    "\"object\",\"properties\":{\"n\":{\"type\":\"integer\"}},\"required\":[\"n\"]}},"
+    "{\"name\":\"patterned\",\"inputSchema\":{\"type\":\"object\"},\"outputSchema\":{\"type\":"
+    "\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"pattern\":\"^a\"}}}},"
+    "{\"name\":\"remote\",\"inputSchema\":{\"type\":\"object\"},\"outputSchema\":"
+    "{\"$ref\":\"https://example.com/s.json\"}},"
+    "{\"name\":\"plain\",\"inputSchema\":{\"type\":\"object\"}}]}";
+
+UTEST(client, structured_content_is_validated)
+{
+    script s;
+    kamak_client *c = NULL;
+    ASSERT_EQ(KAMAK_OK, create_validating(&s, NULL, &c));
+    kamak_client_request *rq = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_client_list_tools(c, KAMAK_STR(""), NULL, &rq));
+    ASSERT_EQ(KAMAK_OK, reply(&s, 0, typed_tools));
+    ASSERT_EQ(KAMAK_OK, kamak_client_request_status(rq));
+    /* Nothing is dropped from the listing; the schema that does not compile is reported. */
+    EXPECT_EQ(4u, kamak_json_size(
+                      kamak_json_obj_get(kamak_client_request_result(rq), KAMAK_STR("tools"))));
+    kamak_client_request_free(rq);
+    EXPECT_EQ(1, g_warning_count);
+    EXPECT_TRUE(has(g_warnings, "a tool's outputSchema does not compile; its results are not "
+                                "checked: remote ("));
+
+    EXPECT_EQ(KAMAK_OK, call_with(&s, "typed", "{\"content\":[],\"structuredContent\":{\"n\":1}}"));
+    g_warnings[0] = '\0';
+    EXPECT_EQ(KAMAK_ERR_SCHEMA_VIOLATION,
+              call_with(&s, "typed", "{\"content\":[],\"structuredContent\":{\"n\":\"x\"}}"));
+    EXPECT_STREQ("a tool result does not match its outputSchema: typed "
+                 "(structuredContent/n: expected integer, got string)",
+                 g_warnings);
+    g_warnings[0] = '\0';
+    EXPECT_EQ(KAMAK_ERR_SCHEMA_VIOLATION, call_with(&s, "typed", "{\"content\":[]}"));
+    EXPECT_STREQ("a tool result does not match its outputSchema: typed "
+                 "(structuredContent is missing)",
+                 g_warnings);
+    /* Tool errors, unchecked schemas, tools without one and unknown tools pass. */
+    EXPECT_EQ(KAMAK_OK, call_with(&s, "typed", "{\"content\":[],\"isError\":true}"));
+    EXPECT_EQ(KAMAK_OK, call_with(&s, "remote", "{\"content\":[],\"structuredContent\":7}"));
+    EXPECT_EQ(KAMAK_OK, call_with(&s, "plain", "{\"content\":[]}"));
+    EXPECT_EQ(KAMAK_OK, call_with(&s, "other", "{\"content\":[],\"structuredContent\":1}"));
+    /* Unknown keywords are ignored by default: the rest of the schema still applies. */
+    EXPECT_EQ(KAMAK_OK,
+              call_with(&s, "patterned", "{\"content\":[],\"structuredContent\":{\"id\":\"z\"}}"));
+    EXPECT_EQ(KAMAK_ERR_SCHEMA_VIOLATION,
+              call_with(&s, "patterned", "{\"content\":[],\"structuredContent\":{\"id\":5}}"));
+
+    /* A new first page replaces what the client knows. */
+    ASSERT_EQ(KAMAK_OK, kamak_client_list_tools(c, KAMAK_STR(""), NULL, &rq));
+    ASSERT_EQ(KAMAK_OK, reply(&s, s.count - 1, "\"result\":{\"tools\":[]}"));
+    kamak_client_request_free(rq);
+    EXPECT_EQ(KAMAK_OK, call_with(&s, "typed", "{\"content\":[],\"structuredContent\":{}}"));
+    kamak_client_destroy(c);
+    script_free(&s);
+}
+
+UTEST(client, structured_content_schema_options)
+{
+    /* With the validator's defaults, unknown keywords fail compiling instead. */
+    script s;
+    kamak_client *c = NULL;
+    kamak_schema_options so = KAMAK_SCHEMA_OPTIONS_INIT;
+    ASSERT_EQ(KAMAK_OK, create_validating(&s, &so, &c));
+    kamak_client_request *rq = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_client_list_tools(c, KAMAK_STR(""), NULL, &rq));
+    ASSERT_EQ(KAMAK_OK, reply(&s, 0, typed_tools));
+    kamak_client_request_free(rq);
+    EXPECT_EQ(2, g_warning_count);
+    EXPECT_TRUE(has(g_warnings, "not checked: patterned (unsupported keyword \"pattern\""));
+    EXPECT_EQ(KAMAK_OK,
+              call_with(&s, "patterned", "{\"content\":[],\"structuredContent\":{\"id\":5}}"));
+    /* A limit stops the check: a violation, since the result could not be checked. */
+    so.max_steps = 1;
+    kamak_client_destroy(c);
+    script_free(&s);
+    ASSERT_EQ(KAMAK_OK, create_validating(&s, &so, &c));
+    ASSERT_EQ(KAMAK_OK, kamak_client_list_tools(c, KAMAK_STR(""), NULL, &rq));
+    ASSERT_EQ(KAMAK_OK, reply(&s, 0, typed_tools));
+    kamak_client_request_free(rq);
+    g_warnings[0] = '\0';
+    EXPECT_EQ(KAMAK_ERR_SCHEMA_VIOLATION,
+              call_with(&s, "typed", "{\"content\":[],\"structuredContent\":{\"n\":1}}"));
+    EXPECT_TRUE(has(g_warnings, "too deeply nested or too complex to check"));
+    kamak_client_destroy(c);
+    script_free(&s);
+
+    /* The options are checked at create; without validation they are not read. */
+    so.max_steps = 0;
+    so.max_depth = 5000;
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, create_validating(&s, &so, &c));
+    EXPECT_TRUE(s.destroyed);
+    script_free(&s);
+    so.max_depth = 0;
+    so.struct_size = (uint32_t)sizeof so + 4;
+    EXPECT_EQ(KAMAK_ERR_UNSUPPORTED, create_validating(&s, &so, &c));
+    script_free(&s);
+}
+
+static kamak_status h_count_out(kamak_call *call, void *user)
+{
+    (void)user;
+    int64_t n = 0;
+    if (kamak_json_get_int64(kamak_json_obj_get(kamak_call_arguments(call), KAMAK_STR("n")), &n) !=
+        KAMAK_OK) {
+        return KAMAK_ERR_INTERNAL; /* the server checked the arguments */
+    }
+    kamak_json_builder *b = kamak_call_builder(call);
+    kamak_json_mut *o = kamak_json_mut_object(b);
+    kamak_status st = kamak_json_mut_obj_put(b, o, KAMAK_STR("n"), kamak_json_mut_int64(b, n));
+    return st == KAMAK_OK ? kamak_call_set_structured(call, o) : st;
+}
+
+/* A server and a client that both validate, over the in-memory transport. */
+static kamak_server *validating_e2e_server(void)
+{
+    kamak_server_options o = KAMAK_SERVER_OPTIONS_INIT;
+    o.info.name = KAMAK_STR("srv");
+    o.info.version = KAMAK_STR("1");
+    o.validate_tool_arguments = true;
+    kamak_server *srv = NULL;
+    if (kamak_server_create(&o, &srv) != KAMAK_OK) {
+        return NULL;
+    }
+    kamak_tool_def t = KAMAK_TOOL_DEF_INIT;
+    t.name = KAMAK_STR("count");
+    t.input_schema = KAMAK_STR("{\"type\":\"object\",\"properties\":{\"n\":{\"type\":"
+                               "\"integer\"}},\"required\":[\"n\"]}");
+    t.output_schema = KAMAK_STR("{\"type\":\"object\",\"properties\":{\"n\":{\"type\":"
+                                "\"integer\",\"minimum\":0}},\"required\":[\"n\"]}");
+    t.fn = h_count_out;
+    if (kamak_server_add_tool(srv, &t) != KAMAK_OK || kamak_server_start(srv) != KAMAK_OK) {
+        kamak_server_destroy(srv);
+        return NULL;
+    }
+    return srv;
+}
+
+static kamak_client *validating_e2e_client(kamak_server *srv, bool http,
+                                           const kamak_allocator *alloc)
+{
+    kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
+    if (kamak_memory_transport_create(srv, http, &tr) != KAMAK_OK) {
+        return NULL;
+    }
+    kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
+    o.allocator = alloc;
+    o.info.name = KAMAK_STR("e2e");
+    o.info.version = KAMAK_STR("1");
+    o.validate_structured_content = true;
+    kamak_client *c = NULL;
+    return kamak_client_create(&o, &tr, &c) == KAMAK_OK ? c : NULL;
+}
+
+static kamak_status e2e_count(kamak_client *c, const char *args)
+{
+    kamak_client_request *rq = NULL;
+    kamak_status st =
+        kamak_client_call_tool(c, KAMAK_STR("count"), kamak_str_from_cstr(args), NULL, &rq);
+    if (st == KAMAK_OK) {
+        st = kamak_client_wait(rq);
+        if (st == KAMAK_OK &&
+            kamak_json_obj_get(kamak_client_request_result(rq), KAMAK_STR("isError")) != NULL) {
+            st = KAMAK_ERR_RPC; /* stands for "a tool error" here */
+        }
+        kamak_client_request_free(rq);
+    }
+    return st;
+}
+
+UTEST(client_e2e, both_sides_validate)
+{
+    kamak_server *srv = validating_e2e_server();
+    ASSERT_TRUE(srv != NULL);
+    for (int http = 0; http < 2; http++) {
+        kamak_client *c = validating_e2e_client(srv, http != 0, NULL);
+        ASSERT_TRUE(c != NULL);
+        kamak_client_request *rq = NULL;
+        ASSERT_EQ(KAMAK_OK, kamak_client_list_tools(c, KAMAK_STR(""), NULL, &rq));
+        EXPECT_EQ(KAMAK_OK, kamak_client_wait(rq));
+        kamak_client_request_free(rq);
+        EXPECT_EQ(KAMAK_OK, e2e_count(c, "{\"n\":3}"));
+        EXPECT_EQ(KAMAK_ERR_RPC, e2e_count(c, "{\"n\":\"3\"}"));           /* the server refuses */
+        EXPECT_EQ(KAMAK_ERR_SCHEMA_VIOLATION, e2e_count(c, "{\"n\":-1}")); /* the client does */
+        kamak_client_destroy(c);
+    }
+    kamak_server_destroy(srv);
+}
+
+UTEST(client_e2e, validation_oom_sweep)
+{
+    kamak_server *srv = validating_e2e_server();
+    ASSERT_TRUE(srv != NULL);
+    test_alloc ta;
+    test_alloc_init(&ta, -1);
+    bool completed = false;
+    for (long k = 0; k < 2000 && !completed; k++) {
+        ta.fail_at = ta.calls + k;
+        long failures = ta.failures;
+        kamak_client *c = validating_e2e_client(srv, false, &ta.base);
+        if (c != NULL) {
+            kamak_client_request *rq = NULL;
+            if (kamak_client_list_tools(c, KAMAK_STR(""), NULL, &rq) == KAMAK_OK) {
+                (void)kamak_client_wait(rq);
+                kamak_client_request_free(rq);
+            }
+            kamak_status st = e2e_count(c, "{\"n\":-1}");
+            if (ta.failures == failures) {
+                EXPECT_EQ(KAMAK_ERR_SCHEMA_VIOLATION, st);
+                completed = true;
+            }
+            kamak_client_destroy(c);
+        }
+        EXPECT_EQ(0, ta.live);
+    }
+    EXPECT_TRUE(completed);
+    kamak_server_destroy(srv);
+}

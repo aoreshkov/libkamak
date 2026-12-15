@@ -46,6 +46,8 @@ const char *kamak_status_str(kamak_status status)
         return "timed out";
     case KAMAK_ERR_UNAUTHORIZED:
         return "unauthorized";
+    case KAMAK_ERR_SCHEMA_VIOLATION:
+        return "schema violation";
     }
     return "unknown status";
 }

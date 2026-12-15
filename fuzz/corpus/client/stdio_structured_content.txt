@@ -1,0 +1,2 @@
+0{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"},"outputSchema":{"type":"object","properties":{"n":{"type":"integer","minimum":0},"s":{"type":"string","pattern":"^a"}},"required":["n"]}},{"name":"r","inputSchema":{"type":"object"},"outputSchema":{"$ref":"#/$defs/none"}}]}}
+0{"jsonrpc":"2.0","id":2,"result":{"content":[],"structuredContent":{"n":-1,"s":7}}}

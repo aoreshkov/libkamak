@@ -24,12 +24,54 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
   public. `kamak_sse_feed()` takes a stream in pieces of any size and passes each event's type,
   data and last event ID to a callback; `kamak_sse_last_event_id()`, `kamak_sse_retry_ms()` and
   `kamak_sse_reset()` support reconnecting. See the [guide](docs/guide/sse.md).
+- `kamak/http_agent.h`: streaming HTTP requests to any server, on libcurl's multi interface and
+  without threads. An agent runs many transfers at once, driven by `kamak_http_agent_poll()` or
+  from an external event loop through `kamak_http_agent_poll_fds()`; each transfer reports its
+  status and headers, then its body as bytes or as server-sent events, then its end, and can be
+  cancelled at any time. Connect, idle and total timeouts and size limits bound it; it does not
+  retry or follow redirects. See the [guide](docs/guide/http-requests.md) and the
+  [`http_stream`](examples/http_stream/main.c) example.
+- `kamak_json_partial`: collects one JSON value that arrives in pieces, such as tool-call arguments
+  streamed as fragments. After each piece it says whether the text so far is empty, the start of a
+  value, a complete value, or can no longer become one (with the offset and the reason). It checks
+  syntax, UTF-8 and the `kamak_json_limits` as the bytes arrive, keeps the whole text for error
+  reports, parses the finished value with `kamak_json_parse()`, and gives a best-effort snapshot of
+  an unfinished value, with open strings and containers closed. See the
+  [guide](docs/guide/json.md#values-that-arrive-in-pieces).
+- `kamak/schema.h`: a JSON Schema (draft 2020-12) validator, for tool `inputSchema` and
+  `outputSchema` among others. `kamak_schema_compile()` checks a schema once and
+  `kamak_schema_validate()` reports each violation with a JSON Pointer to it. Every keyword is
+  implemented except `pattern`, `patternProperties`, `$dynamicRef` and embedded schema resources;
+  by default, a schema that uses one does not compile, and `KAMAK_SCHEMA_UNKNOWN_IGNORE` skips them
+  for schemas written by others. References stay within the schema; numbers compare exactly;
+  `format` is checked on request (`date-time`, `uri`, `uri-template`, `byte`); `max_depth` and
+  `max_steps` bound the work. It passes the official JSON Schema Test Suite for the keywords it
+  implements. New status `KAMAK_ERR_SCHEMA_VIOLATION`. See the [guide](docs/guide/schema.md).
+- `kamak_server_options.validate_tool_arguments`: the server checks the arguments of each
+  `tools/call` against the tool's `input_schema` before the handler runs, and answers arguments
+  that do not match with a tool error (`isError`) that lists the problems. Tool schemas are then
+  compiled when the tool is added, and one that does not compile fails `kamak_server_add_tool()`;
+  `tool_schema_options` sets how they are compiled. The everything_server example turns it on.
+- `kamak_client_options.validate_structured_content`: the client compiles the output schemas of
+  the tools it lists and checks the `structuredContent` of their `tools/call` results. A result
+  that does not match ends the request with `KAMAK_ERR_SCHEMA_VIOLATION`, the result stays
+  readable, and `on_warning` gets each violation. Output schemas are compiled with unknown keywords
+  ignored, unless `output_schema_options` says otherwise; one that does not compile is reported and
+  its tool's results are not checked. The everything_client example turns it on.
 
 ### Changed
 
 - The stdio transports and the HTTP server's SSE events write each CR or LF byte of a message as a
   space, so a raw value holding newlines between its tokens keeps the message on one line. The
   stdio client transport no longer refuses such a message with `KAMAK_ERR_INVALID_ARGUMENT`.
+- `kamak_poll_fd`, the `KAMAK_POLL_*` flags and `kamak_header` are now declared in `kamak/core.h`,
+  so that `kamak/http_agent.h` does not need the MCP headers. `kamak/client.h` and
+  `kamak/protocol.h` include it, so code that uses them compiles as before.
+- The Streamable HTTP client transport (`kamak/http_client.h`) now runs its requests on an HTTP
+  agent (`kamak/http_agent.h`), so the library has one libcurl code path. Two limits follow from
+  it: a header name in `kamak_http_client_options.headers` must be an HTTP token (creating the
+  transport fails with `KAMAK_ERR_INVALID_ARGUMENT` otherwise), and a response whose header block
+  exceeds 128 KiB or 1024 fields fails its request with `KAMAK_ERR_LIMIT_EXCEEDED`.
 - A `retry` field above 86400000 ms (a day) now counts as a day. Before, some such values (from
   86400001 to about 864000000) were taken as sent and larger ones were ignored.
 

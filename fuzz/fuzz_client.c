@@ -8,12 +8,14 @@
  *   c<k>     cancel request k (0-3)
  *   t        advance the clock by one second and poll
  *   s        start a tools/call with header parameters
- * The first byte selects HTTP (bit 0) or stdio behaviour, and a legacy-only
+ * The first byte selects HTTP (bit 0) or stdio behaviour, a legacy-only
  * client (bit 1, straight to initialize) or the default dual-era one (which
- * probes with server/discover). Three requests start before the script runs:
- * tools/list, tools/call and subscriptions/listen.
- * Invariants: a finished request has a result exactly when it succeeded and
- * an error object exactly on KAMAK_ERR_RPC; nothing leaks (ASan).
+ * probes with server/discover), and structuredContent validation (bit 2).
+ * Three requests start before the script runs: tools/list, tools/call and
+ * subscriptions/listen.
+ * Invariants: a finished request has a result exactly when it succeeded or
+ * failed validation, and an error object exactly on KAMAK_ERR_RPC; only a
+ * validating client reports a violation; nothing leaks (ASan).
  */
 /* Fuzzing covers deprecated features too. */
 #define KAMAK_NO_DEPRECATION_WARNINGS
@@ -31,6 +33,8 @@
     } while (0)
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
+
+static bool g_validating; /* this input's client checks structuredContent */
 
 typedef struct fz {
     kamak_client *client;
@@ -93,7 +97,9 @@ static void check_request(const kamak_client_request *rq)
         return;
     }
     kamak_status st = kamak_client_request_status(rq);
-    CHECK((kamak_client_request_result(rq) != NULL) == (st == KAMAK_OK));
+    CHECK((kamak_client_request_result(rq) != NULL) ==
+          (st == KAMAK_OK || st == KAMAK_ERR_SCHEMA_VIOLATION));
+    CHECK(st != KAMAK_ERR_SCHEMA_VIOLATION || g_validating);
     CHECK((kamak_client_request_error(rq) != NULL) == (st == KAMAK_ERR_RPC));
 }
 
@@ -128,6 +134,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         o.versions = legacy;
         o.version_count = 3;
     }
+    g_validating = (data[0] & 4) != 0;
+    o.validate_structured_content = g_validating;
     kamak_client *c = NULL;
     if (kamak_client_create(&o, &tr, &c) != KAMAK_OK) {
         return 0;

@@ -28,8 +28,10 @@ Design goals (see [docs/PLAN.md](docs/PLAN.md)):
 | Component | Header | Status |
 |---|---|---|
 | Status codes, strings, UTF-8 validation, allocators, arenas | `kamak/core.h` | done |
-| JSON read/build (strict RFC 8259 + I-JSON, limits) | `kamak/json.h` | done |
+| JSON read/build (strict RFC 8259 + I-JSON, limits), incremental reading | `kamak/json.h` | done |
+| JSON Schema 2020-12 validator: compile once, validate many; every keyword but `pattern`, local references, exact numbers, `unevaluated*`, opt-in format checks. Opt-in checks of tool arguments (server) and structured results (client) | `kamak/schema.h` | done |
 | Incremental server-sent events parser (WHATWG rules, limits, reconnect state) | `kamak/sse.h` | done |
+| Streaming HTTP requests on libcurl (optional): many at once, events or bytes, cancellation, timeouts, external event loops | `kamak/http_agent.h` | done |
 | Server engine: discover, tools, resources, templates, prompts, completion, progress, logging, multi round-trip requests, `subscriptions/listen`, runtime list changes | `kamak/server.h` | done |
 | stdio transport | `kamak/stdio.h` | done |
 | Streamable HTTP: framework-neutral adapter and built-in HTTP/1.1 server | `kamak/http.h` | done |
@@ -144,6 +146,7 @@ The self-contained ones also run as tests.
 | [`stdio_client`](examples/stdio_client/main.c) | A client that launches a server: lists and calls tools, answers an elicitation, follows progress, reads a resource, gets a prompt, asks for completions |
 | [`http_server`](examples/http_server/main.c) | The built-in Streamable HTTP server, graceful stop on a signal, resource update notifications, and OAuth bearer-token protection with a per-tool scope |
 | [`http_client`](examples/http_client/main.c) | A Streamable HTTP client (libcurl), with OAuth authorization in the browser through the loopback redirect helper |
+| [`http_stream`](examples/http_stream/main.c) | One streaming HTTP request with the HTTP agent: prints each server-sent event as it arrives; Ctrl-C cancels it |
 | [`tasks`](examples/tasks/main.c) | The Tasks extension: a tool that answers with a task and finishes it on a worker thread, and a client that follows it |
 | [`subscriptions`](examples/subscriptions/main.c) | `subscriptions/listen`: a resource update and a tool list change reaching a client |
 | [`everything_server`](examples/everything_server/main.c), [`everything_client`](examples/everything_client/main.c) | The conformance fixtures: every feature, in the shapes the conformance suite asks for |

@@ -25,6 +25,11 @@ This product bundles the following third-party components:
   utest.h (third_party/utest; test-only, not part of the library)
     Released into the public domain (Unlicense; third_party/utest/LICENSE).
 
+  JSON Schema Test Suite (third_party/json-schema-test-suite; test data only,
+  not part of the library)
+    Copyright (c) 2012 Julian Berman. MIT License
+    (third_party/json-schema-test-suite/LICENSE).
+
   Model Context Protocol schema files and examples (spec/)
     Copyright (c) 2024-2025 Model Context Protocol a Series of LF Projects, LLC.
     From https://github.com/modelcontextprotocol/modelcontextprotocol at the

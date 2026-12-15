@@ -9,6 +9,7 @@
 | pthreads / Win32, BSD sockets / Winsock 2 | system | yes (hosted builds) | stdio and HTTP transports (threads, `poll`/`WSAPoll`); `bcrypt` for randomness and `ws2_32` for sockets on Windows |
 | libcurl ≥ 7.68 | system library, `Requires.private` in `kamak.pc` | optional (`KAMAK_WITH_CURL=AUTO\|ON\|OFF`; `KAMAK_HAS_HTTP_CLIENT` in `kamak/config.h`) | Streamable HTTP client transport (`kamak/http_client.h`); OAuth in P5. Without it `kamak_http_client_transport_create()` returns `KAMAK_ERR_UNSUPPORTED` |
 | utest.h | vendored | tests only | unit test framework |
+| JSON Schema Test Suite | vendored, the draft 2020-12 keyword files this validator supports (`third_party/json-schema-test-suite/`) | tests only | test data for the schema validator (`kamak/schema.h`) |
 | LLVM 21: clang-format, clang-tidy, clang, llvm-profdata, llvm-cov; jq | apt.llvm.org, signing key pinned by fingerprint (`.github/scripts/apt-llvm.sh`); jq from Ubuntu | CI only | formatting and static analysis checks; line coverage gate (`scripts/coverage.sh`) |
 | Node.js + `@modelcontextprotocol/conformance` | npm, pinned by lockfile, `--ignore-scripts` | CI only | server and client conformance suites (`tests/conformance/`) |
 | `@modelcontextprotocol/client` | npm, pinned by lockfile, `--ignore-scripts` | CI only | interop tests: the TypeScript SDK client drives the example server (`tests/interop/ts-client/`) |

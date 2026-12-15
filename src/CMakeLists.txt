@@ -8,6 +8,8 @@ set(KAMAK_CORE_SOURCES
   core/base64.c
   core/buf.c
   core/crypto_monocypher.c
+  core/json_partial.c
+  core/schema.c
   core/sha256.c
   core/sort.c
   core/status.c
@@ -29,6 +31,7 @@ set(KAMAK_CORE_SOURCES
   server/state.c
   server/tasks.c
   transport/http_parser.c
+  transport/http_response.c
   transport/sse.c)
 
 # Platform layer: hosted-only code (allocator default, later sockets/processes).
@@ -41,6 +44,7 @@ set(KAMAK_TRANSPORT_SOURCES
   auth/loopback.c
   auth/oauth_client.c # a stub without libcurl, like the HTTP client
   transport/http.c
+  transport/http_agent.c # a stub returning KAMAK_ERR_UNSUPPORTED without libcurl
   transport/http_server.c
   transport/memory.c
   transport/stdio.c

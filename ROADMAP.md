@@ -64,7 +64,7 @@ Every non-experimental component of the two revisions, optional capabilities inc
 Phase P7 of the plan:
 
 - An independent review of the authorization code (brief: [docs/AUTH-REVIEW.md](docs/AUTH-REVIEW.md)).
-- OSS-Fuzz onboarding for the nine fuzz targets in [fuzz/](fuzz/). The build script and the
+- OSS-Fuzz onboarding for the fuzz targets in [fuzz/](fuzz/). The build script and the
   project files are ready ([fuzz/oss-fuzz/](fuzz/oss-fuzz/README.md)); OSS-Fuzz accepts projects
   with a significant user base, so the application may have to wait for adoption.
 - Triage against the targets in [CONTRIBUTING.md](CONTRIBUTING.md#issue-triage), with the issue
@@ -92,8 +92,8 @@ follows the adoption steps in [docs/PLAN.md](docs/PLAN.md) (§12, Next, item 6).
 - TLS or HTTP/2 in the built-in HTTP server, which is meant to run behind a reverse proxy
   ([docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)).
 - The HTTP+SSE (2024-11-05) transport on the server side.
-- JWT and JWKS validation (tokens are checked by a callback), and JSON Schema validation of tool
-  arguments (a hook).
+- JWT and JWKS validation (tokens are checked by a callback). JSON Schema validation is opt-in: the
+  validator in `kamak/schema.h` is there for applications to call.
 - A freestanding or RTOS build. The protocol core makes no OS calls, which CI checks, so a port
   stays possible.
 - MCP Apps and other optional extensions apart from Tasks.

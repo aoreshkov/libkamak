@@ -1206,6 +1206,106 @@ static bool prepare_mrtr(const exchange *ex, kamak_call *call, const kamak_json 
     return true;
 }
 
+/* The most violations listed in the tool error for arguments that do not match. */
+#define KAMAK__MAX_ARGUMENT_PROBLEMS 16
+
+typedef struct argument_report {
+    kamak__buf text;
+    size_t count;
+    kamak_status st;
+} argument_report;
+
+static void on_argument_violation(void *user, kamak_str where, kamak_str message)
+{
+    argument_report *r = user;
+    if (r->count++ >= KAMAK__MAX_ARGUMENT_PROBLEMS || r->st != KAMAK_OK) {
+        return;
+    }
+    kamak_status st = kamak__buf_append(&r->text, "\narguments", 10);
+    if (st == KAMAK_OK) {
+        st = kamak__buf_append(&r->text, where.ptr, where.len);
+    }
+    if (st == KAMAK_OK) {
+        st = kamak__buf_append(&r->text, ": ", 2);
+    }
+    if (st == KAMAK_OK) {
+        st = kamak__buf_append(&r->text, message.ptr, message.len);
+    }
+    r->st = st;
+}
+
+/* Appends the decimal digits of n. */
+static kamak_status buf_append_size(kamak__buf *b, size_t n)
+{
+    char digits[24];
+    size_t i = sizeof digits;
+    do {
+        digits[--i] = (char)('0' + n % 10);
+        n /= 10;
+    } while (n != 0);
+    return kamak__buf_append(b, digits + i, sizeof digits - i);
+}
+
+/* With validate_tool_arguments: checks a tool call's arguments against the tool's input schema.
+   Arguments that do not match make the result a tool error listing the violations, and set
+   *rejected so the handler does not run. Fails only for want of memory. */
+static kamak_status check_arguments(kamak_call *call, bool *rejected)
+{
+    *rejected = false;
+    const kamak_schema *schema = call->entry->input_schema;
+    if (schema == NULL) {
+        return KAMAK_OK;
+    }
+    const kamak_json *args =
+        call->arguments != NULL ? call->arguments : kamak_json_doc_root(call->srv->empty_args);
+    argument_report r = {{0}, 0, KAMAK_OK};
+    kamak__buf_init(&r.text, call->srv->alloc, 0);
+    kamak_status st = kamak_schema_validate(schema, args, on_argument_violation, &r);
+    if (st == KAMAK_ERR_SCHEMA_VIOLATION || st == KAMAK_ERR_LIMIT_EXCEEDED) {
+        kamak_str intro = KAMAK_STR("Invalid arguments for tool ");
+        kamak__buf msg;
+        kamak__buf_init(&msg, call->srv->alloc, 0);
+        st = r.st;
+        if (st == KAMAK_OK) {
+            st = kamak__buf_append(&msg, intro.ptr, intro.len);
+        }
+        if (st == KAMAK_OK) {
+            st = kamak__buf_append(&msg, call->name.ptr, call->name.len);
+        }
+        if (st == KAMAK_OK) {
+            st = kamak__buf_append_byte(&msg, ':');
+        }
+        if (st == KAMAK_OK && r.text.len != 0) {
+            st = kamak__buf_append(&msg, r.text.data, r.text.len);
+        }
+        if (st == KAMAK_OK && r.count > KAMAK__MAX_ARGUMENT_PROBLEMS) {
+            st = kamak__buf_append(&msg, "\nand ", 5);
+            if (st == KAMAK_OK) {
+                st = buf_append_size(&msg, r.count - KAMAK__MAX_ARGUMENT_PROBLEMS);
+            }
+            if (st == KAMAK_OK) {
+                kamak_str more = KAMAK_STR(" more");
+                st = kamak__buf_append(&msg, more.ptr, more.len);
+            }
+        }
+        if (st == KAMAK_OK && r.count == 0) {
+            /* a limit stopped validation before any violation was found */
+            kamak_str limit = KAMAK_STR("\narguments: too deeply nested or too complex to check");
+            st = kamak__buf_append(&msg, limit.ptr, limit.len);
+        }
+        if (st == KAMAK_OK) {
+            st = kamak_call_add_text(call, (kamak_str){msg.data, msg.len});
+        }
+        if (st == KAMAK_OK) {
+            st = kamak_call_set_tool_error(call, true);
+        }
+        *rejected = st == KAMAK_OK;
+        kamak__buf_dispose(&msg);
+    }
+    kamak__buf_dispose(&r.text);
+    return st;
+}
+
 /* Returns KAMAK_PENDING if the handler deferred, else KAMAK_OK (exchange complete). */
 static kamak_status handle_call(const exchange *ex, kamak_json_doc **doc, const kamak__rpc_msg *msg,
                                 kamak__method method, const req_meta *meta, const kamak_inbound *in)
@@ -1278,7 +1378,11 @@ static kamak_status handle_call(const exchange *ex, kamak_json_doc **doc, const 
         st = kamak__call_record_missing(call, KAMAK_CLIENT_CAP_TASKS);
         st = st == KAMAK_OK ? KAMAK_ERR_UNSUPPORTED : st;
     } else {
-        st = fn(call, user);
+        bool rejected = false;
+        st = call->kind == KAMAK_CALL_TOOL ? check_arguments(call, &rejected) : KAMAK_OK;
+        if (st == KAMAK_OK && !rejected) {
+            st = fn(call, user);
+        }
     }
     if (st != KAMAK_PENDING) {
         kamak__call_settle(call, st); /* finishes, or sends a legacy call's input requests */

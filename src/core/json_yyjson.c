@@ -688,6 +688,47 @@ const kamak_json *kamak_json_obj_iter_next(kamak_json_iter *it, kamak_str *key)
     return PV(yyjson_obj_iter_get_val(k));
 }
 
+const kamak_json *kamak__json_obj_iter_next_name(kamak_json_iter *it, const kamak_json **name)
+{
+    yyjson_obj_iter yi;
+    memcpy(&yi, it->opaque_, sizeof yi);
+    if (yi.idx >= yi.max) {
+        return NULL;
+    }
+    yyjson_val *k = yyjson_obj_iter_next(&yi);
+    memcpy(it->opaque_, &yi, sizeof yi);
+    if (k == NULL) {
+        return NULL;
+    }
+    *name = PV(k);
+    return PV(yyjson_obj_iter_get_val(k));
+}
+
+bool kamak__json_get_num(const kamak_json *v, kamak__num *out)
+{
+    yyjson_val *y = V(v);
+    memset(out, 0, sizeof *out);
+    if (yyjson_is_uint(y)) {
+        out->kind = KAMAK__NUM_UINT;
+        out->u = yyjson_get_uint(y);
+    } else if (yyjson_is_sint(y)) {
+        int64_t i = yyjson_get_sint(y);
+        if (i >= 0) { /* yyjson reads only negative integers as signed, but be sure */
+            out->kind = KAMAK__NUM_UINT;
+            out->u = (uint64_t)i;
+        } else {
+            out->kind = KAMAK__NUM_SINT;
+            out->i = i;
+        }
+    } else if (yyjson_is_real(y)) {
+        out->kind = KAMAK__NUM_REAL;
+        out->d = yyjson_get_real(y);
+    } else {
+        return false;
+    }
+    return true;
+}
+
 bool kamak_json_equal(const kamak_json *a, const kamak_json *b)
 {
     if (a == NULL || b == NULL) {

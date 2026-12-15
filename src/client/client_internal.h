@@ -8,11 +8,13 @@
 #include "kamak/client.h"
 #include "xheader.h"
 
-/* A tool seen in a `tools/list` result over HTTP, with its header parameters. */
+/* A tool seen in a `tools/list` result: over Streamable HTTP with its header parameters, and with
+   validate_structured_content with its compiled output schema. */
 typedef struct kamak__ctool {
     kamak_str name;
     kamak__hdr_param *params;
     size_t count;
+    kamak_schema *output_schema; /* NULL: none, or it did not compile */
     struct kamak__ctool *next;
 } kamak__ctool;
 
@@ -173,9 +175,10 @@ struct kamak_client {
     uint64_t next_exchange;
     int64_t next_token;
     kamak_client_request *live;
-    /* Tools known from tools/list (HTTP). */
+    /* Tools known from tools/list (HTTP, or validate_structured_content). */
     kamak_arena *tools_arena;
     kamak__ctool *tools;
+    kamak_schema_options schema_opts; /* o.output_schema_options points here */
     /* Cache, most recent first. */
     kamak__centry *cache;
     size_t cache_count;
@@ -205,6 +208,11 @@ KAMAK__HIDDEN void kamak__cache_dispose(kamak_client *c);
 /* Tools (tools.c). */
 KAMAK__HIDDEN kamak_status kamak__tools_filter(kamak_client *c, kamak_client_request *rq);
 KAMAK__HIDDEN const kamak__ctool *kamak__tools_find(const kamak_client *c, kamak_str name);
+/* Forgets every tool and frees their schemas. */
+KAMAK__HIDDEN void kamak__tools_forget(kamak_client *c);
+/* With validate_structured_content: checks a tools/call result against the tool's output
+   schema. KAMAK_ERR_SCHEMA_VIOLATION if it does not match. */
+KAMAK__HIDDEN kamak_status kamak__tools_check_result(kamak_client *c, kamak_client_request *rq);
 
 KAMAK__HIDDEN void kamak__client_warn(const kamak_client *c, const char *what, kamak_str detail,
                                       const char *reason);

@@ -34,10 +34,14 @@ chapters point out where the two differ.
    than a request should.
 8. [Authorization](authorization.md): protecting an HTTP server with OAuth
    bearer tokens, and authorizing a client in the browser.
-9. [JSON](json.md): reading requests and results, and building values.
-10. [Server-sent events](sse.md): parsing an event stream that the
+9. [JSON](json.md): reading requests and results, building values, and values that arrive in pieces.
+10. [JSON Schema](schema.md): validating tool arguments and results
+    against their schemas.
+11. [Server-sent events](sse.md): parsing an event stream that the
     application reads itself.
-11. [Operating libkamak](operations.md): threads, memory and limits, scaling
+12. [HTTP requests](http-requests.md): streaming requests to any HTTP API
+    on libcurl, driven from the application's loop.
+13. [Operating libkamak](operations.md): threads, memory and limits, scaling
     out, observability, deprecated protocol features, and versioning.
 
 Running an HTTP server in production has its own document:
