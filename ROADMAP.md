@@ -15,7 +15,7 @@ Updated 2026-12-13.
 | New protocol features | within 6 months | before the spec release | 2026-07-28 is implemented; it landed after that revision's release. The next revision: see [Toward Tier 1](#toward-tier-1) |
 | Issue triage | within a month | within 2 business days | Target: 2 business days ([CONTRIBUTING.md](CONTRIBUTING.md#issue-triage)) |
 | Critical bug (`P0`) resolution | within two weeks | within 7 days | Target: 7 days. No `P0` issue so far |
-| Stable release | at least one | with clear versioning | Not yet: [0.1.0](https://github.com/aoreshkov/libkamak/releases/tag/v0.1.0) (2026-12-13) is a pre-release, 1.0 comes at the end of [P7](#before-10). Versioning and the breaking-change policy: [VERSIONING.md](VERSIONING.md), with the ABI checked in CI |
+| Stable release | at least one | with clear versioning | Not yet: [0.2.0](https://github.com/aoreshkov/libkamak/releases/tag/v0.2.0) (2026-12-15) is a pre-release, 1.0 comes at the end of [P7](#before-10). Versioning and the breaking-change policy: [VERSIONING.md](VERSIONING.md), with the ABI checked in CI |
 | Documentation | core features | every feature, with examples | The [user guide](docs/guide/README.md) covers every feature, every public declaration is documented in the [API reference](https://aoreshkov.github.io/libkamak/), and each feature area has a runnable example in [examples/](examples/) |
 | Dependency policy | published | published | [DEPENDENCY_POLICY.md](DEPENDENCY_POLICY.md), Dependabot for GitHub Actions and npm |
 | Roadmap | plan toward Tier 1 | published | this document |
@@ -59,9 +59,10 @@ Every non-experimental component of the two revisions, optional capabilities inc
   the tag.
 - CI now checks every pull request's ABI against the latest release.
 
-### 0.2.0: HTTP requests, partial JSON and schema validation
+### 0.2.0: HTTP requests, partial JSON and schema validation (done 2026-12-15)
 
-New public APIs, all additive:
+[Released](https://github.com/aoreshkov/libkamak/releases/tag/v0.2.0) from the tag `v0.2.0`; the published files match a rebuild
+from the tag, and the ABI check now compares against it. New public APIs, all additive:
 
 - Raw JSON values in the builder (`kamak_json_mut_raw()`), JSON output rules that hold across
   releases, and `kamak_json_mut_parse_ex()`.
