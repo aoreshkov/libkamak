@@ -39,6 +39,7 @@ add_executable(kamak_unit_tests
   unit/test_stdio.c
   unit/test_stdio_client.c
   unit/test_http_client.c
+  unit/test_http_agent.c
   unit/test_oauth.c
   unit/test_oauth_loopback.c
   unit/test_uritemplate.c

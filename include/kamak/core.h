@@ -102,6 +102,37 @@ typedef struct kamak_str {
 #  define KAMAK_STR(lit) ((kamak_str){"" lit, sizeof(lit) - 1})
 #endif
 
+/** An HTTP header field: name (compared case-insensitively) and value. */
+typedef struct kamak_header {
+    kamak_str name;  /**< Field name. */
+    kamak_str value; /**< Field value. */
+} kamak_header;
+
+/* ------------------------------------------------------------------------- */
+/* Event loops                                                               */
+/* ------------------------------------------------------------------------- */
+
+/** ::kamak_poll_fd events: wait until the descriptor is readable. */
+#define KAMAK_POLL_IN 0x1u
+/** ::kamak_poll_fd events: wait until the descriptor is writable. */
+#define KAMAK_POLL_OUT 0x2u
+/**
+ * ::kamak_poll_fd events (Windows only): `fd` is a waitable `HANDLE` (an event
+ * object), not a socket. Wait for it to be signalled, for example with
+ * `WaitForMultipleObjects()`. Never combined with the other two.
+ */
+#define KAMAK_POLL_HANDLE 0x4u
+
+/**
+ * A descriptor for an external event loop to watch (see kamak_client_poll_fds()
+ * and kamak_http_agent_poll_fds()).
+ */
+typedef struct kamak_poll_fd {
+    /** POSIX: a file descriptor. Windows: a `SOCKET`, or a `HANDLE` with #KAMAK_POLL_HANDLE. */
+    intptr_t fd;
+    unsigned events; /**< #KAMAK_POLL_IN and/or #KAMAK_POLL_OUT, or #KAMAK_POLL_HANDLE. */
+} kamak_poll_fd;
+
 /**
  * @name Extensible-struct initializers
  * What the `*_INIT` macros expand to: a struct of type @p T with its

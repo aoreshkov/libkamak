@@ -33,6 +33,7 @@ set(_exempt
 set(_hosted_paths
   # Transports drive the engine with OS I/O by design.
   transport/http.c
+  transport/http_agent.c
   transport/http_client.c
   transport/http_server.c
   transport/memory.c

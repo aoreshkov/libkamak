@@ -24,12 +24,27 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
   public. `kamak_sse_feed()` takes a stream in pieces of any size and passes each event's type,
   data and last event ID to a callback; `kamak_sse_last_event_id()`, `kamak_sse_retry_ms()` and
   `kamak_sse_reset()` support reconnecting. See the [guide](docs/guide/sse.md).
+- `kamak/http_agent.h`: streaming HTTP requests to any server, on libcurl's multi interface and
+  without threads. An agent runs many transfers at once, driven by `kamak_http_agent_poll()` or
+  from an external event loop through `kamak_http_agent_poll_fds()`; each transfer reports its
+  status and headers, then its body as bytes or as server-sent events, then its end, and can be
+  cancelled at any time. Connect, idle and total timeouts and size limits bound it; it does not
+  retry or follow redirects. See the [guide](docs/guide/http-requests.md) and the
+  [`http_stream`](examples/http_stream/main.c) example.
 
 ### Changed
 
 - The stdio transports and the HTTP server's SSE events write each CR or LF byte of a message as a
   space, so a raw value holding newlines between its tokens keeps the message on one line. The
   stdio client transport no longer refuses such a message with `KAMAK_ERR_INVALID_ARGUMENT`.
+- `kamak_poll_fd`, the `KAMAK_POLL_*` flags and `kamak_header` are now declared in `kamak/core.h`,
+  so that `kamak/http_agent.h` does not need the MCP headers. `kamak/client.h` and
+  `kamak/protocol.h` include it, so code that uses them compiles as before.
+- The Streamable HTTP client transport (`kamak/http_client.h`) now runs its requests on an HTTP
+  agent (`kamak/http_agent.h`), so the library has one libcurl code path. Two limits follow from
+  it: a header name in `kamak_http_client_options.headers` must be an HTTP token (creating the
+  transport fails with `KAMAK_ERR_INVALID_ARGUMENT` otherwise), and a response whose header block
+  exceeds 128 KiB or 1024 fields fails its request with `KAMAK_ERR_LIMIT_EXCEEDED`.
 - A `retry` field above 86400000 ms (a day) now counts as a day. Before, some such values (from
   86400001 to about 864000000) were taken as sent and larger ones were ignored.
 

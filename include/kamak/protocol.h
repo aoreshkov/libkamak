@@ -296,12 +296,6 @@ KAMAK_API const char *kamak_deprecation_name(kamak_deprecation feature);
  */
 typedef void (*kamak_deprecation_fn)(void *user, kamak_deprecation feature, kamak_str detail);
 
-/** An HTTP header field: name (compared case-insensitively) and value. */
-typedef struct kamak_header {
-    kamak_str name;  /**< Field name. */
-    kamak_str value; /**< Field value. */
-} kamak_header;
-
 KAMAK_END_DECLS
 
 #endif /* KAMAK_PROTOCOL_H */

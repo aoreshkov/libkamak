@@ -7,7 +7,7 @@ Include `kamak/kamak.h` for everything, or a single header:
 
 | Header | Contents |
 |---|---|
-| kamak/core.h | Status codes, strings, allocators, arenas, version |
+| kamak/core.h | Status codes, strings, allocators, arenas, version, event-loop descriptors |
 | kamak/json.h | JSON parser, reader and builder |
 | kamak/sse.h | Incremental parser for server-sent events |
 | kamak/protocol.h | Protocol versions, method names, error codes and shared types |
@@ -16,6 +16,7 @@ Include `kamak/kamak.h` for everything, or a single header:
 | kamak/stdio.h | stdio transports for servers and clients |
 | kamak/http.h | Streamable HTTP endpoint and built-in HTTP server |
 | kamak/http_client.h | Streamable HTTP client transport (libcurl) |
+| kamak/http_agent.h | Streaming HTTP requests to any server (libcurl) |
 | kamak/auth.h | Authorization for servers (protected resource) |
 | kamak/oauth.h | OAuth 2.1 client and the loopback redirect helper |
 | kamak/export.h | Export, attribute and linkage macros |

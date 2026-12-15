@@ -6,7 +6,7 @@
 # Otherwise they link a replay driver and run over the seed corpus in CTest.
 
 set(KAMAK_FUZZ_TARGETS fuzz_json fuzz_text fuzz_server fuzz_uritemplate fuzz_http
-  fuzz_sse fuzz_client fuzz_oauth fuzz_stdio)
+  fuzz_sse fuzz_client fuzz_oauth fuzz_stdio fuzz_http_agent)
 
 file(GLOB _spec_examples "${PROJECT_SOURCE_DIR}/spec/2026-07-28/examples/*/*.json")
 file(GLOB _json_seeds "${CMAKE_CURRENT_SOURCE_DIR}/corpus/json/*")
@@ -17,6 +17,7 @@ file(GLOB fuzz_server_SEEDS "${CMAKE_CURRENT_SOURCE_DIR}/corpus/server/*")
 file(GLOB fuzz_uritemplate_SEEDS "${CMAKE_CURRENT_SOURCE_DIR}/corpus/uritemplate/*")
 file(GLOB fuzz_http_SEEDS "${CMAKE_CURRENT_SOURCE_DIR}/corpus/http/*")
 file(GLOB fuzz_sse_SEEDS "${CMAKE_CURRENT_SOURCE_DIR}/corpus/sse/*")
+file(GLOB fuzz_http_agent_SEEDS "${CMAKE_CURRENT_SOURCE_DIR}/corpus/http_agent/*")
 file(GLOB fuzz_client_SEEDS "${CMAKE_CURRENT_SOURCE_DIR}/corpus/client/*")
 file(GLOB fuzz_oauth_SEEDS "${CMAKE_CURRENT_SOURCE_DIR}/corpus/oauth/*")
 file(GLOB fuzz_stdio_SEEDS "${CMAKE_CURRENT_SOURCE_DIR}/corpus/stdio/*")

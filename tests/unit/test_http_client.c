@@ -1213,6 +1213,12 @@ UTEST(http_client, errors)
     const kamak_header bad_name[] = {{KAMAK_STR("X:Bad"), KAMAK_STR("a")}};
     o.headers = bad_name;
     EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_http_client_transport_create(&o, &tr));
+    const kamak_header not_token[] = {{KAMAK_STR("X(Bad)"), KAMAK_STR("a")}}; /* not a token */
+    o.headers = not_token;
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_http_client_transport_create(&o, &tr));
+    const kamak_header empty_name[] = {{KAMAK_STR(""), KAMAK_STR("a")}};
+    o.headers = empty_name;
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_http_client_transport_create(&o, &tr));
 
     /* Nothing listens on port 1: the request fails with an I/O error. */
     kamak_client *c = connect_to("http://127.0.0.1:1/mcp", NULL, 0);

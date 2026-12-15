@@ -12,6 +12,7 @@
 #include "kamak/core.h"
 #include "kamak/export.h"
 #include "kamak/http.h"
+#include "kamak/http_agent.h"
 #include "kamak/http_client.h"
 #include "kamak/json.h"
 #include "kamak/oauth.h"

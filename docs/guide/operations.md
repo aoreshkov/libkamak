@@ -113,6 +113,8 @@ untrusted peer; raise them only for a known one.
 | HTTP request body, header section | `kamak_http_options.max_body_bytes`, `kamak_http_server_options.max_header_bytes` | 4 MiB, 16 KiB |
 | HTTP connections, timeouts | `kamak_http_server_options` | 256 connections, 10 s to receive a request, 60 s idle |
 | HTTP client message | `kamak_http_client_options.max_message_bytes` | 16 MiB |
+| HTTP agent body, event | `kamak_http_transfer_options.max_body_bytes`, `max_event_bytes` | 64 MiB, 16 MiB |
+| Response header section (HTTP client and agent) | fixed | 128 KiB, 1024 fields |
 | Sessions | `kamak_http_options.max_sessions`, `session_idle_timeout_ms` | 1024, 30 min |
 | Input requests and rounds | `max_input_requests`, `max_input_rounds` (server and client) | 16, 8 |
 | Sealed request state | `kamak_server_options.max_state_bytes`, `state_ttl_ms` | 16 KiB, 10 min |

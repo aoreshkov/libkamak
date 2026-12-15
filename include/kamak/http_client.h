@@ -4,8 +4,9 @@
  * @brief Streamable HTTP client transport on libcurl.
  *
  * Available when #KAMAK_HAS_HTTP_CLIENT is 1. Each request is its own POST;
- * the response is a JSON body or an SSE stream, read without blocking with
- * libcurl's multi interface and delivered from kamak_client_poll(). Cancelling
+ * the response is a JSON body or an SSE stream, read without blocking by an
+ * HTTP agent of its own (kamak/http_agent.h) and delivered from
+ * kamak_client_poll(). Cancelling
  * a request closes its stream. In a multi-threaded program call
  * `curl_global_init()` once at startup, before any thread creates a client.
  *
@@ -32,7 +33,12 @@ KAMAK_BEGIN_DECLS
 typedef struct kamak_http_client_options {
     uint32_t struct_size; /**< sizeof(kamak_http_client_options); set by the INIT macro. */
     const char *url;      /**< Required: the MCP endpoint, `http://` or `https://` (see `oauth`). */
-    const kamak_header *headers; /**< Extra headers on every POST (e.g. `Authorization`). Copied. */
+    /**
+     * Extra header fields on every request (e.g. `Authorization`). Copied. A
+     * name must be an HTTP token and a value free of CR, LF and NUL;
+     * otherwise creating the transport fails with #KAMAK_ERR_INVALID_ARGUMENT.
+     */
+    const kamak_header *headers;
     size_t header_count;         /**< Number of entries in `headers`. */
     uint32_t connect_timeout_ms; /**< 0: 10 s. At most INT32_MAX (about 24.8 days). */
     size_t max_message_bytes;    /**< A JSON body or one SSE event. 0: 16 MiB. */
@@ -40,6 +46,9 @@ typedef struct kamak_http_client_options {
     /**
      * Called with each new `CURL *` easy handle before it starts, to set
      * further libcurl options (proxy, client certificate, ...). Optional.
+     * What it sets is the caller's responsibility: turning TLS verification
+     * off, or following redirects, which sends the extra headers to whatever
+     * host a redirect names, undoes the transport's protections.
      */
     void (*configure)(void *user, void *curl_easy);
     void *user; /**< Passed to @ref configure. */

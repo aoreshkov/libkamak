@@ -44,6 +44,9 @@ int main()
     CHECK_SIZE(kamak_http_request, KAMAK_HTTP_REQUEST_INIT);
     CHECK_SIZE(kamak_http_server_options, KAMAK_HTTP_SERVER_OPTIONS_INIT);
     CHECK_SIZE(kamak_http_client_options, KAMAK_HTTP_CLIENT_OPTIONS_INIT);
+    CHECK_SIZE(kamak_http_agent_options, KAMAK_HTTP_AGENT_OPTIONS_INIT);
+    CHECK_SIZE(kamak_http_callbacks, KAMAK_HTTP_CALLBACKS_INIT);
+    CHECK_SIZE(kamak_http_transfer_options, KAMAK_HTTP_TRANSFER_OPTIONS_INIT);
     CHECK_SIZE(kamak_json_limits, KAMAK_JSON_LIMITS_INIT);
     CHECK_SIZE(kamak_oauth_client_options, KAMAK_OAUTH_CLIENT_OPTIONS_INIT);
     CHECK_SIZE(kamak_oauth_loopback_options, KAMAK_OAUTH_LOOPBACK_OPTIONS_INIT);
@@ -74,6 +77,8 @@ int main()
     CHECK(co.limits == nullptr && co.allocator == nullptr);
     kamak_sse_options sse = KAMAK_SSE_OPTIONS_INIT;
     CHECK(sse.max_event_bytes == 0);
+    kamak_http_transfer_options to = KAMAK_HTTP_TRANSFER_OPTIONS_INIT;
+    CHECK(to.method == nullptr && to.callbacks == nullptr && !to.sse && to.max_body_bytes == 0);
     kamak_http_server_options ho = KAMAK_HTTP_SERVER_OPTIONS_INIT;
     CHECK(ho.http == nullptr && ho.port == 0);
 

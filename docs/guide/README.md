@@ -37,7 +37,9 @@ chapters point out where the two differ.
 9. [JSON](json.md): reading requests and results, and building values.
 10. [Server-sent events](sse.md): parsing an event stream that the
     application reads itself.
-11. [Operating libkamak](operations.md): threads, memory and limits, scaling
+11. [HTTP requests](http-requests.md): streaming requests to any HTTP API
+    on libcurl, driven from the application's loop.
+12. [Operating libkamak](operations.md): threads, memory and limits, scaling
     out, observability, deprecated protocol features, and versioning.
 
 Running an HTTP server in production has its own document:
