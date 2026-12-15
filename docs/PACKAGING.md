@@ -69,7 +69,7 @@ A shared build on Debian, where debhelper sets `CMAKE_INSTALL_LIBDIR` to `lib/<m
 
 | Path | Package |
 |---|---|
-| `usr/lib/<multiarch>/libkamak.so.0.1.0` and the SONAME link `libkamak.so.0.1` | runtime, for example `libkamak0.1` |
+| `usr/lib/<multiarch>/libkamak.so.0.2.0` and the SONAME link `libkamak.so.0.2` | runtime, for example `libkamak0.2` |
 | `usr/lib/<multiarch>/libkamak.so` | `-dev` |
 | `usr/include/kamak/*.h`, including the generated `config.h` | `-dev` |
 | `usr/lib/<multiarch>/pkgconfig/kamak.pc` | `-dev` |

@@ -82,7 +82,7 @@ Other presets: `release`, `shared`, `asan` (ASan+UBSan), `tsan`, `msan`, `fuzz` 
 ### Using the library
 
 ```cmake
-find_package(kamak 0.1 REQUIRED)
+find_package(kamak 0.2 REQUIRED)
 target_link_libraries(app PRIVATE kamak::kamak)
 ```
 

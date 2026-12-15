@@ -8,6 +8,15 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
+Adds streaming HTTP requests to any server, a parser for JSON that arrives in pieces, and a JSON
+Schema validator that the server and the client can use for tool arguments and results. The MCP
+protocol revisions supported are the same as in 0.1.0. As in every minor release before 1.0, the
+SONAME changes, to `libkamak.so.0.2`, and the CMake package accepts only 0.2 requests
+(`find_package(kamak 0.2)`): programs built against 0.1.0 must be rebuilt. Code written for 0.1.0
+compiles unchanged; "Changed" lists the behaviour that differs.
+
 ### Added
 
 - An OSS-Fuzz build ([fuzz/oss-fuzz/](fuzz/oss-fuzz/README.md)) and the build option
@@ -382,5 +391,6 @@ Migration notes for code written against earlier snapshots of `main`:
   which also resolves under a multiarch libdir such as `lib/x86_64-linux-gnu`. A static install
   links libm by name, not by a host path.
 
-[Unreleased]: https://github.com/aoreshkov/libkamak/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/aoreshkov/libkamak/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/aoreshkov/libkamak/releases/tag/v0.2.0
 [0.1.0]: https://github.com/aoreshkov/libkamak/releases/tag/v0.1.0
