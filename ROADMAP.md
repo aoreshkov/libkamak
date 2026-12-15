@@ -59,6 +59,19 @@ Every non-experimental component of the two revisions, optional capabilities inc
   the tag.
 - CI now checks every pull request's ABI against the latest release.
 
+### 0.2.0: HTTP requests, partial JSON and schema validation
+
+New public APIs, all additive:
+
+- Raw JSON values in the builder (`kamak_json_mut_raw()`), JSON output rules that hold across
+  releases, and `kamak_json_mut_parse_ex()`.
+- The server-sent events parser (`kamak/sse.h`).
+- A streaming HTTP agent for requests to any server (`kamak/http_agent.h`). The Streamable HTTP
+  client transport now runs on it.
+- An accumulator for JSON values that arrive in pieces (`kamak_json_partial`).
+- A JSON Schema 2020-12 validator (`kamak/schema.h`), with opt-in checks of tool arguments in the
+  server and of structured tool results in the client.
+
 ### Before 1.0
 
 Phase P7 of the plan:

@@ -50,7 +50,7 @@ recommended settings in [Packaging libkamak](../PACKAGING.md).
 With CMake, after installing:
 
 ```cmake
-find_package(kamak 0.1 REQUIRED)
+find_package(kamak 0.2 REQUIRED)
 target_link_libraries(app PRIVATE kamak::kamak)
 ```
 
