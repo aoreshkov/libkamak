@@ -30,6 +30,7 @@ add_executable(kamak_unit_tests
   unit/test_http.c
   unit/test_http_parser.c
   unit/test_json.c
+  unit/test_json_partial.c
   unit/test_jsonrpc.c
   unit/test_notify.c
   unit/test_server.c

@@ -289,6 +289,132 @@ KAMAK_NODISCARD KAMAK_API kamak_status kamak_json_mut_write(const kamak_json_bui
                                                             const kamak_allocator *alloc,
                                                             char **out, size_t *out_len);
 
+/* ------------------------------------------------------------------------- */
+/* Incremental reading                                                       */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * Collects one JSON value that arrives in pieces, for example tool-call arguments streamed as
+ * fragments, and says after each piece whether the text so far is the start of a valid value,
+ * a complete value, or can no longer become one.
+ *
+ * The accumulator checks syntax, UTF-8 and the limits as the bytes arrive, under the same rules
+ * as kamak_json_parse(), except for two checks that need the whole value:
+ * - duplicate member names (see ::kamak_json_limits.allow_duplicate_keys);
+ * - numbers too large for a double, such as `1e400`.
+ *
+ * So kamak_json_partial_finish() can still fail on a #KAMAK_JSON_PARTIAL_COMPLETE text. It parses
+ * the text with kamak_json_parse(), so the two never disagree about what valid JSON is.
+ *
+ * An accumulator is not thread-safe. Use one per value.
+ */
+typedef struct kamak_json_partial kamak_json_partial;
+
+/** What the bytes appended so far are. */
+typedef enum kamak_json_partial_state {
+    KAMAK_JSON_PARTIAL_EMPTY = 0,      /**< Nothing, or only whitespace. */
+    KAMAK_JSON_PARTIAL_INCOMPLETE = 1, /**< The start of a JSON value, not yet a whole one. */
+    /**
+     * One complete value, then only whitespace. A number at the top level counts as complete as
+     * soon as it is one (`1`), even though more digits may follow (`12`).
+     */
+    KAMAK_JSON_PARTIAL_COMPLETE = 2,
+    /**
+     * Not the start of any JSON value, or over a limit: see kamak_json_partial_error(). This state
+     * is final.
+     */
+    KAMAK_JSON_PARTIAL_INVALID = 3
+} kamak_json_partial_state;
+
+/**
+ * Creates an empty accumulator.
+ *
+ * @param limits NULL selects #KAMAK_JSON_LIMITS_INIT. Copied.
+ * @param alloc  Allocator for the accumulator and the documents it returns; must outlive them.
+ *               NULL for the default.
+ * @param out    Receives the accumulator; set to NULL on failure.
+ * @return KAMAK_OK, KAMAK_ERR_INVALID_ARGUMENT, KAMAK_ERR_UNSUPPORTED (@p limits from a newer
+ *         libkamak) or KAMAK_ERR_NO_MEMORY.
+ */
+KAMAK_NODISCARD KAMAK_API kamak_status kamak_json_partial_create(const kamak_json_limits *limits,
+                                                                 const kamak_allocator *alloc,
+                                                                 kamak_json_partial **out);
+
+/**
+ * Appends @p len bytes and checks them.
+ *
+ * Text that becomes invalid is not an error here: the state becomes #KAMAK_JSON_PARTIAL_INVALID,
+ * kamak_json_partial_error() says where and why, and later bytes are still stored, unchecked, so
+ * that the whole text can be reported.
+ *
+ * @return KAMAK_OK; KAMAK_ERR_LIMIT_EXCEEDED when the text would exceed
+ *         ::kamak_json_limits.max_input_bytes; KAMAK_ERR_NO_MEMORY; KAMAK_ERR_INVALID_ARGUMENT for
+ *         a NULL @p p, or a NULL @p bytes with a nonzero @p len. After KAMAK_ERR_LIMIT_EXCEEDED or
+ *         KAMAK_ERR_NO_MEMORY, none of the bytes of that call are stored, and every later call
+ *         fails with the same status.
+ */
+KAMAK_NODISCARD KAMAK_API kamak_status kamak_json_partial_append(kamak_json_partial *p,
+                                                                 const char *bytes, size_t len);
+
+/** The state of the text so far. #KAMAK_JSON_PARTIAL_EMPTY for NULL. */
+KAMAK_API kamak_json_partial_state kamak_json_partial_state_of(const kamak_json_partial *p);
+
+/**
+ * Where and why the text became #KAMAK_JSON_PARTIAL_INVALID.
+ *
+ * In that state, @p err->offset is the first byte that cannot continue a valid JSON value, or that
+ * goes over a limit; the bytes before it are the start of a valid value. @p err->status is
+ * KAMAK_ERR_PARSE, KAMAK_ERR_INVALID_UTF8 or KAMAK_ERR_LIMIT_EXCEEDED. Where the text has more
+ * than one problem, kamak_json_parse() may report another one, at another offset. In every other
+ * state, @p err->status is KAMAK_OK and @p err->offset is 0.
+ */
+KAMAK_API void kamak_json_partial_error(const kamak_json_partial *p, kamak_json_error *err);
+
+/** The bytes appended so far, followed by a NUL byte. Valid until the next append or free. */
+KAMAK_API kamak_str kamak_json_partial_text(const kamak_json_partial *p);
+
+/**
+ * Parses the text with kamak_json_parse() under the accumulator's limits.
+ *
+ * It succeeds only in the #KAMAK_JSON_PARTIAL_COMPLETE state, and can still fail there with
+ * KAMAK_ERR_DUPLICATE_KEY or, for a number too large for a double, KAMAK_ERR_PARSE. In any other
+ * state it fails as kamak_json_parse() fails on the same text. The text stays available.
+ *
+ * @param p   The accumulator.
+ * @param out Receives the document, owned by the caller; set to NULL on failure.
+ * @param err Optional; filled on failure.
+ * @return As kamak_json_parse().
+ */
+KAMAK_NODISCARD KAMAK_API kamak_status kamak_json_partial_finish(const kamak_json_partial *p,
+                                                                 kamak_json_doc **out,
+                                                                 kamak_json_error *err);
+
+/**
+ * A best-effort value for the text so far, for showing a value while it arrives.
+ *
+ * In the #KAMAK_JSON_PARTIAL_COMPLETE state it is the parsed text. Otherwise it is the text up to
+ * the last point where the value can be closed, with the open string and containers closed:
+ * - an open string value keeps the characters received so far;
+ * - an incomplete member name, a member with no value yet, an incomplete literal, and a number
+ *   inside an array or object that has not been ended by the byte after it are left out.
+ *
+ * So `{"path":"src/ma` gives `{"path":"src/ma"}`, and `[1,2` gives `[1]`. In the
+ * #KAMAK_JSON_PARTIAL_INVALID state it shows the valid text before the error offset.
+ *
+ * @param p   The accumulator.
+ * @param out Receives a document, owned by the caller; set to NULL on failure.
+ * @return KAMAK_OK; KAMAK_ERR_NOT_FOUND when there is no value to show yet (only whitespace, or an
+ *         incomplete number or literal at the top level); KAMAK_ERR_NO_MEMORY; or, as with
+ *         kamak_json_partial_finish(), KAMAK_ERR_DUPLICATE_KEY or KAMAK_ERR_PARSE for a duplicate
+ *         member name or a number too large for a double; KAMAK_ERR_INVALID_ARGUMENT for NULL
+ *         arguments.
+ */
+KAMAK_NODISCARD KAMAK_API kamak_status kamak_json_partial_snapshot(const kamak_json_partial *p,
+                                                                   kamak_json_doc **out);
+
+/** Frees @p p. Documents it returned stay valid. NULL is a no-op. */
+KAMAK_API void kamak_json_partial_free(kamak_json_partial *p);
+
 KAMAK_END_DECLS
 
 #endif /* KAMAK_JSON_H */

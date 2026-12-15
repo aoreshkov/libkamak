@@ -31,6 +31,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
   cancelled at any time. Connect, idle and total timeouts and size limits bound it; it does not
   retry or follow redirects. See the [guide](docs/guide/http-requests.md) and the
   [`http_stream`](examples/http_stream/main.c) example.
+- `kamak_json_partial`: collects one JSON value that arrives in pieces, such as tool-call arguments
+  streamed as fragments. After each piece it says whether the text so far is empty, the start of a
+  value, a complete value, or can no longer become one (with the offset and the reason). It checks
+  syntax, UTF-8 and the `kamak_json_limits` as the bytes arrive, keeps the whole text for error
+  reports, parses the finished value with `kamak_json_parse()`, and gives a best-effort snapshot of
+  an unfinished value, with open strings and containers closed. See the
+  [guide](docs/guide/json.md#values-that-arrive-in-pieces).
 
 ### Changed
 

@@ -8,6 +8,7 @@ set(KAMAK_CORE_SOURCES
   core/base64.c
   core/buf.c
   core/crypto_monocypher.c
+  core/json_partial.c
   core/sha256.c
   core/sort.c
   core/status.c
