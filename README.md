@@ -29,7 +29,7 @@ Design goals (see [docs/PLAN.md](docs/PLAN.md)):
 |---|---|---|
 | Status codes, strings, UTF-8 validation, allocators, arenas | `kamak/core.h` | done |
 | JSON read/build (strict RFC 8259 + I-JSON, limits), incremental reading | `kamak/json.h` | done |
-| JSON Schema 2020-12 validator: compile once, validate many; every keyword but `pattern`, local references, exact numbers, `unevaluated*`, opt-in format checks | `kamak/schema.h` | done |
+| JSON Schema 2020-12 validator: compile once, validate many; every keyword but `pattern`, local references, exact numbers, `unevaluated*`, opt-in format checks. Opt-in checks of tool arguments (server) and structured results (client) | `kamak/schema.h` | done |
 | Incremental server-sent events parser (WHATWG rules, limits, reconnect state) | `kamak/sse.h` | done |
 | Streaming HTTP requests on libcurl (optional): many at once, events or bytes, cancellation, timeouts, external event loops | `kamak/http_agent.h` | done |
 | Server engine: discover, tools, resources, templates, prompts, completion, progress, logging, multi round-trip requests, `subscriptions/listen`, runtime list changes | `kamak/server.h` | done |

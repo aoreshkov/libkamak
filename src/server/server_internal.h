@@ -54,6 +54,7 @@ typedef struct kamak__entry {
     kamak__hdr_param *hdr_params; /* tools */
     size_t hdr_count;
     kamak_task_support task_support; /* tools */
+    kamak_schema *input_schema;      /* tools, when validate_tool_arguments is set */
 } kamak__entry;
 
 typedef struct kamak__registry {
@@ -155,7 +156,9 @@ struct kamak_server {
     kamak__spinlock tasks_lock;   /* guards the task list and every task's mutable fields */
     kamak__task *tasks;
     size_t task_count;
-    kamak__atomic deprecations; /* kamak_deprecation bits already reported */
+    kamak__atomic deprecations;       /* kamak_deprecation bits already reported */
+    kamak_schema_options schema_opts; /* opts.tool_schema_options points here */
+    kamak_json_doc *empty_args;       /* `{}`, checked for a tools/call without arguments */
 };
 
 struct kamak_conn {

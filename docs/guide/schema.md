@@ -3,8 +3,10 @@
 MCP describes a tool's arguments and its structured result with JSON Schema
 (draft 2020-12): the tool's `inputSchema` and `outputSchema`.
 `kamak/schema.h` compiles such a schema once and validates any number of
-values against it. libkamak's server and client do not apply the schemas by
-themselves: an application calls the validator where it wants a check.
+values against it. When asked to, the server checks each tool's arguments
+against its input schema, and the client checks each tool's structured
+result against its output schema. Elsewhere, an application calls the
+validator where it wants a check.
 
 ## Compiling a schema
 
@@ -48,10 +50,49 @@ keyword that starts with `x-`, such as MCP's `x-mcp-header`.
 
 ## Validating a tool's arguments
 
-A handler validates its arguments before it reads them. Since protocol
-revision 2025-11-25, arguments that do not match the input schema are a tool
-error, which the model reads and can correct, rather than a protocol error.
-Each violation comes to a callback with its place in the value and a message:
+A server created with `validate_tool_arguments` checks the arguments of every
+`tools/call` against the tool's `input_schema` before the handler runs:
+
+```c
+static kamak_status create_checking_server(kamak_server **out)
+{
+    kamak_server_options o = KAMAK_SERVER_OPTIONS_INIT;
+    o.info.name = KAMAK_STR("catalogue");
+    o.info.version = KAMAK_STR("1.0.0");
+    o.validate_tool_arguments = true;
+    return kamak_server_create(&o, out);
+}
+```
+
+Each tool's schema is then compiled when the tool is added, under the
+defaults described above: a schema that does not compile fails
+`kamak_server_add_tool()` with the status of `kamak_schema_compile()`. To find
+out why, compile the schema yourself and read the error message. To use
+keywords the validator lacks, such as `pattern`, set
+`tool_schema_options` to options with `KAMAK_SCHEMA_UNKNOWN_IGNORE`. Those
+keywords are then not checked.
+
+Arguments that do not match never reach the handler. Since protocol revision
+2025-11-25, invalid arguments are a tool error, which the model reads and can
+correct, rather than a protocol error. So the server answers with a tool
+result marked `isError` that lists the problems, one per line, up to 16:
+
+```text
+Invalid arguments for tool search:
+arguments/query: 0 characters, at least 1 allowed
+arguments/limit: 0 is less than the minimum 1
+```
+
+A call without arguments is checked as an empty object, so `required`
+members are reported as missing. A handler can then rely on what the schema
+promises. It still reads the arguments with the usual JSON functions, which
+check types anyway.
+
+### Validating in a handler
+
+To word the messages yourself, or to check only some tools, validate in the
+handler instead. Each violation comes to a callback with its place in the
+value and a message:
 
 ```c
 typedef struct problems {
@@ -140,7 +181,8 @@ at once, which suits the worker threads of the HTTP server.
 
 A client that checks a server's results against its `outputSchema` did not
 write that schema, and cannot fix a keyword the validator lacks. For such
-schemas, tell the compiler to ignore what it does not implement:
+schemas, tell the compiler to ignore what it does not implement, as the
+client's own check does (see below):
 
 ```c
 static kamak_status compile_foreign(const kamak_json *output_schema, kamak_schema **out)
@@ -159,6 +201,45 @@ Some schemas still do not compile: a `$ref` to another document (nothing is
 fetched), a `$schema` other than 2020-12, or one of the unsupported features
 above, all with `KAMAK_ERR_UNSUPPORTED`. A client then decides for itself,
 usually by accepting the result unchecked.
+
+### Checking structured results
+
+The MCP specification says clients SHOULD validate a tool's
+`structuredContent` against its `outputSchema`. A client created with
+`validate_structured_content` does so:
+
+```c
+static void on_client_warning(void *user, kamak_str message)
+{
+    (void)user;
+    fprintf(stderr, "mcp: %.*s\n", (int)message.len, message.ptr);
+}
+
+static kamak_status create_checking_client(kamak_client_transport *tr, kamak_client **out)
+{
+    kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
+    o.info.name = KAMAK_STR("my-host");
+    o.info.version = KAMAK_STR("3.2.0");
+    o.on_warning = on_client_warning; /* says what does not match */
+    o.validate_structured_content = true;
+    return kamak_client_create(&o, tr, out);
+}
+```
+
+The client compiles the output schemas of the tools in every `tools/list`
+result it receives, with unknown keywords ignored, and checks the results of
+those tools. A tool it has not listed is not checked, so list the tools
+before calling them. A first page of `tools/list` replaces what it knew.
+
+A result whose `structuredContent` does not match, or is missing although
+the tool has an output schema, ends the request with
+`KAMAK_ERR_SCHEMA_VIOLATION`. `kamak_client_request_result()` still returns
+the result, and `on_warning` gets one message per violation, such as
+`a tool result does not match its outputSchema: forecast
+(structuredContent/temperature: expected number, got string)`. A tool error
+(`isError`) is not checked. An output schema that does not compile leaves
+the listing as it is: `on_warning` reports it, and that tool's results pass
+unchecked. `output_schema_options` sets other compile options.
 
 ## Formats
 

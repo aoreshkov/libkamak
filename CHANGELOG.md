@@ -47,6 +47,17 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
   `format` is checked on request (`date-time`, `uri`, `uri-template`, `byte`); `max_depth` and
   `max_steps` bound the work. It passes the official JSON Schema Test Suite for the keywords it
   implements. New status `KAMAK_ERR_SCHEMA_VIOLATION`. See the [guide](docs/guide/schema.md).
+- `kamak_server_options.validate_tool_arguments`: the server checks the arguments of each
+  `tools/call` against the tool's `input_schema` before the handler runs, and answers arguments
+  that do not match with a tool error (`isError`) that lists the problems. Tool schemas are then
+  compiled when the tool is added, and one that does not compile fails `kamak_server_add_tool()`;
+  `tool_schema_options` sets how they are compiled. The everything_server example turns it on.
+- `kamak_client_options.validate_structured_content`: the client compiles the output schemas of
+  the tools it lists and checks the `structuredContent` of their `tools/call` results. A result
+  that does not match ends the request with `KAMAK_ERR_SCHEMA_VIOLATION`, the result stays
+  readable, and `on_warning` gets each violation. Output schemas are compiled with unknown keywords
+  ignored, unless `output_schema_options` says otherwise; one that does not compile is reported and
+  its tool's results are not checked. The everything_client example turns it on.
 
 ### Changed
 

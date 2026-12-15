@@ -71,6 +71,7 @@
 #include "kamak/core.h"
 #include "kamak/json.h"
 #include "kamak/protocol.h"
+#include "kamak/schema.h"
 
 KAMAK_BEGIN_DECLS
 
@@ -296,6 +297,26 @@ typedef struct kamak_client_options {
      * Default 16, as on the server.
      */
     uint32_t max_input_requests;
+    /**
+     * Check the `structuredContent` of each `tools/call` result against the
+     * tool's `outputSchema` (see kamak/schema.h). The client compiles the
+     * output schemas of the tools in each `tools/list` result it receives,
+     * and checks the results of those tools only. A result that does not
+     * match, or that lacks `structuredContent` although the tool declares an
+     * `outputSchema`, ends the request with #KAMAK_ERR_SCHEMA_VIOLATION; its
+     * result stays readable, and @ref on_warning receives each violation. A
+     * tool error (`isError`) is not checked. An output schema that does not
+     * compile does not fail the listing: @ref on_warning reports it, and that
+     * tool's results are not checked. Default false.
+     */
+    bool validate_structured_content;
+    /**
+     * How output schemas are compiled when @ref validate_structured_content is
+     * set; copied by create. NULL: the defaults, except that keywords the
+     * validator does not implement are ignored (#KAMAK_SCHEMA_UNKNOWN_IGNORE),
+     * since the schemas come from the server.
+     */
+    const kamak_schema_options *output_schema_options;
 } kamak_client_options;
 
 /** Initializes an ::kamak_client_options with its defaults. */
@@ -588,14 +609,20 @@ KAMAK_API bool kamak_client_request_done(const kamak_client_request *request);
  * #KAMAK_ERR_IO (the exchange broke), #KAMAK_ERR_PROTOCOL (an invalid response),
  * #KAMAK_ERR_UNSUPPORTED (an input request the client cannot answer, or no
  * protocol version in common),
- * #KAMAK_ERR_LIMIT_EXCEEDED (too many rounds or input requests) or the error of a callback.
+ * #KAMAK_ERR_LIMIT_EXCEEDED (too many rounds or input requests),
+ * #KAMAK_ERR_SCHEMA_VIOLATION (a `tools/call` result that does not match the
+ * tool's output schema: see kamak_client_options.validate_structured_content)
+ * or the error of a callback.
  * A request followed as a task ends like this too: a `completed` task with
  * #KAMAK_OK and its result, a `failed` one with #KAMAK_ERR_RPC and its error, a
  * `cancelled` one with #KAMAK_ERR_CANCELLED.
  */
 KAMAK_API kamak_status kamak_client_request_status(const kamak_client_request *request);
 
-/** The result object (#KAMAK_OK), or NULL. Valid until the request is freed. */
+/**
+ * The result object (#KAMAK_OK or #KAMAK_ERR_SCHEMA_VIOLATION), or NULL. Valid
+ * until the request is freed.
+ */
 KAMAK_API const kamak_json *kamak_client_request_result(const kamak_client_request *request);
 
 /** The JSON-RPC error object (#KAMAK_ERR_RPC), or NULL. */

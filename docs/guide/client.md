@@ -31,6 +31,8 @@ any of them.
 
 Callbacks that declare capabilities are options too: `on_elicit` (see
 [Input requests](input-requests.md)) and `tasks` (see [Tasks](tasks.md)).
+`validate_structured_content` checks tool results against their output
+schemas (see [Checking structured results](schema.md#checking-structured-results)).
 
 ## Requests
 

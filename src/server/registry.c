@@ -209,6 +209,7 @@ static void entry_unref(const kamak_allocator *alloc, kamak__entry *e)
         return;
     }
     kamak_json_doc_free(e->desc);
+    kamak_schema_free(e->input_schema);
     kamak__uritemplate_free(e->tmpl);
     kamak_arena_destroy(e->arena);
     kamak__free(alloc, e);
@@ -622,6 +623,26 @@ static kamak_status copy_options(kamak_server *srv, kamak_server_options o)
         srv->tasks_enabled = true;
         o.tasks = &srv->task_opts;
     }
+    if (o.validate_tool_arguments) {
+        kamak_schema_options so = KAMAK_SCHEMA_OPTIONS_INIT;
+        if (o.tool_schema_options != NULL) {
+            if (!KAMAK__OPTS_VALID(o.tool_schema_options, kamak_schema_options)) {
+                return KAMAK__OPTS_ERROR(o.tool_schema_options, kamak_schema_options);
+            }
+            memcpy(&so, o.tool_schema_options, o.tool_schema_options->struct_size);
+            so.struct_size = (uint32_t)sizeof so;
+        }
+        srv->schema_opts = so;
+        o.tool_schema_options = &srv->schema_opts;
+        KAMAK__TRY(kamak_json_parse("{}", 2, NULL, srv->alloc, &srv->empty_args, NULL));
+        /* Compiling `{}` checks the remaining options, such as max_depth, once. */
+        kamak_schema *probe = NULL;
+        KAMAK__TRY(kamak_schema_compile(kamak_json_doc_root(srv->empty_args), &srv->schema_opts,
+                                        srv->alloc, &probe, NULL));
+        kamak_schema_free(probe);
+    } else {
+        o.tool_schema_options = NULL;
+    }
     /* Checked here: the parser would refuse a bad struct_size on every message, blaming the
      * client. */
     KAMAK__TRY(kamak__json_limits_resolve(o.limits, &srv->limits));
@@ -787,6 +808,7 @@ void kamak_server_destroy(kamak_server *srv)
     kamak__tasks_destroy(srv);
     kamak__catalog_release(alloc, srv->catalog);
     kamak_json_doc_free(srv->server_info);
+    kamak_json_doc_free(srv->empty_args);
     if (srv->keys != NULL) {
         kamak__wipe(srv->keys, srv->key_count * sizeof *srv->keys);
     }
@@ -847,6 +869,9 @@ static kamak_status tool_descriptor(kamak_server *srv, kamak_json_builder *b,
                     kamak_str_eq(type, KAMAK_STR("object"))
                 ? collect_header_params(srv->alloc, e, root)
                 : KAMAK_ERR_INVALID_ARGUMENT;
+        if (st == KAMAK_OK && srv->opts.validate_tool_arguments) {
+            st = kamak_schema_compile(root, &srv->schema_opts, srv->alloc, &e->input_schema, NULL);
+        }
         kamak_json_doc_free(schema);
         KAMAK__TRY(st);
     }

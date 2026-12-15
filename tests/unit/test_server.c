@@ -2053,3 +2053,288 @@ UTEST(server, malformed_responses_get_no_reply)
     cap_reset(&c);
     kamak_server_destroy(srv);
 }
+
+/* ---- Tool argument validation (validate_tool_arguments) -------------------------------- */
+
+#define SEARCH_SCHEMA                                                                              \
+    "{\"type\":\"object\",\"properties\":{"                                                        \
+    "\"query\":{\"type\":\"string\",\"minLength\":1,\"x-mcp-header\":\"Query\"},"                  \
+    "\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":50}},"                              \
+    "\"required\":[\"query\"],\"additionalProperties\":false}"
+
+static kamak_status h_count(kamak_call *call, void *user)
+{
+    (*(int *)user)++;
+    return kamak_call_add_text(call, KAMAK_STR("ran"));
+}
+
+static kamak_status add_schema_tool(kamak_server *srv, const char *name, const char *schema,
+                                    const char *output_schema, int *runs)
+{
+    kamak_tool_def t = KAMAK_TOOL_DEF_INIT;
+    t.name = kamak_str_from_cstr(name);
+    t.input_schema = kamak_str_from_cstr(schema);
+    t.output_schema = kamak_str_from_cstr(output_schema);
+    t.fn = h_count;
+    t.user = runs;
+    return kamak_server_add_tool(srv, &t);
+}
+
+static kamak_server *validating_server(const kamak_schema_options *so)
+{
+    kamak_server_options o = KAMAK_SERVER_OPTIONS_INIT;
+    o.validate_tool_arguments = true;
+    o.tool_schema_options = so;
+    return new_server(&o);
+}
+
+UTEST(server, tool_arguments_are_validated_before_the_handler)
+{
+    kamak_server *srv = validating_server(NULL);
+    ASSERT_TRUE(srv != NULL);
+    int runs = 0;
+    ASSERT_EQ(KAMAK_OK, add_schema_tool(srv, "search", SEARCH_SCHEMA, "", &runs));
+    ASSERT_EQ(KAMAK_OK,
+              add_schema_tool(srv, "typed", SEARCH_SCHEMA, "{\"type\":\"object\"}", &runs));
+    ASSERT_EQ(KAMAK_OK, add_schema_tool(srv, "free", "", "", &runs));
+    ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
+    capture c = {0};
+
+    ASSERT_EQ(KAMAK_OK,
+              dispatch(srv, &c, CALL(1, "search", ",\"arguments\":{\"query\":\"q\",\"limit\":5}")));
+    EXPECT_EQ(1, runs);
+    EXPECT_TRUE(strstr(cap_last(&c), "\"text\":\"ran\"") != NULL);
+    EXPECT_TRUE(strstr(cap_last(&c), "isError") == NULL);
+    cap_reset(&c);
+
+    /* Every violation is listed, and the handler does not run. */
+    ASSERT_EQ(KAMAK_OK, dispatch(srv, &c,
+                                 CALL(2, "search",
+                                      ",\"arguments\":{\"query\":\"\",\"limit\":0,\"x\":true}")));
+    EXPECT_EQ(1, runs);
+    EXPECT_STREQ(
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\","
+        "\"text\":\"Invalid arguments for tool search:\\n"
+        "arguments/query: 0 characters, at least 1 allowed\\n"
+        "arguments/limit: 0 is less than the minimum 1\\n"
+        "arguments/x: unexpected property\"}],\"isError\":true,\"resultType\":\"complete\","
+        "\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"t\","
+        "\"version\":\"1\"}}}}",
+        cap_last(&c));
+    cap_reset(&c);
+
+    /* Missing arguments are checked as an empty object. */
+    ASSERT_EQ(KAMAK_OK, dispatch(srv, &c, CALL(3, "search", "")));
+    EXPECT_EQ(1, runs);
+    EXPECT_TRUE(strstr(cap_last(&c), "arguments: missing required property") != NULL);
+    EXPECT_TRUE(strstr(cap_last(&c), "\"isError\":true") != NULL);
+    cap_reset(&c);
+
+    /* A tool with an output schema still answers a tool error, not an internal error. */
+    ASSERT_EQ(KAMAK_OK, dispatch(srv, &c, CALL(4, "typed", ",\"arguments\":{\"limit\":\"9\"}")));
+    EXPECT_EQ(1, runs);
+    EXPECT_TRUE(strstr(cap_last(&c), "\"isError\":true") != NULL);
+    EXPECT_TRUE(strstr(cap_last(&c), "arguments/limit: expected integer, got string") != NULL);
+    cap_reset(&c);
+
+    /* Without an input schema, any object is accepted. */
+    ASSERT_EQ(KAMAK_OK, dispatch(srv, &c, CALL(5, "free", ",\"arguments\":{\"a\":[1]}")));
+    EXPECT_EQ(2, runs);
+    cap_reset(&c);
+    kamak_server_destroy(srv);
+}
+
+UTEST(server, tool_argument_problems_are_capped)
+{
+    kamak_server *srv = validating_server(NULL);
+    ASSERT_TRUE(srv != NULL);
+    int runs = 0;
+    ASSERT_EQ(KAMAK_OK, add_schema_tool(srv, "closed",
+                                        "{\"type\":\"object\",\"maxProperties\":0,"
+                                        "\"additionalProperties\":false}",
+                                        "", &runs));
+    ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
+    capture c = {0};
+    /* 20 unexpected properties and maxProperties: 21 violations, 16 listed. */
+    ASSERT_EQ(KAMAK_OK,
+              dispatch(srv, &c,
+                       CALL(1, "closed",
+                            ",\"arguments\":{\"a\":1,\"b\":1,\"c\":1,\"d\":1,\"e\":1,\"f\":1,"
+                            "\"g\":1,\"h\":1,\"i\":1,\"j\":1,\"k\":1,\"l\":1,\"m\":1,\"n\":1,"
+                            "\"o\":1,\"p\":1,\"q\":1,\"r\":1,\"s\":1,\"t\":1}")));
+    EXPECT_EQ(0, runs);
+    const char *msg = cap_last(&c);
+    EXPECT_TRUE(strstr(msg, "\\nand 5 more\"") != NULL);
+    size_t lines = 0;
+    for (const char *p = msg; (p = strstr(p, "\\narguments")) != NULL; p++) {
+        lines++;
+    }
+    EXPECT_EQ((size_t)16, lines);
+    cap_reset(&c);
+    kamak_server_destroy(srv);
+
+    /* A validation limit is a tool error too. */
+    kamak_schema_options so = KAMAK_SCHEMA_OPTIONS_INIT;
+    so.max_steps = 1;
+    srv = validating_server(&so);
+    ASSERT_TRUE(srv != NULL);
+    ASSERT_EQ(KAMAK_OK, add_schema_tool(srv, "search", SEARCH_SCHEMA, "", &runs));
+    ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
+    ASSERT_EQ(KAMAK_OK, dispatch(srv, &c, CALL(2, "search", ",\"arguments\":{\"query\":\"q\"}")));
+    EXPECT_EQ(0, runs);
+    EXPECT_TRUE(strstr(cap_last(&c), "Invalid arguments for tool search:\\narguments: too deeply "
+                                     "nested or too complex to check\"") != NULL);
+    EXPECT_TRUE(strstr(cap_last(&c), "\"isError\":true") != NULL);
+    cap_reset(&c);
+    kamak_server_destroy(srv);
+}
+
+UTEST(server, tool_schemas_are_compiled_at_registration)
+{
+    int runs = 0;
+    const char *pattern = "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\","
+                          "\"pattern\":\"^[a-z]+$\",\"maxLength\":3}}}";
+    /* Without the option, schemas are passed through and arguments reach the handler. */
+    kamak_server *srv = new_server(NULL);
+    ASSERT_TRUE(srv != NULL);
+    ASSERT_EQ(KAMAK_OK, add_schema_tool(srv, "p", pattern, "", &runs));
+    ASSERT_EQ(KAMAK_OK,
+              add_schema_tool(srv, "r", "{\"type\":\"object\",\"$ref\":\"#/$defs/x\"}", "", &runs));
+    ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
+    capture c = {0};
+    ASSERT_EQ(KAMAK_OK, dispatch(srv, &c, CALL(1, "p", ",\"arguments\":{\"id\":\"TOOLONG\"}")));
+    EXPECT_EQ(1, runs);
+    cap_reset(&c);
+    kamak_server_destroy(srv);
+
+    /* With it, a schema that does not compile fails the registration. */
+    srv = validating_server(NULL);
+    ASSERT_TRUE(srv != NULL);
+    EXPECT_EQ(KAMAK_ERR_UNSUPPORTED, add_schema_tool(srv, "p", pattern, "", &runs));
+    EXPECT_EQ(KAMAK_ERR_NOT_FOUND,
+              add_schema_tool(srv, "r", "{\"type\":\"object\",\"$ref\":\"#/$defs/x\"}", "", &runs));
+    EXPECT_EQ(KAMAK_ERR_PARSE,
+              add_schema_tool(srv, "m", "{\"type\":\"object\",\"minProperties\":-1}", "", &runs));
+    EXPECT_EQ(KAMAK_ERR_NOT_FOUND, kamak_server_remove_tool(srv, KAMAK_STR("p")));
+    kamak_server_destroy(srv);
+
+    /* Unknown keywords can be ignored instead; the rest of the schema is still checked. */
+    kamak_schema_options so = KAMAK_SCHEMA_OPTIONS_INIT;
+    so.unknown_keywords = KAMAK_SCHEMA_UNKNOWN_IGNORE;
+    srv = validating_server(&so);
+    ASSERT_TRUE(srv != NULL);
+    ASSERT_EQ(KAMAK_OK, add_schema_tool(srv, "p", pattern, "", &runs));
+    ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
+    ASSERT_EQ(KAMAK_OK, dispatch(srv, &c, CALL(2, "p", ",\"arguments\":{\"id\":\"TOOLONG\"}")));
+    EXPECT_EQ(1, runs);
+    EXPECT_TRUE(strstr(cap_last(&c), "arguments/id: 7 characters, at most 3 allowed") != NULL);
+    cap_reset(&c);
+    ASSERT_EQ(KAMAK_OK, dispatch(srv, &c, CALL(3, "p", ",\"arguments\":{\"id\":\"ABC\"}")));
+    EXPECT_EQ(2, runs);
+    cap_reset(&c);
+    kamak_server_destroy(srv);
+
+    /* The schema options are checked at create. */
+    kamak_server_options o = KAMAK_SERVER_OPTIONS_INIT;
+    o.info.name = KAMAK_STR("t");
+    o.info.version = KAMAK_STR("1");
+    o.validate_tool_arguments = true;
+    o.tool_schema_options = &so;
+    so.max_depth = 5000;
+    srv = NULL;
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_server_create(&o, &srv));
+    EXPECT_TRUE(srv == NULL);
+    so.max_depth = 0;
+    so.struct_size = (uint32_t)sizeof so + 8;
+    EXPECT_EQ(KAMAK_ERR_UNSUPPORTED, kamak_server_create(&o, &srv));
+    so.struct_size = 2;
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_server_create(&o, &srv));
+    /* Ignored without validate_tool_arguments. */
+    o.validate_tool_arguments = false;
+    EXPECT_EQ(KAMAK_OK, kamak_server_create(&o, &srv));
+    kamak_server_destroy(srv);
+}
+
+UTEST(server, legacy_tool_arguments_are_validated_too)
+{
+    kamak_server *srv = validating_server(NULL);
+    ASSERT_TRUE(srv != NULL);
+    int runs = 0;
+    ASSERT_EQ(KAMAK_OK, add_schema_tool(srv, "search", SEARCH_SCHEMA, "", &runs));
+    ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
+    kamak_session *s = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_session_create(srv, &s));
+    capture c = {0};
+    ASSERT_EQ(KAMAK_OK, legacy_send(srv, s, &c,
+                                    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\","
+                                    "\"params\":{\"protocolVersion\":\"2025-11-25\","
+                                    "\"capabilities\":{},\"clientInfo\":{\"name\":\"c\","
+                                    "\"version\":\"1\"}}}"));
+    ASSERT_EQ(
+        KAMAK_OK,
+        legacy_send(srv, s, &c, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"));
+    cap_reset(&c);
+    ASSERT_EQ(KAMAK_OK,
+              legacy_send(srv, s, &c,
+                          "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\","
+                          "\"params\":{\"name\":\"search\",\"arguments\":{\"query\":7}}}"));
+    ASSERT_EQ((size_t)1, c.count);
+    EXPECT_STREQ("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\","
+                 "\"text\":\"Invalid arguments for tool search:\\n"
+                 "arguments/query: expected string, got integer\"}],\"isError\":true}}",
+                 c.msgs[0]);
+    EXPECT_EQ(0, runs);
+    cap_reset(&c);
+    kamak_session_destroy(s);
+    kamak_server_destroy(srv);
+}
+
+UTEST(server, tool_argument_validation_oom_sweep)
+{
+    static const char *const requests[] = {
+        CALL(1, "search", ",\"arguments\":{\"query\":\"q\"}"),
+        CALL(2, "search", ",\"arguments\":{\"query\":\"\",\"limit\":99,\"z\":1}"),
+        CALL(3, "search", ""),
+    };
+    long completed = 0;
+    for (long fail = 0; fail < 100000; fail++) {
+        test_alloc ta;
+        test_alloc_init(&ta, fail);
+        kamak_server_options o = KAMAK_SERVER_OPTIONS_INIT;
+        o.allocator = &ta.base;
+        o.info.name = KAMAK_STR("t");
+        o.info.version = KAMAK_STR("1");
+        o.validate_tool_arguments = true;
+        kamak_server *srv = NULL;
+        int runs = 0;
+        if (kamak_server_create(&o, &srv) == KAMAK_OK) {
+            if (add_schema_tool(srv, "search", SEARCH_SCHEMA, "", &runs) == KAMAK_OK &&
+                kamak_server_start(srv) == KAMAK_OK) {
+                for (size_t i = 0; i < sizeof requests / sizeof requests[0]; i++) {
+                    capture c = {0};
+                    kamak_status st = dispatch(srv, &c, requests[i]);
+                    if (st == KAMAK_ERR_NO_MEMORY) {
+                        ASSERT_EQ((size_t)0, c.count);
+                    } else {
+                        ASSERT_EQ(KAMAK_OK, st);
+                        ASSERT_EQ((size_t)1, c.done);
+                        ASSERT_LE(c.count, (size_t)1);
+                        if (c.count == 1 && i > 0 && strstr(c.msgs[0], "\"result\"") != NULL) {
+                            /* a rejected call never reaches the handler */
+                            ASSERT_TRUE(strstr(c.msgs[0], "\"isError\":true") != NULL);
+                        }
+                    }
+                    cap_reset(&c);
+                }
+                ASSERT_LE(runs, 1);
+            }
+            kamak_server_destroy(srv);
+        }
+        ASSERT_EQ(0, ta.live);
+        if (ta.failures == 0) {
+            completed = fail;
+            break;
+        }
+    }
+    ASSERT_GT(completed, 10);
+}

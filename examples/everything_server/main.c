@@ -7,8 +7,9 @@
  *   npx @modelcontextprotocol/conformance server --url http://localhost:3001/mcp
  *
  * Also a tour of the server API: content blocks, embedded resources, tool
- * errors, progress, logging, multi round-trip requests with sealed state,
- * resource templates, prompts, completions and runtime list changes.
+ * errors, tool arguments checked against their input schemas, progress,
+ * logging, multi round-trip requests with sealed state, resource templates,
+ * prompts, completions and runtime list changes.
  */
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #  define _POSIX_C_SOURCE 200809L /* nanosleep, sigaction */
@@ -1284,6 +1285,10 @@ int main(int argc, char **argv)
     o.logging = true;
     o.list_changed = KAMAK_LIST_TOOLS | KAMAK_LIST_PROMPTS | KAMAK_LIST_RESOURCES;
     o.resource_updates = true;
+    /* Arguments that do not match a tool's inputSchema are answered with a tool error listing
+       each problem, such as "arguments/priority: expected integer, got string", and the
+       handler does not run. */
+    o.validate_tool_arguments = true;
     o.list_cache = (kamak_cache_hint){300000, KAMAK_CACHE_PUBLIC};
     o.discover_cache = (kamak_cache_hint){300000, KAMAK_CACHE_PUBLIC};
     kamak_task_options to = KAMAK_TASK_OPTIONS_INIT;
