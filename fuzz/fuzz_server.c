@@ -66,6 +66,21 @@ static kamak_status h_text(kamak_call *call, void *user)
     return s == KAMAK_OK ? kamak_call_add_text(call, KAMAK_STR("ok")) : s;
 }
 
+/* A custom request, which sends a custom notification, and that notification received. */
+static kamak_status h_custom(kamak_call *call, void *user)
+{
+    (void)user;
+    kamak_status s = kamak_call_notify(call, KAMAK_STR("x/note"), KAMAK_STR("{\"n\":1}"));
+    if (kamak_call_get_kind(call) == KAMAK_CALL_NOTIFICATION) {
+        CHECK(s == KAMAK_ERR_INVALID_ARGUMENT);
+        return KAMAK_OK;
+    }
+    CHECK(kamak_call_client_extension(call, KAMAK_STR("x/ext")) != NULL);
+    kamak_json_mut *q = kamak_json_mut_copy(
+        kamak_call_builder(call), kamak_json_obj_get(kamak_call_params(call), KAMAK_STR("q")));
+    return s == KAMAK_OK ? kamak_call_set_result_field(call, KAMAK_STR("q"), q) : s;
+}
+
 static kamak_status h_ask(kamak_call *call, void *user)
 {
     (void)user;
@@ -244,6 +259,26 @@ static kamak_server *make_server(bool sessions)
     p.fn = h_text;
     CHECK(kamak_server_add_prompt(srv, &p) == KAMAK_OK);
     CHECK(kamak_server_set_completion(srv, h_text, NULL) == KAMAK_OK);
+    kamak_extension_def x = KAMAK_EXTENSION_DEF_INIT;
+    x.id = KAMAK_STR("x/ext");
+    x.settings = KAMAK_STR("{\"a\":1}");
+    CHECK(kamak_server_add_extension(srv, &x) == KAMAK_OK);
+    kamak_method_def m = KAMAK_METHOD_DEF_INIT;
+    m.kind = KAMAK_METHOD_REQUEST;
+    m.name = KAMAK_STR("x/req");
+    m.extension = x.id;
+    m.require_client = true;
+    m.params_schema = KAMAK_STR("{\"required\":[\"q\"],\"additionalProperties\":false,"
+                                "\"properties\":{\"q\":{\"type\":[\"string\",\"array\"]}}}");
+    m.result_schema = KAMAK_STR("{\"properties\":{\"q\":{\"maxItems\":4}}}");
+    m.fn = h_custom;
+    CHECK(kamak_server_add_method(srv, &m) == KAMAK_OK);
+    m = (kamak_method_def)KAMAK_METHOD_DEF_INIT;
+    m.kind = KAMAK_METHOD_NOTIFICATION;
+    m.name = KAMAK_STR("x/note");
+    m.params_schema = KAMAK_STR("{\"properties\":{\"n\":{\"type\":\"integer\"}}}");
+    m.fn = h_custom;
+    CHECK(kamak_server_add_method(srv, &m) == KAMAK_OK);
     CHECK(kamak_server_start(srv) == KAMAK_OK);
     return srv;
 }

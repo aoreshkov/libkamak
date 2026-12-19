@@ -25,6 +25,7 @@ set(KAMAK_CORE_SOURCES
   client/tools.c
   server/call.c
   server/dispatch.c
+  server/extension.c
   server/subs.c
   server/registry.c
   server/session.c

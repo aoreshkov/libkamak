@@ -447,10 +447,15 @@ static kamak_status catalog_capabilities(const kamak_server *srv, kamak__catalog
     if (st == KAMAK_OK) {
         st = kamak__json_freeze(b, caps, srv->alloc, &legacy);
     }
-    if (st == KAMAK_OK && srv->tasks_enabled) {
+    if (st == KAMAK_OK && (srv->tasks_enabled || srv->exts != NULL)) {
         kamak_json_mut *x = kamak_json_mut_object(b);
-        st = kamak_json_mut_obj_put(b, x, KAMAK_STR(KAMAK_EXTENSION_TASKS),
-                                    kamak_json_mut_object(b));
+        if (srv->tasks_enabled) {
+            st = kamak_json_mut_obj_put(b, x, KAMAK_STR(KAMAK_EXTENSION_TASKS),
+                                        kamak_json_mut_object(b));
+        }
+        if (st == KAMAK_OK) {
+            st = kamak__exts_declare(srv, b, x);
+        }
         if (st == KAMAK_OK) {
             st = kamak_json_mut_obj_put(b, caps, KAMAK_STR("extensions"), x);
         }
@@ -807,6 +812,7 @@ void kamak_server_destroy(kamak_server *srv)
     const kamak_allocator *alloc = srv->alloc;
     kamak__tasks_destroy(srv);
     kamak__catalog_release(alloc, srv->catalog);
+    kamak__exts_destroy(srv);
     kamak_json_doc_free(srv->server_info);
     kamak_json_doc_free(srv->empty_args);
     if (srv->keys != NULL) {
@@ -819,9 +825,15 @@ void kamak_server_destroy(kamak_server *srv)
 kamak_status kamak_server_start(kamak_server *srv)
 {
     KAMAK__TRY(check_srv(srv));
+    const kamak__ext *ext = NULL;
+    kamak_str missing = {NULL, 0};
     kamak__spin_lock(&srv->write_lock);
-    kamak_status st =
-        kamak__atomic_load(&srv->started) != 0 ? KAMAK_ERR_INVALID_ARGUMENT : KAMAK_OK;
+    kamak_status st = kamak__atomic_load(&srv->started) != 0 || srv->setups != 0
+                          ? KAMAK_ERR_INVALID_ARGUMENT
+                          : srv->setup_status;
+    if (st == KAMAK_OK) {
+        st = kamak__exts_check(srv, srv->catalog, &ext, &missing);
+    }
     if (st == KAMAK_OK) {
         st = catalog_publishable(srv, srv->catalog);
     }
@@ -829,6 +841,12 @@ kamak_status kamak_server_start(kamak_server *srv)
         kamak__atomic_store(&srv->started, 1);
     }
     kamak__spin_unlock(&srv->write_lock);
+    if (missing.ptr != NULL) {
+        const kamak_str parts[] = {KAMAK_STR("extension "), ext->id,
+                                   KAMAK_STR(": the server does not have "), missing,
+                                   KAMAK_STR(", which it needs")};
+        kamak__server_warn(srv, parts, KAMAK__ARRAY_LEN(parts));
+    }
     return st;
 }
 

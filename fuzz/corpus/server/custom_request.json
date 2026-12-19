@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":1,"method":"x/req","params":{"q":["a",{"b":1}],"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"extensions":{"x/ext":{}}}}}}

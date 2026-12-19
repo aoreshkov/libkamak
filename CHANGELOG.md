@@ -8,12 +8,29 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
 
 ## [Unreleased]
 
+### Added
+
+- Servers can be extended with extensions and methods of their own, for the stateless revisions.
+  `kamak_server_add_extension()` declares an extension in `capabilities.extensions` and runs its
+  setup; what it depends on is checked by `kamak_server_start()`. `kamak_server_add_method()`
+  registers a custom request or notification, with optional JSON Schemas for params and result.
+  Handlers use the new `kamak_call_set_result()`, `kamak_call_notify()`,
+  `kamak_call_client_extension()` and `kamak_call_require_extension()`, and the call kinds
+  `KAMAK_CALL_CUSTOM` and `KAMAK_CALL_NOTIFICATION`. These are two of the three extension points of
+  SEP-3371; middleware is not included. See the [guide](docs/guide/extensions.md).
+- `kamak_server_options.on_warning`: diagnostics about extensions that cannot run and custom
+  results that do not match their schema.
+
 ### Changed
 
 - `kamak_oauth_client_create()` checks `client_metadata_url` against the rules for Client
   Identifier URLs in draft-ietf-oauth-client-id-metadata-document-03, which the draft of the next
   MCP revision requires. `http` to a loopback host, a URL without a path or with the path `/`, and
   `.` or `..` path segments now give `KAMAK_ERR_INVALID_ARGUMENT`; they were accepted before.
+
+### Fixed
+
+- `kamak_call_progress()` no longer keeps the memory of each message until the call ends.
 
 ## [0.2.0] - 2026-12-15
 

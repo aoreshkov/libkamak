@@ -1,6 +1,8 @@
 # Server extension points (SEP-3371)
 
-Status: accepted 2026-12-19. Part 1 is being built; part 2 waits until SEP-3371 is merged.
+Status: accepted 2026-12-19. Part 1 is implemented (`src/server/extension.c`,
+[guide](../guide/extensions.md)); part 2 waits until SEP-3371 is merged. "Today" below means before
+part 1.
 
 [SEP-3371](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371) asks SDKs for
 three public extension points: extension registration, custom methods, and middleware around
@@ -79,6 +81,7 @@ typedef struct kamak_method_def {
     kamak_str extension;     /* the owning extension; empty: the application */
     kamak_str params_schema; /* JSON Schema; empty: params are not checked */
     kamak_str result_schema; /* requests only; empty: the result is not checked */
+    const kamak_schema_options *schema_options; /* NULL: the defaults */
     bool require_client;     /* refuse with -32021 unless the client declared the extension */
     kamak_handler_fn fn;     /* NULL: a notification that is only sent */
     void *user;
@@ -144,6 +147,7 @@ kamak_status example_search_install(kamak_server *srv, void *catalog)
   the Tasks methods. Names starting with `rpc.` are reserved by JSON-RPC and are refused. A
   namespace is not required, because official extensions use plain names such as `skills/list`.
 - **Schemas** compile at registration, with the status of `kamak_schema_compile()` on failure.
+  `schema_options` lets a schema with `pattern` in, which the validator does not implement.
 - **Order of registration** does not affect dependencies. `kamak_server_start()` checks `needs` and
   `depends_on` against the final state. `KAMAK_FEATURE_RESOURCES`, for example, is met once the
   server declares the `resources` capability.
@@ -169,6 +173,10 @@ kamak_status example_search_install(kamak_server *srv, void *catalog)
 `kamak_call_set_cache()` also works for custom requests and adds `ttlMs` and `cacheScope`. Skills
 requires both. Without that call neither is sent.
 
+The schemas see the method's own members. `_meta` and `resultType` are on every message, so a schema
+with `additionalProperties: false` would otherwise refuse all of them; both are left out of the value
+checked. `ttlMs` and `cacheScope` are in it, since schemas such as those of Skills require them.
+
 `KAMAK_INPUT_REQUIRED` is refused for custom requests. The specification limits
 `InputRequiredResult` to `tools/call`, `resources/read` and `prompts/get`, and says servers MUST
 NOT send it on any other request.
@@ -188,7 +196,7 @@ until `kamak_call_is_cancelled()`.
 
 Its `params` are JSON text rather than a `kamak_json_mut` on purpose. Values in the call's builder
 live until the call ends, so a stream open for days would grow without limit. `kamak_call_progress()`
-has that cost today; it is worth fixing in the same pull request.
+had that cost too, and part 1 fixes it.
 
 ## API, part 2: middleware
 
