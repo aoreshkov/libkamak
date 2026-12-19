@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* Extensions and custom methods (SEP-3371) through an in-memory sink. */
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1005,7 +1006,11 @@ typedef struct byte_alloc {
 
 typedef union header {
     size_t size;
+#if defined(_MSC_VER) && !defined(__clang__)
+    double align; /* MSVC's C mode has no max_align_t */
+#else
     max_align_t align;
+#endif
 } header;
 
 static void *ba_alloc(void *ctx, size_t size)
