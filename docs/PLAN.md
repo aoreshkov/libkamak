@@ -72,7 +72,7 @@ The 2026-07-28 revision is the largest change since MCP launched. The SDK should
 | Dynamic checks | ASan+UBSan, TSan, MSan (Clang presets). Valgrind once a week | |
 | Fuzzing | libFuzzer targets in CI (short runs), then **OSS-Fuzz** integration | Every parser of untrusted bytes gets a fuzz target (§8). |
 | Tests | `utest.h` (header-only, MSVC-friendly) for unit tests. Golden JSON wire tests. Schema validation of every emitted message against the vendored `schema.json` (test-only C validator for the draft 2020-12 subset the schemas use, `tests/support/schema_check.c`; fails closed on any other keyword). The official conformance suite | |
-| Coverage | Clang source-based coverage read with llvm-cov (`scripts/coverage.sh`, CI job `coverage`, lcov artifact). Gate: ≥ 85% of lines in `src/` | llvm-cov counts more lines than gcov: on 2026-12-06 it gave 86.7% where gcovr gave 89.2%. Coverage figures in §9 before that date are from gcovr. |
+| Coverage | Clang source-based coverage read with llvm-cov (`scripts/coverage.sh`, CI job `coverage`, lcov artifact). Gate: ≥ 90% of lines in `src/` (85% until 2026-12-19) | llvm-cov counts more lines than gcov: on 2026-12-06 it gave 86.7% where gcovr gave 89.2%. Coverage figures in §9 before that date are from gcovr. |
 | Supply chain | OpenSSF Scorecard, pinned Action SHAs, Dependabot, Sigstore-signed release tarballs, SPDX SBOM, reproducible builds (`SOURCE_DATE_EPOCH`), SECURITY.md with a private advisory process | |
 | Versioning | SemVer. ABI tracked with `abi-compliance-checker`/`libabigail` in CI. SONAME bumps only on a major version. Symbol versioning on ELF | Tier 1 and 2 require clear versioning and a documented breaking-change policy. |
 
