@@ -203,7 +203,10 @@ authorization server in this order:
 2. A **Client ID Metadata Document**: an HTTPS URL that the application
    publishes, which describes it and serves as its client id
    (`client_metadata_url`), for authorization servers that support it. This
-   is the preferred way for applications that talk to many servers.
+   is the preferred way for applications that talk to many servers. The URL
+   must be `https` with a path other than `/`, and the document's `client_id`
+   must be exactly that URL. libkamak authenticates as a public client, so
+   publish `"token_endpoint_auth_methods_supported": ["none"]` and no secret.
 3. **Dynamic Client Registration** (RFC 7591), a deprecated feature kept for
    authorization servers without metadata document support.
    `no_dynamic_registration` turns it off. A registration is reported through

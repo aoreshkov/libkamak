@@ -4,6 +4,6 @@
   "description": "Pins the MCP conformance suite used by CI (npm ci --ignore-scripts).",
   "license": "Apache-2.0",
   "dependencies": {
-    "@modelcontextprotocol/conformance": "0.2.0-alpha.12"
+    "@modelcontextprotocol/conformance": "0.2.0"
   }
 }

@@ -160,6 +160,12 @@ typedef struct kamak_oauth_client_options {
      * HTTPS URL of this client's Client ID Metadata Document, used as its
      * `client_id` with authorization servers that advertise
      * `client_id_metadata_document_supported`. NULL: none.
+     *
+     * #KAMAK_ERR_INVALID_ARGUMENT unless it is an `https` URL, also on
+     * loopback, with a path other than `/` and without `.` or `..` path
+     * segments, user information or a fragment
+     * (draft-ietf-oauth-client-id-metadata-document-03). Avoid a query.
+     * Servers compare it byte for byte with the document's `client_id`.
      */
     const char *client_metadata_url;
     /** `client_name` for Dynamic Client Registration. NULL: "libkamak". */

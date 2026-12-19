@@ -693,8 +693,44 @@ UTEST(oauth, options_are_validated)
     o.redirect_uri = "http://127.0.0.1:8765/callback";
     EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_oauth_client_create(&o, &oc)); /* no authorize */
     o.authorize = approve;
-    o.client_metadata_url = "http://client.example/metadata.json"; /* not https */
-    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_oauth_client_create(&o, &oc));
+    {
+        /* Client Identifier URLs: draft-ietf-oauth-client-id-metadata-document-03 §3. */
+        static const char *const bad_url[] = {
+            "http://client.example/metadata.json", /* not https */
+            "http://127.0.0.1:8080/metadata.json", /* loopback is no exception */
+            "http://localhost/metadata.json",
+            "https://client.example", /* no path */
+            "https://client.example/",
+            "https://client.example?a=/b",
+            "https://client.example/./metadata.json", /* dot segments */
+            "https://client.example/a/../metadata.json",
+            "https://client.example/a/..",
+            "https://client.example/a/.?q",
+            "https://client.example/%2e/metadata.json",
+            "https://client.example/a/.%2E/metadata.json",
+            "https://user@client.example/metadata.json",
+            "https://client.example/metadata.json#frag",
+            "client.example/metadata.json",
+            ""};
+        static const char *const ok_url[] = {
+            "https://client.example/metadata.json",
+            "https://client.example:8443/a/b/",
+            "https://client.example/.well-known/client",
+            "https://client.example/.../a..b/c.", /* dots, but no dot segment */
+            "https://client.example/%2ewell-known/%2",
+            "https://client.example/metadata.json?v=/../1"}; /* a query is allowed */
+        for (size_t i = 0; i < sizeof bad_url / sizeof bad_url[0]; i++) {
+            o.client_metadata_url = bad_url[i];
+            EXPECT_EQ_MSG(KAMAK_ERR_INVALID_ARGUMENT, kamak_oauth_client_create(&o, &oc),
+                          bad_url[i]);
+        }
+        for (size_t i = 0; i < sizeof ok_url / sizeof ok_url[0]; i++) {
+            o.client_metadata_url = ok_url[i];
+            kamak_oauth_client *tmp = NULL;
+            EXPECT_EQ_MSG(KAMAK_OK, kamak_oauth_client_create(&o, &tmp), ok_url[i]);
+            kamak_oauth_client_destroy(tmp);
+        }
+    }
     o.client_metadata_url = NULL;
     o.redirect_uri = "http://127.0.0.1/callback#frag";
     EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_oauth_client_create(&o, &oc));
