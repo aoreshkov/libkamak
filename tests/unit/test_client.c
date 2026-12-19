@@ -3723,3 +3723,442 @@ UTEST(client_e2e, validation_oom_sweep)
     EXPECT_TRUE(completed);
     kamak_server_destroy(srv);
 }
+
+/* ------------------------------------------------------------------------- */
+/* Lists, subscriptions, the cache's limit, and malformed servers            */
+/* ------------------------------------------------------------------------- */
+
+/* A scripted client with other options than make_client()'s. */
+static kamak_client *make_client_with(script *s, unsigned flags, const kamak_client_options *base)
+{
+    memset(s, 0, sizeof *s);
+    kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
+    tr.attach = s_attach;
+    tr.send = s_send;
+    tr.cancel = s_cancel;
+    tr.poll = s_poll;
+    tr.destroy = s_destroy;
+    tr.ctx = s;
+    tr.flags = flags;
+    kamak_client_options o = *base;
+    o.info.name = KAMAK_STR("test-client");
+    o.info.version = KAMAK_STR("1.0");
+    o.now_ms_fn = fake_now;
+    o.versions = modern_only;
+    o.version_count = 1;
+    kamak_client *c = NULL;
+    return kamak_client_create(&o, &tr, &c) == KAMAK_OK ? c : NULL;
+}
+
+UTEST(client, resource_lists_and_what_invalidates_them)
+{
+    script s;
+    kamak_client *c = make_client(&s, KAMAK_CLIENT_TRANSPORT_HTTP, false);
+    ASSERT_TRUE(c != NULL);
+    typedef kamak_status (*list_fn)(kamak_client *, kamak_str, const kamak_client_request_options *,
+                                    kamak_client_request **);
+    static const struct {
+        list_fn fn;
+        const char *method, *field, *changed;
+    } lists[] = {
+        {kamak_client_list_resources, "resources/list", "resources",
+         "notifications/resources/list_changed"},
+        {kamak_client_list_resource_templates, "resources/templates/list", "resourceTemplates",
+         "notifications/resources/list_changed"},
+        {kamak_client_list_prompts, "prompts/list", "prompts",
+         "notifications/prompts/list_changed"},
+    };
+    for (size_t i = 0; i < sizeof lists / sizeof lists[0]; i++) {
+        kamak_client_request *rq = NULL;
+        char text[256];
+        ASSERT_EQ(KAMAK_OK, lists[i].fn(c, KAMAK_STR("next"), NULL, &rq));
+        EXPECT_TRUE(
+            kamak_str_eq(kamak_client_request_method(rq), kamak_str_from_cstr(lists[i].method)));
+        EXPECT_TRUE(has(s.msgs[s.count - 1].body, "\"cursor\":\"next\""));
+        EXPECT_STREQ(lists[i].method, hdr_of(&s.msgs[s.count - 1], "Mcp-Method"));
+        (void)snprintf(text, sizeof text,
+                       "\"result\":{\"ttlMs\":1000,\"cacheScope\":\"private\",\"%s\":[]}",
+                       lists[i].field);
+        EXPECT_EQ(KAMAK_OK, reply(&s, s.count - 1, text));
+        EXPECT_EQ(KAMAK_OK, kamak_client_request_status(rq));
+        kamak_client_request_free(rq);
+        ASSERT_EQ(KAMAK_OK, lists[i].fn(c, KAMAK_STR("next"), NULL, &rq));
+        EXPECT_TRUE(kamak_client_request_cached(rq));
+        kamak_client_request_free(rq);
+        /* Another list's change leaves it; its own drops it. */
+        EXPECT_EQ(KAMAK_OK,
+                  kamak_client_deliver(c, 0,
+                                       KAMAK_STR("{\"jsonrpc\":\"2.0\",\"method\":"
+                                                 "\"notifications/tools/list_changed\"}")));
+        ASSERT_EQ(KAMAK_OK, lists[i].fn(c, KAMAK_STR("next"), NULL, &rq));
+        EXPECT_TRUE(kamak_client_request_cached(rq));
+        kamak_client_request_free(rq);
+        (void)snprintf(text, sizeof text, "{\"jsonrpc\":\"2.0\",\"method\":\"%s\"}",
+                       lists[i].changed);
+        EXPECT_EQ(KAMAK_OK, kamak_client_deliver(c, 0, kamak_str_from_cstr(text)));
+        ASSERT_EQ(KAMAK_OK, lists[i].fn(c, KAMAK_STR("next"), NULL, &rq));
+        EXPECT_FALSE(kamak_client_request_cached(rq));
+        kamak_client_request_free(rq);
+    }
+    EXPECT_EQ((size_t)0, kamak_client_request_method(NULL).len);
+    kamak_client_destroy(c);
+    script_free(&s);
+}
+
+/* Reads `uri`; whether the answer came from the cache. Otherwise it is answered, cacheable. */
+static bool read_cached(script *s, const char *uri, bool bypass)
+{
+    kamak_client_request_options o = KAMAK_CLIENT_REQUEST_OPTIONS_INIT;
+    o.bypass_cache = bypass;
+    kamak_client_request *rq = NULL;
+    if (kamak_client_read_resource(s->client, kamak_str_from_cstr(uri), &o, &rq) != KAMAK_OK) {
+        return false;
+    }
+    bool cached = kamak_client_request_cached(rq);
+    if (!cached && reply(s, s->count - 1,
+                         "\"result\":{\"ttlMs\":1000,\"cacheScope\":\"public\","
+                         "\"contents\":[]}") != KAMAK_OK) {
+        cached = true; /* unexpected: fails the caller's check */
+    }
+    kamak_client_request_free(rq);
+    return cached;
+}
+
+UTEST(client, cache_keeps_the_most_recently_used_entries)
+{
+    script s;
+    kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
+    o.cache_entries = 2;
+    kamak_client *c = make_client_with(&s, 0, &o);
+    ASSERT_TRUE(c != NULL);
+    EXPECT_FALSE(read_cached(&s, "x://a", false));
+    EXPECT_FALSE(read_cached(&s, "x://b", false));
+    EXPECT_TRUE(read_cached(&s, "x://a", false));  /* a is now the more recent one */
+    EXPECT_FALSE(read_cached(&s, "x://c", false)); /* evicts b */
+    EXPECT_TRUE(read_cached(&s, "x://a", false));
+    EXPECT_TRUE(read_cached(&s, "x://c", false));
+    /* A fresh answer for the same request replaces its entry: the other one stays. */
+    EXPECT_FALSE(read_cached(&s, "x://a", true));
+    EXPECT_TRUE(read_cached(&s, "x://c", false));
+    EXPECT_TRUE(read_cached(&s, "x://a", false));
+    EXPECT_FALSE(read_cached(&s, "x://b", false));
+    kamak_client_destroy(c);
+    script_free(&s);
+}
+
+UTEST(client, listen_filters_reach_the_server)
+{
+    script s;
+    kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
+    o.tasks = true;
+    kamak_client *c = make_client_with(&s, 0, &o);
+    ASSERT_TRUE(c != NULL);
+    static const kamak_str uris[] = {KAMAK_STR_INIT("x://a"), KAMAK_STR_INIT("x://b")};
+    static const kamak_str tasks[] = {KAMAK_STR_INIT("t1"), KAMAK_STR_INIT("t2")};
+    kamak_listen_filter f = KAMAK_LISTEN_FILTER_INIT;
+    f.prompts_list_changed = true;
+    f.resources_list_changed = true;
+    f.resource_uris = uris;
+    f.resource_uri_count = 2;
+    f.task_ids = tasks;
+    f.task_id_count = 2;
+    kamak_client_request *rq = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_client_listen(c, &f, NULL, &rq));
+    EXPECT_TRUE(has(s.msgs[0].body, "\"notifications\":{\"promptsListChanged\":true,"
+                                    "\"resourcesListChanged\":true,"
+                                    "\"resourceSubscriptions\":[\"x://a\",\"x://b\"],"
+                                    "\"taskIds\":[\"t1\",\"t2\"]}"));
+    kamak_client_request_free(rq);
+    size_t sent_before = s.count;
+
+    /* Refused before anything is sent. */
+    static const kamak_str bad[] = {{"\xff", 1}};
+    f.task_ids = bad;
+    f.task_id_count = 1;
+    EXPECT_EQ(KAMAK_ERR_INVALID_UTF8, kamak_client_listen(c, &f, NULL, &rq));
+    EXPECT_TRUE(rq == NULL);
+    f.task_ids = NULL;
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_client_listen(c, &f, NULL, &rq));
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_client_listen(c, NULL, NULL, &rq));
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_client_listen(NULL, &f, NULL, &rq));
+    f.struct_size = (uint32_t)(sizeof f + 8);
+    EXPECT_EQ(KAMAK_ERR_UNSUPPORTED, kamak_client_listen(c, &f, NULL, &rq));
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_client_read_resource(c, KAMAK_STR(""), NULL, &rq));
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT,
+              kamak_client_get_prompt(c, KAMAK_STR(""), KAMAK_STR(""), NULL, &rq));
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT,
+              kamak_client_subscribe_resource(c, KAMAK_STR(""), NULL, &rq));
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT,
+              kamak_client_unsubscribe_resource(c, KAMAK_STR(""), NULL, &rq));
+    EXPECT_EQ(sent_before, s.count);
+    kamak_client_destroy(c);
+    script_free(&s);
+}
+
+/* The index of the last message sent with this method, or SIZE_MAX. */
+static size_t last_sent(const script *s, const char *method)
+{
+    char want[64];
+    (void)snprintf(want, sizeof want, "\"method\":\"%s\"", method);
+    for (size_t i = s->count; i-- > 0;) {
+        if (has(s->msgs[i].body, want)) {
+            return i;
+        }
+    }
+    return SIZE_MAX;
+}
+
+/* A server whose Task objects are malformed fails the call; it neither hangs nor crashes. */
+UTEST(client, malformed_tasks_are_protocol_errors)
+{
+#define TASK_OF(status, more)                                                                      \
+    "\"result\":{\"resultType\":\"complete\",\"taskId\":\"t1\",\"status\":\"" status "\"" more "}"
+#define CREATED(members) "\"result\":{\"resultType\":\"task\"" members "}"
+#define WORKING CREATED(",\"taskId\":\"t1\",\"status\":\"working\",\"pollIntervalMs\":10")
+    static const struct {
+        const char *created, *got; /* the tools/call and, if not NULL, the tasks/get answer */
+        kamak_status status;
+    } cases[] = {
+        {CREATED(""), NULL, KAMAK_ERR_PROTOCOL},
+        {CREATED(",\"taskId\":\"\",\"status\":\"working\""), NULL, KAMAK_ERR_PROTOCOL},
+        {CREATED(",\"taskId\":\"t1\",\"status\":\"sleeping\""), NULL, KAMAK_ERR_PROTOCOL},
+        {CREATED(",\"taskId\":\"t1\",\"status\":\"working\",\"statusMessage\":1"), NULL,
+         KAMAK_ERR_PROTOCOL},
+        {"\"result\":[]", NULL, KAMAK_ERR_PROTOCOL},
+        {"\"result\":{\"resultType\":\"other\"}", NULL, KAMAK_ERR_UNSUPPORTED},
+        {WORKING,
+         "\"result\":{\"resultType\":\"complete\",\"taskId\":\"t2\",\"status\":"
+         "\"working\"}",
+         KAMAK_ERR_PROTOCOL}, /* another task's */
+        {WORKING, TASK_OF("input_required", ""), KAMAK_ERR_PROTOCOL},
+        {WORKING, TASK_OF("input_required", ",\"inputRequests\":[]"), KAMAK_ERR_PROTOCOL},
+        {WORKING, TASK_OF("completed", ""), KAMAK_ERR_PROTOCOL},
+        {WORKING, TASK_OF("completed", ",\"result\":7"), KAMAK_ERR_PROTOCOL},
+        {WORKING, TASK_OF("failed", ",\"error\":{\"message\":\"no code\"}"), KAMAK_ERR_PROTOCOL},
+        {WORKING, TASK_OF("failed", ",\"error\":{\"code\":-5,\"message\":\"x\"}"), KAMAK_ERR_RPC},
+        {WORKING, TASK_OF("cancelled", ""), KAMAK_ERR_CANCELLED},
+        {WORKING, "\"error\":{\"code\":-32602,\"message\":\"expired\"}", KAMAK_ERR_RPC},
+        {WORKING, TASK_OF("completed", ",\"result\":{\"content\":[]}"), KAMAK_OK},
+        /* Finished before the first poll: the result is fetched at once. */
+        {CREATED(",\"taskId\":\"t1\",\"status\":\"completed\""),
+         TASK_OF("completed", ",\"result\":{\"content\":[]}"), KAMAK_OK},
+    };
+    kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
+    o.tasks = true;
+    o.on_elicit = on_elicit;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        script s;
+        kamak_client *c = make_client_with(&s, 0, &o);
+        ASSERT_TRUE(c != NULL);
+        kamak_client_request *rq = NULL;
+        ASSERT_EQ(KAMAK_OK, kamak_client_call_tool(c, KAMAK_STR("t"), KAMAK_STR(""), NULL, &rq));
+        EXPECT_EQ(KAMAK_OK, reply(&s, 0, cases[i].created));
+        if (cases[i].got != NULL) {
+            EXPECT_FALSE(kamak_client_request_done(rq));
+            g_now += 10;
+            EXPECT_EQ(KAMAK_OK, kamak_client_poll(c, 0));
+            size_t get = last_sent(&s, "tasks/get");
+            ASSERT_NE((size_t)SIZE_MAX, get);
+            EXPECT_EQ(KAMAK_OK, reply(&s, get, cases[i].got));
+        }
+        EXPECT_TRUE_MSG(kamak_client_request_done(rq), cases[i].created);
+        EXPECT_EQ_MSG(cases[i].status, kamak_client_request_status(rq),
+                      cases[i].got != NULL ? cases[i].got : cases[i].created);
+        kamak_client_request_free(rq);
+        kamak_client_destroy(c);
+        script_free(&s);
+    }
+
+    /* Input requests that are gone again: the client looks later. */
+    script s;
+    kamak_client *c = make_client_with(&s, 0, &o);
+    ASSERT_TRUE(c != NULL);
+    kamak_client_request *rq = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_client_call_tool(c, KAMAK_STR("t"), KAMAK_STR(""), NULL, &rq));
+    EXPECT_EQ(KAMAK_OK, reply(&s, 0, WORKING));
+    g_now += 10;
+    EXPECT_EQ(KAMAK_OK, kamak_client_poll(c, 0));
+    size_t first = last_sent(&s, "tasks/get");
+    ASSERT_NE((size_t)SIZE_MAX, first);
+    EXPECT_EQ(KAMAK_OK, reply(&s, first, TASK_OF("input_required", ",\"inputRequests\":{}")));
+    EXPECT_EQ(KAMAK_OK, kamak_client_poll(c, 0));
+    EXPECT_EQ(first, last_sent(&s, "tasks/get"));
+    g_now += 10;
+    EXPECT_EQ(KAMAK_OK, kamak_client_poll(c, 0));
+    EXPECT_NE(first, last_sent(&s, "tasks/get"));
+    EXPECT_FALSE(kamak_client_request_done(rq));
+    kamak_client_request_free(rq);
+    kamak_client_destroy(c);
+    script_free(&s);
+#undef TASK_OF
+#undef CREATED
+#undef WORKING
+}
+
+static double g_seen_progress, g_seen_total;
+
+static void keep_progress(kamak_client_request *rq, double progress, double total,
+                          kamak_str message, void *user)
+{
+    (void)rq;
+    (void)message;
+    (void)user;
+    g_seen_progress = progress;
+    g_seen_total = total;
+}
+
+UTEST(client, odd_server_messages)
+{
+    script s;
+    kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
+    o.on_warning = on_warning;
+    kamak_client *c = make_client_with(&s, 0, &o);
+    ASSERT_TRUE(c != NULL);
+
+    /* An error that answers no request is reported, with its message if it has one. */
+    g_warning[0] = '\0';
+    EXPECT_EQ(KAMAK_OK, kamak_client_deliver(c, 0,
+                                             KAMAK_STR("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":"
+                                                       "{\"code\":-32700,\"message\":\"bad\"}}")));
+    EXPECT_TRUE(has(g_warning, "an error without an id"));
+    EXPECT_TRUE(has(g_warning, "bad"));
+    /* A malformed answer ends its request, and no other: nothing better will come. */
+    static const char *const malformed[] = {
+        "\"result\":[]", "\"result\":7", "\"error\":\"x\"", "\"error\":{\"message\":\"no code\"}",
+        "\"result\":{},\"error\":{\"code\":1,\"message\":\"both\"}"};
+    kamak_client_request *other = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_client_call_tool(c, KAMAK_STR("o"), KAMAK_STR(""), NULL, &other));
+    for (size_t i = 0; i < sizeof malformed / sizeof malformed[0]; i++) {
+        kamak_client_request *bad = NULL;
+        ASSERT_EQ(KAMAK_OK, kamak_client_call_tool(c, KAMAK_STR("b"), KAMAK_STR(""), NULL, &bad));
+        EXPECT_EQ(KAMAK_OK, reply(&s, s.count - 1, malformed[i]));
+        EXPECT_EQ_MSG(KAMAK_ERR_PROTOCOL, kamak_client_request_status(bad), malformed[i]);
+        EXPECT_TRUE(has(g_warning, "invalid message"));
+        kamak_client_request_free(bad);
+    }
+    EXPECT_FALSE(kamak_client_request_done(other));
+    kamak_client_request_free(other);
+    /* Answers to requests never sent are ignored. */
+    EXPECT_EQ(KAMAK_OK, kamak_client_deliver(
+                            c, 0, KAMAK_STR("{\"jsonrpc\":\"2.0\",\"id\":99,\"result\":{}}")));
+    EXPECT_EQ(KAMAK_OK, kamak_client_deliver(
+                            c, 0, KAMAK_STR("{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"result\":{}}")));
+
+    /* Progress whose numbers are not numbers, and whose token is nobody's. */
+    kamak_client_request_options ro = KAMAK_CLIENT_REQUEST_OPTIONS_INIT;
+    ro.on_progress = keep_progress;
+    kamak_client_request *rq = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_client_call_tool(c, KAMAK_STR("t"), KAMAK_STR(""), &ro, &rq));
+    size_t call = s.count - 1;
+    const char *tok = strstr(s.msgs[call].body, "\"progressToken\":");
+    ASSERT_TRUE(tok != NULL);
+    long token = strtol(tok + 16, NULL, 10);
+    static const struct {
+        const char *members;
+        double progress, total;
+    } notes[] = {
+        {"\"progress\":2,\"total\":4", 2, 4},
+        {"\"progress\":\"2\",\"total\":\"4\"", 0, -1},
+        {"\"progress\":3", 3, -1},
+    };
+    char text[256];
+    for (size_t i = 0; i < sizeof notes / sizeof notes[0]; i++) {
+        (void)snprintf(text, sizeof text,
+                       "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{"
+                       "\"progressToken\":%ld,%s}}",
+                       token, notes[i].members);
+        g_seen_progress = g_seen_total = -7;
+        EXPECT_EQ(KAMAK_OK, kamak_client_deliver(c, 0, kamak_str_from_cstr(text)));
+        EXPECT_EQ(notes[i].progress, g_seen_progress);
+        EXPECT_EQ(notes[i].total, g_seen_total);
+    }
+    g_seen_progress = -7;
+    (void)snprintf(text, sizeof text,
+                   "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{"
+                   "\"progressToken\":%ld,\"progress\":9}}",
+                   token + 1000);
+    EXPECT_EQ(KAMAK_OK, kamak_client_deliver(c, 0, kamak_str_from_cstr(text)));
+    EXPECT_EQ(KAMAK_OK,
+              kamak_client_deliver(c, 0,
+                                   KAMAK_STR("{\"jsonrpc\":\"2.0\",\"method\":"
+                                             "\"notifications/progress\",\"params\":{}}")));
+    EXPECT_EQ(-7.0, g_seen_progress);
+    EXPECT_EQ(KAMAK_OK, reply(&s, call, "\"result\":{\"content\":[]}"));
+    EXPECT_EQ(KAMAK_OK, kamak_client_request_status(rq));
+    kamak_client_request_free(rq);
+    kamak_client_destroy(c);
+    script_free(&s);
+}
+
+/* Cancelling the application's own discover, which is also the probe, probes again for the rest. */
+UTEST(client_era, cancelling_the_probing_discover_probes_again)
+{
+    script s;
+    kamak_client *c = make_era_client(&s, 0, dual, 2);
+    ASSERT_TRUE(c != NULL);
+    kamak_client_request *d = NULL;
+    kamak_client_request *t = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_client_discover(c, NULL, &d));
+    ASSERT_EQ(KAMAK_OK, kamak_client_list_tools(c, KAMAK_STR(""), NULL, &t));
+    kamak_client_request_cancel(d);
+    EXPECT_EQ(KAMAK_ERR_CANCELLED, kamak_client_request_status(d));
+    size_t probe = last_sent(&s, "server/discover");
+    ASSERT_NE((size_t)0, probe);
+    ASSERT_NE((size_t)SIZE_MAX, probe);
+    EXPECT_FALSE(kamak_client_request_done(t));
+    ASSERT_EQ(KAMAK_OK, reply(&s, probe,
+                              "\"result\":{\"supportedVersions\":[\"2026-07-28\"],"
+                              "\"capabilities\":{}}"));
+    size_t list = last_sent(&s, "tools/list");
+    ASSERT_NE((size_t)SIZE_MAX, list);
+    ASSERT_EQ(KAMAK_OK, reply(&s, list, "\"result\":{\"tools\":[]}"));
+    EXPECT_EQ(KAMAK_OK, kamak_client_request_status(t));
+    kamak_client_request_free(t);
+    kamak_client_request_free(d);
+    kamak_client_destroy(c);
+    script_free(&s);
+}
+
+/* The initialize handshake, a legacy session and its input request under allocation failure. */
+UTEST(client_e2e, legacy_oom_sweep)
+{
+    kamak_server *srv = e2e_server();
+    ASSERT_TRUE(srv != NULL);
+    test_alloc ta;
+    test_alloc_init(&ta, -1);
+    bool completed = false;
+    for (long k = 0; k < 3000 && !completed; k++) {
+        ta.fail_at = ta.calls + k;
+        long failures = ta.failures;
+        kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
+        ASSERT_EQ(KAMAK_OK, kamak_memory_transport_create(srv, false, &tr));
+        kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
+        o.allocator = &ta.base;
+        o.info.name = KAMAK_STR("e2e");
+        o.info.version = KAMAK_STR("1");
+        o.on_elicit = on_elicit;
+        o.versions = legacy_only;
+        o.version_count = 1;
+        kamak_client *c = NULL;
+        if (kamak_client_create(&o, &tr, &c) == KAMAK_OK) {
+            g_input_status = KAMAK_OK;
+            kamak_client_request *rq = NULL;
+            kamak_client_request_options ro = KAMAK_CLIENT_REQUEST_OPTIONS_INIT;
+            ro.timeout_ms = 200; /* a dropped message cannot be answered */
+            if (kamak_client_call_tool(c, KAMAK_STR("confirm"), KAMAK_STR(""), &ro, &rq) ==
+                KAMAK_OK) {
+                kamak_status st = kamak_client_wait(rq);
+                if (ta.failures == failures) {
+                    EXPECT_EQ(KAMAK_OK, st);
+                    EXPECT_TRUE(text_is(rq, "confirmed"));
+                    completed = true;
+                }
+                kamak_client_request_free(rq);
+            }
+            kamak_client_destroy(c);
+        }
+        EXPECT_EQ(0, ta.live);
+    }
+    EXPECT_TRUE(completed);
+    kamak_server_destroy(srv);
+}

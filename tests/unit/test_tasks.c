@@ -9,6 +9,7 @@
 #include "kamak/client.h"
 #include "kamak/server.h"
 #include "schema_check.h"
+#include "test_alloc.h"
 #include "utest.h"
 
 /* ---- In-memory sink ------------------------------------------------------- */
@@ -1707,4 +1708,126 @@ UTEST(tasks, options_are_checked)
     kamak_server_destroy(srv);
     schema_check_free(g_schema); /* the last test of the file */
     g_schema = NULL;
+}
+
+/* Rounds without input requests, the round limit, and a handler that asks for nothing. */
+static kamak_status h_rounds(kamak_call *call, void *user)
+{
+    int *left = user;
+    if (kamak_call_task_id(call).len == 0) {
+        kamak_status st = kamak_call_create_task(call);
+        if (st != KAMAK_OK) {
+            return st;
+        }
+    }
+    if (*left < 0) {
+        return KAMAK_INPUT_REQUIRED; /* neither input requests nor a state */
+    }
+    if ((*left)-- == 0) {
+        return kamak_call_add_text(call, KAMAK_STR("settled"));
+    }
+    kamak_status st = kamak_call_set_state(call, "s", 1);
+    return st == KAMAK_OK ? KAMAK_INPUT_REQUIRED : st;
+}
+
+UTEST(tasks, rounds_are_limited)
+{
+    static const struct {
+        int rounds;
+        const char *want;
+    } cases[] = {{3, "settled"}, {1000, "Too many input rounds"}, {-1, "Internal error"}};
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        kamak_server *srv = task_server(NULL);
+        ASSERT_TRUE(srv != NULL);
+        int left = cases[i].rounds;
+        ASSERT_EQ(KAMAK_OK, add(srv, "rounds", KAMAK_TASK_REQUIRED, h_rounds, &left));
+        ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
+        capture c = {0};
+        char id[33];
+        ASSERT_EQ(KAMAK_OK, dispatch(srv, &c, CALL_TASKS("rounds")));
+        ASSERT_TRUE(last_task_id(&c, id));
+        ASSERT_EQ(KAMAK_OK, task_req(srv, &c, "tasks/get", id, NULL, NULL, false));
+        EXPECT_TRUE(
+            has(&c, cases[i].rounds == 3 ? "\"status\":\"completed\"" : "\"status\":\"failed\""));
+        EXPECT_TRUE(has(&c, cases[i].want));
+        cap_reset(&c);
+        kamak_server_destroy(srv);
+    }
+}
+
+/* A task's whole life, watched by a subscription, with each allocation failing in turn. */
+UTEST(tasks, oom_sweep)
+{
+    bool completed = false;
+    for (long fail = 0; fail < 5000 && !completed; fail++) {
+        test_alloc ta;
+        test_alloc_init(&ta, fail);
+        kamak_server_options o = KAMAK_SERVER_OPTIONS_INIT;
+        o.allocator = &ta.base;
+        o.info.name = KAMAK_STR("t");
+        o.info.version = KAMAK_STR("1");
+        o.now_ms_fn = fake_now;
+        o.list_changed = KAMAK_LIST_TOOLS;
+        kamak_task_options to = KAMAK_TASK_OPTIONS_INIT;
+        o.tasks = &to;
+        kamak_server *srv = NULL;
+        ctl two = {M_ASK_TWO, NULL, KAMAK_OK, 0, {0}};
+        ctl pend = {M_PEND, NULL, KAMAK_OK, 0, {0}};
+        if (kamak_server_create(&o, &srv) == KAMAK_OK) {
+            if (add(srv, "two", KAMAK_TASK_REQUIRED, h_ctl, &two) == KAMAK_OK &&
+                add(srv, "pend", KAMAK_TASK_REQUIRED, h_ctl, &pend) == KAMAK_OK &&
+                kamak_server_start(srv) == KAMAK_OK) {
+                capture c = {0};
+                capture sub = {0};
+                char id[33];
+                size_t answered = 0;
+                size_t taken = 0;
+                bool got = dispatch(srv, &c, CALL_TASKS("two")) == KAMAK_OK;
+                taken += got;
+                if (got && last_task_id(&c, id)) {
+                    char listen[512];
+                    (void)snprintf(listen, sizeof listen,
+                                   "{\"jsonrpc\":\"2.0\",\"id\":\"s\",\"method\":"
+                                   "\"subscriptions/listen\",\"params\":{" META_TASKS
+                                   ",\"notifications\":{\"taskIds\":[\"%s\"]}}}",
+                                   id);
+                    kamak_status ls = dispatch(srv, &sub, listen);
+                    EXPECT_TRUE(ls == KAMAK_OK || ls == KAMAK_PENDING || ls == KAMAK_ERR_NO_MEMORY);
+                    taken += task_req(srv, &c, "tasks/update", id,
+                                      ",\"inputResponses\":{\"a\":{\"v\":\"A\"}}", NULL,
+                                      false) == KAMAK_OK;
+                    taken += task_req(srv, &c, "tasks/update", id,
+                                      ",\"inputResponses\":{\"b\":{\"v\":\"B\"}}", NULL,
+                                      false) == KAMAK_OK;
+                    taken += task_req(srv, &c, "tasks/get", id, NULL, NULL, false) == KAMAK_OK;
+                    answered = c.done;
+                    EXPECT_EQ(taken, answered); /* each request taken is finished once */
+                    if (ta.failures == 0) {
+                        EXPECT_TRUE(has(&c, "A+B"));
+                    }
+                }
+                kamak_status ps = dispatch(srv, &c, CALL_TASKS("pend"));
+                EXPECT_TRUE(ps == KAMAK_OK || ps == KAMAK_ERR_NO_MEMORY);
+                if (pend.create_st != KAMAK_OK) {
+                    pend.call = NULL; /* answered at once: not kept */
+                }
+                if (pend.call != NULL) {
+                    if (last_task_id(&c, id)) {
+                        kamak_status st = task_req(srv, &c, "tasks/cancel", id, NULL, NULL, false);
+                        EXPECT_TRUE(st == KAMAK_OK || st == KAMAK_ERR_NO_MEMORY);
+                    }
+                    kamak_call_complete(pend.call, KAMAK_ERR_CANCELLED);
+                    pend.call = NULL;
+                }
+                kamak_server_end_subscriptions(srv);
+                EXPECT_EQ((size_t)0, kamak_server_subscription_count(srv));
+                completed = ta.failures == 0;
+                cap_reset(&c);
+                cap_reset(&sub);
+            }
+            kamak_server_destroy(srv);
+        }
+        EXPECT_EQ(0, ta.live);
+    }
+    EXPECT_TRUE(completed);
 }

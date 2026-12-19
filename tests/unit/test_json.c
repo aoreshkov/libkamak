@@ -739,3 +739,73 @@ UTEST(json, out_of_memory_sweep_raw)
         ASSERT_LT(n, 1000L);
     }
 }
+
+/* NULL and values of another type: an error or "nothing", as the header says, and no crash. */
+UTEST(json, accessors_take_null_and_other_types)
+{
+    kamak_json_doc *doc = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_json_parse("{\"s\":\"x\",\"n\":1}", 15, NULL, NULL, &doc, NULL));
+    const kamak_json *root = kamak_json_doc_root(doc);
+    const kamak_json *str = kamak_json_obj_get(root, KAMAK_STR("s"));
+    const kamak_json *num = kamak_json_obj_get(root, KAMAK_STR("n"));
+    bool b;
+    int64_t i;
+    double d;
+    kamak_str t;
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_json_get_bool(num, NULL));
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_json_get_int64(num, NULL));
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_json_get_double(num, NULL));
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_json_get_string(str, NULL));
+    EXPECT_EQ(KAMAK_ERR_TYPE_MISMATCH, kamak_json_get_bool(num, &b));
+    EXPECT_EQ(KAMAK_ERR_TYPE_MISMATCH, kamak_json_get_int64(str, &i));
+    EXPECT_EQ(KAMAK_ERR_TYPE_MISMATCH, kamak_json_get_double(str, &d));
+    EXPECT_EQ(KAMAK_ERR_TYPE_MISMATCH, kamak_json_get_string(num, &t));
+    kamak_json_iter it;
+    EXPECT_FALSE(kamak_json_arr_iter_init(root, &it));
+    EXPECT_FALSE(kamak_json_arr_iter_init(root, NULL));
+    EXPECT_FALSE(kamak_json_obj_iter_init(root, NULL));
+    EXPECT_TRUE(kamak_json_arr_iter_next(NULL) == NULL);
+    EXPECT_TRUE(kamak_json_obj_iter_next(NULL, &t) == NULL);
+    char *text = NULL;
+    size_t len = 0;
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_json_write(NULL, NULL, &text, &len));
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_json_write(root, NULL, NULL, &len));
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_json_builder_create(NULL, NULL));
+    kamak_json_doc_free(doc);
+}
+
+UTEST(json, builder_types_and_null_arguments)
+{
+    kamak_json_builder *b = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_json_builder_create(NULL, &b));
+    EXPECT_EQ(KAMAK_JSON_NULL, kamak_json_mut_type_of(kamak_json_mut_null(b)));
+    EXPECT_EQ(KAMAK_JSON_BOOL, kamak_json_mut_type_of(kamak_json_mut_bool(b, true)));
+    EXPECT_EQ(KAMAK_JSON_NUMBER, kamak_json_mut_type_of(kamak_json_mut_int64(b, 1)));
+    EXPECT_EQ(KAMAK_JSON_NUMBER, kamak_json_mut_type_of(kamak_json_mut_double(b, 1.5)));
+    EXPECT_EQ(KAMAK_JSON_STRING, kamak_json_mut_type_of(kamak_json_mut_string(b, KAMAK_STR("x"))));
+    EXPECT_EQ(KAMAK_JSON_ARRAY, kamak_json_mut_type_of(kamak_json_mut_array(b)));
+    EXPECT_EQ(KAMAK_JSON_OBJECT, kamak_json_mut_type_of(kamak_json_mut_object(b)));
+    EXPECT_EQ(KAMAK_JSON_INVALID, kamak_json_mut_type_of(NULL));
+    EXPECT_EQ(KAMAK_OK, kamak_json_builder_status(b));
+
+    /* A value that could not be made is an error that sticks: nothing incomplete is written. */
+    kamak_json_mut *obj = kamak_json_mut_object(b);
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_json_mut_obj_put(b, obj, KAMAK_STR("k"), NULL));
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_json_builder_status(b));
+    EXPECT_TRUE(kamak_json_mut_object(b) == NULL);
+    EXPECT_TRUE(kamak_json_mut_null(b) == NULL);
+    char *text = NULL;
+    size_t len = 0;
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_json_mut_write(b, obj, NULL, &text, &len));
+    EXPECT_TRUE(text == NULL);
+    kamak_json_builder_free(b);
+
+    ASSERT_EQ(KAMAK_OK, kamak_json_builder_create(NULL, &b));
+    obj = kamak_json_mut_object(b);
+    EXPECT_EQ(KAMAK_ERR_INVALID_UTF8,
+              kamak_json_mut_obj_put(b, obj, (kamak_str){"\xff", 1}, kamak_json_mut_null(b)));
+    EXPECT_EQ(KAMAK_ERR_INVALID_UTF8, kamak_json_builder_status(b));
+    kamak_json_builder_free(b);
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_json_mut_obj_put(NULL, NULL, KAMAK_STR("k"), NULL));
+    EXPECT_TRUE(kamak_json_mut_null(NULL) == NULL);
+}

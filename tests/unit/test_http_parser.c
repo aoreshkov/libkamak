@@ -128,6 +128,7 @@ UTEST(http_parser, rejects_smuggling_vectors)
     EXPECT_EQ(400, status_of("GET / HTTP/1.1\r\n\r\n"));
     EXPECT_EQ(400, status_of("GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n"));
     EXPECT_EQ(400, status_of("GET / HTTP/1.1\r\nHost:\r\n\r\n"));
+    EXPECT_EQ(400, status_of("GET / HTTP/1.1\r\nHost: h\r\n\rX"));
     /* Expectations. */
     EXPECT_EQ(417, status_of("GET / HTTP/1.1\r\nHost: h\r\nExpect: something\r\n\r\n"));
 }
@@ -163,4 +164,10 @@ UTEST(http_parser, helpers)
     EXPECT_STREQ("OK", kamak__http_reason(200));
     EXPECT_STREQ("Content Too Large", kamak__http_reason(413));
     EXPECT_STREQ("Unknown", kamak__http_reason(299));
+    /* Every status the server and the adapter answer with has a reason phrase. */
+    static const int used[] = {100, 200, 202, 204, 400, 401, 403, 404, 405, 406, 408,
+                               411, 413, 414, 415, 417, 431, 500, 501, 503, 505};
+    for (size_t i = 0; i < sizeof used / sizeof used[0]; i++) {
+        EXPECT_STRNE("Unknown", kamak__http_reason(used[i]));
+    }
 }

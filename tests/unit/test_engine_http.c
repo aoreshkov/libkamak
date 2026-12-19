@@ -4,6 +4,7 @@
  * subscriptions/listen, runtime list changes, request header validation and
  * the sink status flags.
  */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -401,6 +402,85 @@ UTEST(http_headers, name_and_param_headers)
 
     /* Absent or null body values: no header expected. */
     EXPECT_TRUE(has(http_call(srv, &c, CALL("{\"region\":null}"), &ok), "\"text\":\"ok\""));
+    cap_reset(&c);
+    kamak_server_destroy(srv);
+}
+
+/* A header stands for an integer argument only if it is that integer. */
+UTEST(http_headers, integer_parameter_headers)
+{
+    static const struct {
+        const char *arg, *header;
+        bool ok;
+    } cases[] = {
+        {"-42", "-42", true},
+        {"-42", "42", false},
+        {"-42", "-42.00", true},
+        {"0", "-0", true},
+        {"9007199254740991", "9007199254740991", true},
+        {"-9223372036854775808", "-9223372036854775808", true},
+        {"9223372036854775807", "9223372036854775808", false},
+        {"0", "18446744073709551616", false}, /* 2^64: must not wrap to 0 */
+        {"42.0", "42", true},                 /* an integer in JSON Schema's sense */
+        {"42", "", false},
+        {"42", "-", false},
+        {"42", "+42", false},
+        {"42", "42.", false},
+        {"42", "42.5", false},
+        {"42", "42x", false},
+        {"42", "0x2a", false},
+        {"42", "4 2", false},
+    };
+    kamak_server *srv = server(0, false);
+    ASSERT_TRUE(srv != NULL);
+    cap c = {0};
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char req[512];
+        (void)snprintf(req, sizeof req, CALL("{\"count\":%s}"), cases[i].arg);
+        hdrs h = std_headers("tools/call", "echo");
+        hdr(&h, "Mcp-Param-Count", cases[i].header);
+        EXPECT_TRUE_MSG(
+            has(http_call(srv, &c, req, &h), cases[i].ok ? "\"text\":\"ok\"" : "-32020"),
+            cases[i].header);
+    }
+    cap_reset(&c);
+    kamak_server_destroy(srv);
+}
+
+UTEST(http_headers, malformed_header_values)
+{
+    kamak_server *srv = server(0, false);
+    ASSERT_TRUE(srv != NULL);
+    cap c = {0};
+    const char *args = CALL("{\"region\":\"a\"}");
+    /* A control character, bytes above ASCII, and base64 of bytes that are not UTF-8. */
+    static const char *const bad[] = {"a\x01", "\xc3\xa9", "=?base64?/w==?="};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        hdrs h = std_headers("tools/call", "echo");
+        hdr(&h, "Mcp-Param-Region", bad[i]);
+        EXPECT_TRUE(has(http_call(srv, &c, args, &h), "invalid Mcp-Param-Region"));
+        EXPECT_EQ((unsigned)(KAMAK_SINK_FINAL | KAMAK_SINK_REJECTED), c.flags[0]);
+    }
+    /* Sent twice: refused even though both are right, so that no proxy can pick another one. */
+    hdrs twice = std_headers("tools/call", "echo");
+    hdr(&twice, "Mcp-Param-Region", "a");
+    EXPECT_TRUE(has(http_call(srv, &c, args, &twice), "\"text\":\"ok\""));
+    hdr(&twice, "mcp-param-region", "a");
+    EXPECT_TRUE(has(http_call(srv, &c, args, &twice), "invalid Mcp-Param-Region"));
+    /* The standard headers: missing or malformed. */
+    hdrs v = std_headers("tools/call", "echo");
+    v.h[0].value = KAMAK_STR("2026\x7f");
+    EXPECT_TRUE(has(http_call(srv, &c, args, &v), "invalid MCP-Protocol-Version"));
+    v = std_headers("tools/call", "echo");
+    v.h[1].name = KAMAK_STR("X-Other");
+    EXPECT_TRUE(has(http_call(srv, &c, args, &v), "missing Mcp-Method"));
+    /* A name the body does not have: the parameter's own error, not a header mismatch. */
+    hdrs ok = std_headers("tools/call", "echo");
+    EXPECT_TRUE(has(http_call(srv, &c,
+                              "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
+                              "\"params\":{" META "}}",
+                              &ok),
+                    "'name' must be a string"));
     cap_reset(&c);
     kamak_server_destroy(srv);
 }

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include <stdio.h>
 #include <string.h>
 
 #include "test_alloc.h"
@@ -143,4 +144,56 @@ UTEST(uritemplate, pct_decode)
     ASSERT_EQ(0, memcmp(out, "a b/", 4));
     ASSERT_EQ(KAMAK_ERR_PARSE, kamak__pct_decode(KAMAK_STR("%2"), out, &n));
     ASSERT_EQ(KAMAK_ERR_PARSE, kamak__pct_decode(KAMAK_STR("%zz"), out, &n));
+}
+
+UTEST(uritemplate, names_and_literals)
+{
+    char out[256];
+    /* Percent-encoded names and literals; an uppercase value of a label list. */
+    EXPECT_TRUE(match_str("x://%41/{a%20b}", "x://%41/v", out, sizeof out));
+    EXPECT_STREQ("a%20b=v;", out);
+    EXPECT_FALSE(match_str("x://%41/{a}", "x://A/v", out, sizeof out)); /* compared as written */
+    EXPECT_TRUE(match_str("x://f{.a,b}", "x://f.one.two", out, sizeof out));
+    EXPECT_STREQ("a=one;b=two;", out);
+    EXPECT_TRUE(match_str("x://{a,b}", "x://1,2", out, sizeof out));
+    EXPECT_STREQ("a=1;b=2;", out);
+    EXPECT_TRUE(match_str("x://{+a,b}", "x://p/q,r", out, sizeof out));
+    /* A parameter list: values and bare names, in order; other names do not match. */
+    EXPECT_TRUE(match_str("x://p{;a,b}", "x://p;a;b=2", out, sizeof out));
+    EXPECT_STREQ("a=;b=2;", out);
+    EXPECT_TRUE(match_str("x://p{;a,b}", "x://p;a", out, sizeof out));
+    EXPECT_STREQ("a=;", out);
+    EXPECT_FALSE(match_str("x://p{;a}", "x://p;c=1", out, sizeof out));
+    EXPECT_FALSE(match_str("x://p{;long}", "x://p;lo", out, sizeof out));
+    /* A continued query whose '&' is not there, and incomplete percent-encoding. */
+    EXPECT_TRUE(match_str("x://s{&n}", "x://s", out, sizeof out));
+    EXPECT_STREQ("", out);
+    EXPECT_FALSE(match_str("x://s{&n}", "x://s?n=1", out, sizeof out));
+    EXPECT_FALSE(match_str("x://{a}", "x://%4", out, sizeof out));
+    EXPECT_FALSE(match_str("x://s{?q}", "x://s?q=%zz", out, sizeof out));
+}
+
+UTEST(uritemplate, more_compile_errors)
+{
+    static const char *const bad[] = {"{a!}", "{a", "x}", "a\"b", "a<b", "a\\b", "{a:}", "{,a}"};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        EXPECT_TRUE_MSG(compile(bad[i]) == NULL, bad[i]);
+    }
+    /* One variable too many. */
+    char many[KAMAK__URITEMPLATE_MAX_VARS * 8 + 16];
+    size_t n = 0;
+    for (int i = 0; i < KAMAK__URITEMPLATE_MAX_VARS; i++) {
+        n += (size_t)snprintf(many + n, sizeof many - n, "{v%d}/", i);
+    }
+    kamak__uritemplate *t = compile(many);
+    ASSERT_TRUE(t != NULL);
+    kamak_str last = kamak__uritemplate_var_name(t, KAMAK__URITEMPLATE_MAX_VARS - 1);
+    EXPECT_EQ('v', last.ptr[0]);
+    EXPECT_FALSE(kamak__uritemplate_match(t, (kamak_str){NULL, 3}, NULL));
+    kamak__uritemplate_free(t);
+    t = NULL;
+    (void)snprintf(many + n, sizeof many - n, "{z}");
+    EXPECT_EQ(KAMAK_ERR_LIMIT_EXCEEDED,
+              kamak__uritemplate_compile(NULL, kamak_str_from_cstr(many), &t));
+    EXPECT_TRUE(t == NULL);
 }

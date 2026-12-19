@@ -2338,3 +2338,748 @@ UTEST(server, tool_argument_validation_oom_sweep)
     }
     ASSERT_GT(completed, 10);
 }
+
+/* ---- What the state is bound to, and input rounds in legacy sessions ----------------------- */
+
+#define ASK_ARGS(args, extra)                                                                      \
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{" META_ELICIT             \
+    ",\"name\":\"ask\",\"arguments\":" args extra "}}"
+
+/* Retries with the given arguments; true if the server takes the state. */
+static bool state_accepted(kamak_server *srv, const char *state, const char *args)
+{
+    char req[2048];
+    (void)snprintf(req, sizeof req,
+                   ASK_ARGS("%s", ",\"inputResponses\":{\"q\":{\"action\":\"accept\"}},"
+                                  "\"requestState\":\"%s\""),
+                   args, state);
+    capture c = {0};
+    bool ok = dispatch(srv, &c, req) == KAMAK_OK &&
+              strstr(cap_last(&c), "\"resultType\":\"input_required\"") != NULL;
+    if (!ok && strstr(cap_last(&c), "Invalid or expired requestState") == NULL) {
+        (void)fprintf(stderr, "unexpected answer: %s\n", cap_last(&c));
+        abort();
+    }
+    cap_reset(&c);
+    return ok;
+}
+
+/* A state answers only the request it was issued for: any change to any argument refuses it. */
+UTEST(server, mrtr_state_is_bound_to_every_argument)
+{
+    kamak_state_key k1 = {1, {0}};
+    memset(k1.key, 0x11, sizeof k1.key);
+    kamak_server *srv = mrtr_server(&k1, 1, 0);
+    ASSERT_TRUE(srv != NULL);
+    capture c = {0};
+    char state[1024];
+    ASSERT_EQ(KAMAK_OK, dispatch(srv, &c,
+                                 ASK_ARGS("{\"b\":true,\"n\":null,\"d\":1.5,\"i\":3,\"s\":\"x\","
+                                          "\"a\":[1,[false,\"y\"]],\"key\":1,\"key2\":2}",
+                                          "")));
+    ASSERT_TRUE(last_state(&c, state, sizeof state));
+    cap_reset(&c);
+
+    EXPECT_TRUE(state_accepted(srv, state,
+                               "{\"b\":true,\"n\":null,\"d\":1.5,\"i\":3,\"s\":\"x\","
+                               "\"a\":[1,[false,\"y\"]],\"key\":1,\"key2\":2}"));
+    /* The order of the members and how a number is written do not matter. */
+    EXPECT_TRUE(state_accepted(srv, state,
+                               "{\"key2\":2,\"key\":1,\"a\":[1,[false,\"y\"]],\"s\":\"x\","
+                               "\"i\":3,\"d\":15e-1,\"n\":null,\"b\":true}"));
+    static const char *const changed[] = {
+        /* a boolean, null, a fraction, an integer, a string */
+        "{\"b\":false,\"n\":null,\"d\":1.5,\"i\":3,\"s\":\"x\",\"a\":[1,[false,\"y\"]],"
+        "\"key\":1,\"key2\":2}",
+        "{\"b\":true,\"n\":false,\"d\":1.5,\"i\":3,\"s\":\"x\",\"a\":[1,[false,\"y\"]],"
+        "\"key\":1,\"key2\":2}",
+        "{\"b\":true,\"n\":null,\"d\":1.25,\"i\":3,\"s\":\"x\",\"a\":[1,[false,\"y\"]],"
+        "\"key\":1,\"key2\":2}",
+        "{\"b\":true,\"n\":null,\"d\":1.5,\"i\":4,\"s\":\"x\",\"a\":[1,[false,\"y\"]],"
+        "\"key\":1,\"key2\":2}",
+        "{\"b\":true,\"n\":null,\"d\":1.5,\"i\":3,\"s\":\"z\",\"a\":[1,[false,\"y\"]],"
+        "\"key\":1,\"key2\":2}",
+        /* inside the arrays: a value, the order, the nesting */
+        "{\"b\":true,\"n\":null,\"d\":1.5,\"i\":3,\"s\":\"x\",\"a\":[1,[true,\"y\"]],"
+        "\"key\":1,\"key2\":2}",
+        "{\"b\":true,\"n\":null,\"d\":1.5,\"i\":3,\"s\":\"x\",\"a\":[[false,\"y\"],1],"
+        "\"key\":1,\"key2\":2}",
+        "{\"b\":true,\"n\":null,\"d\":1.5,\"i\":3,\"s\":\"x\",\"a\":[1,false,\"y\"],"
+        "\"key\":1,\"key2\":2}",
+        /* keys where one is a prefix of the other: swapped values */
+        "{\"b\":true,\"n\":null,\"d\":1.5,\"i\":3,\"s\":\"x\",\"a\":[1,[false,\"y\"]],"
+        "\"key\":2,\"key2\":1}",
+        /* a member missing, and one added */
+        "{\"b\":true,\"d\":1.5,\"i\":3,\"s\":\"x\",\"a\":[1,[false,\"y\"]],\"key\":1,\"key2\":2}",
+        "{\"b\":true,\"n\":null,\"d\":1.5,\"i\":3,\"s\":\"x\",\"a\":[1,[false,\"y\"]],"
+        "\"key\":1,\"key2\":2,\"more\":{}}",
+    };
+    for (size_t i = 0; i < sizeof changed / sizeof changed[0]; i++) {
+        EXPECT_FALSE_MSG(state_accepted(srv, state, changed[i]), changed[i]);
+    }
+    EXPECT_FALSE(state_accepted(srv, "", "{}"));
+    EXPECT_FALSE(state_accepted(srv, "AAAA", "{}"));
+    kamak_server_destroy(srv);
+}
+
+/* Asks with no input request: only a new state, *(int *)user times, then the round number. */
+static kamak_status h_state_only(kamak_call *call, void *user)
+{
+    unsigned round = kamak_call_round(call);
+    if (round < (unsigned)*(int *)user) {
+        char st[1] = {(char)('a' + round)};
+        TRY(kamak_call_set_state(call, st, sizeof st));
+        return KAMAK_INPUT_REQUIRED;
+    }
+    const void *data = NULL;
+    size_t len = 0;
+    char text[32];
+    (void)snprintf(text, sizeof text, "round %u", round);
+    if (round != 0 && (!kamak_call_state(call, &data, &len) || len != 1 ||
+                       *(const char *)data != (char)('a' + round - 1))) {
+        (void)snprintf(text, sizeof text, "state lost");
+    }
+    return kamak_call_add_text(call, kamak_str_from_cstr(text));
+}
+
+/* The id of the last message captured, an integer. */
+static long long last_id(const capture *c)
+{
+    const char *p = strstr(cap_last(c), "\"id\":");
+    return p != NULL ? strtoll(p + 5, NULL, 10) : -1;
+}
+
+/* Answers the input request captured last with `members` ("result" or "error"). */
+static kamak_status answer_input(kamak_server *srv, kamak_session *s, capture *c,
+                                 const char *members)
+{
+    char msg[512];
+    (void)snprintf(msg, sizeof msg, "{\"jsonrpc\":\"2.0\",\"id\":%lld,%s}", last_id(c), members);
+    return legacy_send(srv, s, c, msg);
+}
+
+UTEST(server, legacy_input_rounds)
+{
+    kamak_server_options o = KAMAK_SERVER_OPTIONS_INIT;
+    o.max_input_rounds = 2;
+    kamak_server *srv = new_server(&o);
+    ASSERT_TRUE(srv != NULL);
+    int two = 2;
+    int forever = 100;
+    ASSERT_EQ(KAMAK_OK, add_tool(srv, "ask", h_ask, NULL));
+    ASSERT_EQ(KAMAK_OK, add_tool(srv, "two", h_state_only, &two));
+    ASSERT_EQ(KAMAK_OK, add_tool(srv, "forever", h_state_only, &forever));
+    ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
+    kamak_session *s = batch_session(srv, INIT_AS("2025-11-25"));
+    ASSERT_TRUE(s != NULL);
+
+    /* A state without input requests: the next rounds run at once, up to the limit. */
+    capture c = {0};
+    ASSERT_EQ(KAMAK_OK, legacy_send(srv, s, &c, RUN(2, "two")));
+    ASSERT_EQ((size_t)1, c.count);
+    EXPECT_TRUE(strstr(c.msgs[0], "\"text\":\"round 2\"") != NULL);
+    EXPECT_EQ((size_t)1, c.done);
+    cap_reset(&c);
+    ASSERT_EQ(KAMAK_OK, legacy_send(srv, s, &c, RUN(3, "forever")));
+    ASSERT_EQ((size_t)1, c.count);
+    EXPECT_TRUE(strstr(c.msgs[0], "Too many input rounds") != NULL);
+    cap_reset(&c);
+
+    /* Two rounds of real input requests, then the limit. */
+    ASSERT_EQ(KAMAK_PENDING, legacy_send(srv, s, &c, RUN(4, "ask")));
+    for (int round = 0; round < 2; round++) {
+        ASSERT_EQ((size_t)(round + 1), c.count);
+        ASSERT_TRUE(strstr(cap_last(&c), "\"method\":\"elicitation/create\"") != NULL);
+        ASSERT_EQ(KAMAK_OK, answer_input(srv, s, &c, "\"result\":{\"action\":\"accept\"}"));
+    }
+    ASSERT_EQ((size_t)3, c.count);
+    EXPECT_TRUE(strstr(cap_last(&c), "\"id\":4") != NULL);
+    EXPECT_TRUE(strstr(cap_last(&c), "Too many input rounds") != NULL);
+    cap_reset(&c);
+
+    /* The client's error is the call's; a malformed one is an internal error. */
+    ASSERT_EQ(KAMAK_PENDING, legacy_send(srv, s, &c, RUN(5, "ask")));
+    ASSERT_EQ(KAMAK_OK,
+              answer_input(srv, s, &c, "\"error\":{\"code\":-32001,\"message\":\"user left\"}"));
+    EXPECT_TRUE(strstr(cap_last(&c), "\"code\":-32001") != NULL);
+    EXPECT_TRUE(strstr(cap_last(&c), "user left") != NULL);
+    cap_reset(&c);
+    /* Answers nothing waits for are ignored. */
+    ASSERT_EQ(KAMAK_OK, legacy_send(srv, s, &c, "{\"jsonrpc\":\"2.0\",\"id\":999,\"result\":{}}"));
+    ASSERT_EQ(KAMAK_OK,
+              legacy_send(srv, s, &c, "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"result\":{}}"));
+    EXPECT_EQ((size_t)0, c.count);
+    cap_reset(&c);
+
+    /* The session ends while two calls wait for input: neither is answered, both are done. */
+    capture other = {0};
+    ASSERT_EQ(KAMAK_PENDING, legacy_send(srv, s, &c, RUN(6, "ask")));
+    ASSERT_EQ(KAMAK_PENDING, legacy_send(srv, s, &other, RUN(7, "ask")));
+    kamak_session_destroy(s);
+    EXPECT_EQ((size_t)1, c.count);
+    EXPECT_EQ((size_t)1, other.count);
+    EXPECT_EQ((size_t)1, c.done);
+    EXPECT_EQ((size_t)1, other.done);
+    cap_reset(&c);
+    cap_reset(&other);
+    kamak_server_destroy(srv);
+}
+
+/* Everything a legacy session asks for, with each allocation failing in turn. */
+UTEST(server, legacy_session_oom_sweep)
+{
+    test_alloc ta;
+    test_alloc_init(&ta, -1);
+    kamak_server_options o = KAMAK_SERVER_OPTIONS_INIT;
+    o.allocator = &ta.base;
+    o.resource_updates = true;
+    o.max_state_bytes = 8; /* what h_state_keep expects */
+    o.list_changed = KAMAK_LIST_TOOLS;
+    kamak_server *srv = new_server(&o);
+    ASSERT_TRUE(srv != NULL);
+    int two = 2;
+    ASSERT_EQ(KAMAK_OK, add_tool(srv, "confirm", h_state_keep, NULL));
+    ASSERT_EQ(KAMAK_OK, add_tool(srv, "two", h_state_only, &two));
+    kamak_resource_def r = KAMAK_RESOURCE_DEF_INIT;
+    r.uri = KAMAK_STR("test://a");
+    r.name = KAMAK_STR("a");
+    r.fn = h_text;
+    ASSERT_EQ(KAMAK_OK, kamak_server_add_resource(srv, &r));
+    ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
+    long baseline = ta.live;
+    bool completed = false;
+    for (long k = 0; k < 5000 && !completed; k++) {
+        long failures = ta.failures;
+        ta.fail_at = ta.calls + k;
+        capture c = {0};
+        capture notes = {0};
+        kamak_session *s = NULL;
+        if (kamak_session_create(srv, &s) == KAMAK_OK) {
+            size_t sent = 0;
+            static const char *const msgs[] = {
+                INIT_AS("2025-11-25"),
+                "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+                "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/subscribe\","
+                "\"params\":{\"uri\":\"test://a\"}}",
+                "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/list\"}",
+                RUN(4, "two"),
+            };
+            for (size_t i = 0; i < sizeof msgs / sizeof msgs[0]; i++) {
+                sent += legacy_send(srv, s, &c, msgs[i]) == KAMAK_OK;
+            }
+            kamak_sink sink = {cap_send, cap_done, &notes};
+            kamak_session_set_sink(s, &sink);
+            kamak_status told = kamak_server_notify_resource_updated(srv, KAMAK_STR("test://a"));
+            EXPECT_TRUE(told == KAMAK_OK || told == KAMAK_ERR_NO_MEMORY);
+            EXPECT_EQ(sent, c.done);
+            cap_reset(&c);
+            if (legacy_send(srv, s, &c, RUN(5, "confirm")) == KAMAK_PENDING) {
+                (void)answer_input(srv, s, &c, "\"result\":{\"action\":\"accept\"}");
+            }
+            bool all = ta.failures == failures;
+            if (all) {
+                EXPECT_TRUE(strstr(cap_last(&c), "\"text\":\"kept\"") != NULL);
+                EXPECT_EQ((size_t)1, notes.count);
+                completed = true;
+            }
+            kamak_session_destroy(s);
+        }
+        cap_reset(&c);
+        cap_reset(&notes);
+        ta.fail_at = -1;
+        EXPECT_EQ(baseline, ta.live);
+    }
+    EXPECT_TRUE(completed);
+    kamak_server_destroy(srv);
+    EXPECT_EQ(0, ta.live);
+}
+
+/* ---- Listing, removing and malformed parameters --------------------------------------------- */
+
+static kamak_server *full_server(void)
+{
+    kamak_server_options o = KAMAK_SERVER_OPTIONS_INIT;
+    o.list_changed = KAMAK_LIST_TOOLS | KAMAK_LIST_RESOURCES | KAMAK_LIST_PROMPTS;
+    o.resource_updates = true;
+    kamak_server *srv = new_server(&o);
+    kamak_resource_def r = KAMAK_RESOURCE_DEF_INIT;
+    r.uri = KAMAK_STR("test://a");
+    r.name = KAMAK_STR("a");
+    r.fn = h_text;
+    kamak_resource_template_def t = KAMAK_RESOURCE_TEMPLATE_DEF_INIT;
+    t.uri_template = KAMAK_STR("file:///{name}");
+    t.name = KAMAK_STR("files");
+    t.fn = h_text;
+    static const kamak_prompt_arg args[] = {{.name = KAMAK_STR_INIT("who"), .required = true}};
+    kamak_prompt_def p = KAMAK_PROMPT_DEF_INIT;
+    p.name = KAMAK_STR("greet");
+    p.args = args;
+    p.arg_count = 1;
+    p.fn = h_text;
+    if (srv == NULL || add_tool(srv, "text", h_text, NULL) != KAMAK_OK ||
+        kamak_server_add_resource(srv, &r) != KAMAK_OK ||
+        kamak_server_add_resource_template(srv, &t) != KAMAK_OK ||
+        kamak_server_add_prompt(srv, &p) != KAMAK_OK ||
+        kamak_server_set_completion(srv, h_text, NULL) != KAMAK_OK ||
+        kamak_server_start(srv) != KAMAK_OK) {
+        kamak_server_destroy(srv);
+        return NULL;
+    }
+    return srv;
+}
+
+#define LEGACY(method, params)                                                                     \
+    "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"" method "\",\"params\":" params "}"
+
+UTEST(server, legacy_lists_and_list_changes)
+{
+    kamak_server *srv = full_server();
+    ASSERT_TRUE(srv != NULL);
+    kamak_session *s = batch_session(srv, INIT_AS("2025-11-25"));
+    ASSERT_TRUE(s != NULL);
+    capture notes = {0};
+    kamak_sink sink = {cap_send, cap_done, &notes};
+    kamak_session_set_sink(s, &sink);
+    capture c = {0};
+    ASSERT_EQ(KAMAK_OK, legacy_send(srv, s, &c, LEGACY("resources/list", "{}")));
+    EXPECT_TRUE(strstr(cap_last(&c), "\"uri\":\"test://a\"") != NULL);
+    ASSERT_EQ(KAMAK_OK, legacy_send(srv, s, &c, LEGACY("resources/templates/list", "{}")));
+    EXPECT_TRUE(strstr(cap_last(&c), "\"uriTemplate\":\"file:///{name}\"") != NULL);
+    ASSERT_EQ(KAMAK_OK, legacy_send(srv, s, &c, LEGACY("prompts/list", "{}")));
+    EXPECT_TRUE(strstr(cap_last(&c), "\"name\":\"greet\"") != NULL);
+    cap_reset(&c);
+
+    /* Each kind can be removed while the server runs; clients are told which list changed. */
+    EXPECT_EQ(KAMAK_ERR_NOT_FOUND, kamak_server_remove_resource(srv, KAMAK_STR("test://b")));
+    EXPECT_EQ((size_t)0, notes.count);
+    EXPECT_EQ(KAMAK_OK, kamak_server_remove_resource(srv, KAMAK_STR("test://a")));
+    ASSERT_EQ((size_t)1, notes.count);
+    EXPECT_TRUE(strstr(cap_last(&notes), "notifications/resources/list_changed") != NULL);
+    EXPECT_EQ(KAMAK_OK, kamak_server_remove_resource_template(srv, KAMAK_STR("file:///{name}")));
+    ASSERT_EQ((size_t)2, notes.count);
+    EXPECT_TRUE(strstr(cap_last(&notes), "notifications/resources/list_changed") != NULL);
+    EXPECT_EQ(KAMAK_OK, kamak_server_remove_prompt(srv, KAMAK_STR("greet")));
+    ASSERT_EQ((size_t)3, notes.count);
+    EXPECT_TRUE(strstr(cap_last(&notes), "notifications/prompts/list_changed") != NULL);
+    EXPECT_EQ(KAMAK_ERR_NOT_FOUND, kamak_server_remove_prompt(srv, KAMAK_STR("greet")));
+    ASSERT_EQ(KAMAK_OK, legacy_send(srv, s, &c, LEGACY("resources/list", "{}")));
+    EXPECT_TRUE(strstr(cap_last(&c), "\"resources\":[]") != NULL);
+    ASSERT_EQ(KAMAK_OK,
+              legacy_send(srv, s, &c, LEGACY("resources/read", "{\"uri\":\"test://a\"}")));
+    EXPECT_TRUE(strstr(cap_last(&c), "Resource not found") != NULL);
+    cap_reset(&c);
+    cap_reset(&notes);
+    kamak_session_destroy(s);
+    kamak_server_destroy(srv);
+}
+
+UTEST(server, legacy_resource_subscriptions_are_limited)
+{
+    kamak_server *srv = full_server();
+    ASSERT_TRUE(srv != NULL);
+    kamak_session *s = batch_session(srv, INIT_AS("2025-11-25"));
+    ASSERT_TRUE(s != NULL);
+    capture c = {0};
+    char msg[160];
+    for (int i = 0; i < 1024; i++) {
+        (void)snprintf(msg, sizeof msg, LEGACY("resources/subscribe", "{\"uri\":\"file:///%d\"}"),
+                       i);
+        ASSERT_EQ(KAMAK_OK, legacy_send(srv, s, &c, msg));
+        ASSERT_TRUE(strstr(cap_last(&c), "\"result\"") != NULL);
+        cap_reset(&c);
+    }
+    static const char one_more[] = LEGACY("resources/subscribe", "{\"uri\":\"file:///more\"}");
+    ASSERT_EQ(KAMAK_OK, legacy_send(srv, s, &c, one_more));
+    EXPECT_TRUE(strstr(cap_last(&c), "Too many resource subscriptions") != NULL);
+    /* One it has already is no new one; after an unsubscribe there is room again. */
+    ASSERT_EQ(KAMAK_OK,
+              legacy_send(srv, s, &c, LEGACY("resources/subscribe", "{\"uri\":\"file:///7\"}")));
+    EXPECT_TRUE(strstr(cap_last(&c), "\"result\"") != NULL);
+    ASSERT_EQ(KAMAK_OK,
+              legacy_send(srv, s, &c, LEGACY("resources/unsubscribe", "{\"uri\":\"file:///7\"}")));
+    ASSERT_EQ(KAMAK_OK, legacy_send(srv, s, &c, one_more));
+    EXPECT_TRUE(strstr(cap_last(&c), "\"result\"") != NULL);
+    cap_reset(&c);
+
+    /* Only the resources still subscribed to are announced. */
+    capture notes = {0};
+    kamak_sink sink = {cap_send, cap_done, &notes};
+    kamak_session_set_sink(s, &sink);
+    EXPECT_EQ(KAMAK_OK, kamak_server_notify_resource_updated(srv, KAMAK_STR("file:///7")));
+    EXPECT_EQ((size_t)0, notes.count);
+    EXPECT_EQ(KAMAK_OK, kamak_server_notify_resource_updated(srv, KAMAK_STR("file:///1023")));
+    EXPECT_EQ((size_t)1, notes.count);
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_server_notify_resource_updated(srv, KAMAK_STR("")));
+    cap_reset(&notes);
+    kamak_session_destroy(s);
+    kamak_server_destroy(srv);
+}
+
+#define MODERN(method, members)                                                                    \
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"" method "\",\"params\":{" META members "}}"
+#define META_WITH(members)                                                                         \
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"_meta\":{"              \
+    "\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\","                                  \
+    "\"io.modelcontextprotocol/clientCapabilities\":{}," members "}}}"
+
+UTEST(server, malformed_params_are_invalid_params)
+{
+    static const struct {
+        const char *request, *why;
+    } cases[] = {
+        {MODERN("tools/call", ""), "'name' must be a string"},
+        {MODERN("tools/call", ",\"name\":7"), "'name' must be a string"},
+        {MODERN("tools/call", ",\"name\":\"text\",\"arguments\":[]"), "'arguments' must be an"},
+        {MODERN("tools/call", ",\"name\":\"text\",\"inputResponses\":[]"),
+         "inputResponses must be an object"},
+        {MODERN("tools/call", ",\"name\":\"text\",\"requestState\":7"),
+         "Invalid or expired requestState"},
+        {MODERN("resources/read", ""), "'uri' must be a string"},
+        {MODERN("resources/read", ",\"uri\":\"test://none\""), "Resource not found"},
+        {MODERN("prompts/get", ",\"name\":null"), "'name' must be a string"},
+        {MODERN("prompts/get", ",\"name\":\"greet\",\"arguments\":[]"), "object of strings"},
+        {MODERN("prompts/get", ",\"name\":\"greet\",\"arguments\":{\"who\":1}"),
+         "object of strings"},
+        {MODERN("prompts/get", ",\"name\":\"greet\",\"arguments\":{}"),
+         "Missing required argument: who"},
+        {MODERN("prompts/get", ",\"name\":\"none\""), "Unknown prompt: none"},
+        {MODERN("completion/complete", ",\"ref\":{\"type\":\"ref/resource\",\"uri\":\"x://{y}\"},"
+                                       "\"argument\":{\"name\":\"y\",\"value\":\"\"}"),
+         "Unknown resource template: x://{y}"},
+        {MODERN("completion/complete", ",\"ref\":{\"type\":\"ref/other\"},"
+                                       "\"argument\":{\"name\":\"y\",\"value\":\"\"}"),
+         "Invalid params for completion/complete"},
+        {MODERN("tools/list", ",\"cursor\":7"), "Invalid cursor"},
+        {MODERN("tools/list", ",\"cursor\":\"bWNwMQAAAAA\""), "Invalid cursor"}, /* offset 0 */
+        {META_WITH("\"progressToken\":1.5"), "progressToken must be a string or an integer"},
+        {META_WITH("\"progressToken\":{}"), "progressToken must be a string or an integer"},
+        {META_WITH("\"io.modelcontextprotocol/clientInfo\":{\"name\":\"c\"}"), "clientInfo"},
+    };
+    kamak_server *srv = full_server();
+    ASSERT_TRUE(srv != NULL);
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        capture c = {0};
+        ASSERT_EQ(KAMAK_OK, dispatch(srv, &c, cases[i].request));
+        EXPECT_EQ((size_t)1, c.count);
+        EXPECT_EQ((size_t)1, c.done);
+        EXPECT_TRUE_MSG(strstr(cap_last(&c), "\"code\":-32602") != NULL, cases[i].request);
+        EXPECT_TRUE_MSG(strstr(cap_last(&c), cases[i].why) != NULL, cases[i].request);
+        cap_reset(&c);
+    }
+    /* The same server answers a correct request, so the errors above are the parameters'. */
+    capture c = {0};
+    ASSERT_EQ(KAMAK_OK, dispatch(srv, &c, META_WITH("\"progressToken\":\"p\"")));
+    EXPECT_TRUE(strstr(cap_last(&c), "\"result\"") != NULL);
+    cap_reset(&c);
+    kamak_server_destroy(srv);
+}
+
+/* ---- What a handler can ask about its call --------------------------------------------------- */
+
+typedef struct seen {
+    bool ran, sampling, tools, roots, admin, empty_scope;
+    char scopes[32];
+    size_t caps;
+} seen;
+
+static kamak_status h_look(kamak_call *call, void *user)
+{
+    seen *s = user;
+    s->ran = true;
+    s->sampling = kamak_call_client_has(call, KAMAK_CLIENT_CAP_SAMPLING);
+    s->tools =
+        kamak_call_client_has(call, KAMAK_CLIENT_CAP_SAMPLING | KAMAK_CLIENT_CAP_SAMPLING_TOOLS);
+    s->roots = kamak_call_client_has(call, KAMAK_CLIENT_CAP_ROOTS | KAMAK_CLIENT_CAP_SAMPLING);
+    s->caps = kamak_json_size(kamak_call_client_capabilities(call));
+    s->admin = kamak_call_has_scope(call, KAMAK_STR("admin"));
+    s->empty_scope = kamak_call_has_scope(call, KAMAK_STR(""));
+    kamak_str sc = kamak_call_scopes(call);
+    (void)snprintf(s->scopes, sizeof s->scopes, "%.*s", (int)sc.len, sc.ptr != NULL ? sc.ptr : "");
+    return kamak_call_add_text(call, KAMAK_STR("ok"));
+}
+
+UTEST(server, handlers_see_capabilities_and_scopes)
+{
+    seen s = {0};
+    kamak_server *srv = new_server(NULL);
+    ASSERT_TRUE(srv != NULL);
+    ASSERT_EQ(KAMAK_OK, add_tool(srv, "look", h_look, &s));
+    ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
+    kamak_inbound in = KAMAK_INBOUND_INIT;
+    in.message = KAMAK_STR("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{"
+                           "\"name\":\"look\",\"_meta\":{"
+                           "\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\","
+                           "\"io.modelcontextprotocol/clientCapabilities\":{\"elicitation\":{},"
+                           "\"sampling\":{\"tools\":{}}}}}}");
+    in.scopes = KAMAK_STR("read administrator");
+    capture c = {0};
+    kamak_sink sink = {cap_send, cap_done, &c};
+    ASSERT_EQ(KAMAK_OK, kamak_server_dispatch(srv, &in, &sink));
+    EXPECT_TRUE(s.ran);
+    EXPECT_TRUE(s.sampling);
+    EXPECT_TRUE(s.tools);
+    EXPECT_FALSE(s.roots); /* every capability asked for, not any */
+    EXPECT_EQ((size_t)2, s.caps);
+    EXPECT_FALSE(s.admin); /* a whole scope, not a prefix of one */
+    EXPECT_FALSE(s.empty_scope);
+    EXPECT_STREQ("read administrator", s.scopes);
+    in.scopes = KAMAK_STR("read admin");
+    ASSERT_EQ(KAMAK_OK, kamak_server_dispatch(srv, &in, &sink));
+    EXPECT_TRUE(s.admin);
+    in.scopes = (kamak_str){NULL, 3};
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_server_dispatch(srv, &in, &sink));
+    EXPECT_TRUE(kamak_call_client_capabilities(NULL) == NULL);
+    EXPECT_FALSE(kamak_call_client_has(NULL, 0));
+    EXPECT_EQ((size_t)0, kamak_call_scopes(NULL).len);
+    EXPECT_FALSE(kamak_call_has_scope(NULL, KAMAK_STR("read")));
+    cap_reset(&c);
+    kamak_server_destroy(srv);
+}
+
+/* Descriptors the engine would otherwise have to send to clients broken, or could not run. */
+UTEST(server, bad_registrations_are_refused)
+{
+    kamak_server *srv = new_server(NULL);
+    ASSERT_TRUE(srv != NULL);
+    static const char *const uris[] = {"", "no-scheme", "1x://a", "x y://a", "://a"};
+    kamak_resource_def r = KAMAK_RESOURCE_DEF_INIT;
+    r.name = KAMAK_STR("r");
+    r.fn = h_text;
+    for (size_t i = 0; i < sizeof uris / sizeof uris[0]; i++) {
+        r.uri = kamak_str_from_cstr(uris[i]);
+        EXPECT_EQ_MSG(KAMAK_ERR_INVALID_ARGUMENT, kamak_server_add_resource(srv, &r), uris[i]);
+    }
+    r.uri = KAMAK_STR("a+b-c.d:x");
+    r.has_cache = true;
+    r.cache.ttl_ms = -1;
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_server_add_resource(srv, &r));
+    r.cache.ttl_ms = 1;
+    r.title = (kamak_str){"\xff", 1};
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_server_add_resource(srv, &r));
+    r.title = KAMAK_STR("");
+    r.name = KAMAK_STR("");
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_server_add_resource(srv, &r));
+    r.name = KAMAK_STR("r");
+    EXPECT_EQ(KAMAK_OK, kamak_server_add_resource(srv, &r));
+
+    kamak_tool_def t = KAMAK_TOOL_DEF_INIT;
+    t.name = KAMAK_STR("t");
+    t.fn = h_text;
+    t.annotations.read_only = (kamak_hint)9;
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_server_add_tool(srv, &t));
+    kamak_resource_template_def rt = KAMAK_RESOURCE_TEMPLATE_DEF_INIT;
+    rt.name = KAMAK_STR("rt");
+    rt.uri_template = KAMAK_STR("x://{a}");
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_server_add_resource_template(srv, &rt));
+    static const kamak_prompt_arg unnamed[] = {{.required = true}};
+    kamak_prompt_def p = KAMAK_PROMPT_DEF_INIT;
+    p.name = KAMAK_STR("p");
+    p.fn = h_text;
+    p.args = unnamed;
+    p.arg_count = 1;
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_server_add_prompt(srv, &p));
+    p.args = NULL;
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_server_add_prompt(srv, &p));
+    kamak_server_destroy(srv);
+
+    /* Server options: versions and state keys must be unambiguous. */
+    static const kamak_str twice[] = {KAMAK_STR_INIT("2026-07-28"), KAMAK_STR_INIT("2026-07-28")};
+    static const kamak_state_key keys[2] = {{.id = 3}, {.id = 3}};
+    kamak_server_options o = KAMAK_SERVER_OPTIONS_INIT;
+    o.info.name = KAMAK_STR("t");
+    o.info.version = KAMAK_STR("1");
+    o.versions = twice;
+    o.version_count = 2;
+    srv = NULL;
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_server_create(&o, &srv));
+    o.versions = NULL;
+    o.version_count = 0;
+    o.state_keys = keys;
+    o.state_key_count = 2;
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_server_create(&o, &srv));
+    EXPECT_TRUE(srv == NULL);
+}
+
+/* One request for client input, and what became of it. */
+typedef struct input_case {
+    const char *method, *params; /* params NULL: none */
+    kamak_status want;
+    const char *missing; /* the requiredCapabilities the client is told, or NULL */
+} input_case;
+
+static kamak_status g_input_got;
+
+static kamak_status h_request_input(kamak_call *call, void *user)
+{
+    const input_case *ic = user;
+    kamak_json_builder *b = kamak_call_builder(call);
+    kamak_json_mut *params =
+        ic->params != NULL ? kamak_json_mut_parse(b, kamak_str_from_cstr(ic->params)) : NULL;
+    g_input_got =
+        kamak_call_request_input(call, KAMAK_STR("k"), kamak_str_from_cstr(ic->method), params);
+    if (g_input_got == KAMAK_OK) {
+        /* One per key, and no more than max_input_requests. */
+        kamak_json_mut *again = kamak_json_mut_parse(b, kamak_str_from_cstr(ic->params));
+        if (kamak_call_request_input(call, KAMAK_STR("k"), kamak_str_from_cstr(ic->method),
+                                     again) != KAMAK_ERR_DUPLICATE_KEY ||
+            kamak_call_request_input(call, KAMAK_STR("k2"), kamak_str_from_cstr(ic->method),
+                                     again) != KAMAK_ERR_LIMIT_EXCEEDED) {
+            g_input_got = KAMAK_ERR_INTERNAL;
+        }
+        return KAMAK_INPUT_REQUIRED;
+    }
+    return g_input_got == KAMAK_ERR_UNSUPPORTED ? KAMAK_ERR_UNSUPPORTED
+                                                : kamak_call_add_text(call, KAMAK_STR("refused"));
+}
+
+/* The client declares form elicitation and plain sampling; anything more is not sent to it. */
+UTEST(server, input_requests_need_the_clients_capabilities)
+{
+    static input_case cases[] = {
+        {"elicitation/create", "{\"mode\":\"form\",\"message\":\"m\"}", KAMAK_OK, NULL},
+        {"elicitation/create", "{\"message\":\"m\"}", KAMAK_OK, NULL},
+        {"sampling/createMessage", "{\"messages\":[]}", KAMAK_OK, NULL},
+        {"elicitation/create", "{\"mode\":\"url\",\"url\":\"https://a.example\"}",
+         KAMAK_ERR_UNSUPPORTED, "{\"elicitation\":{\"url\":{}}}"},
+        {"sampling/createMessage", "{\"messages\":[],\"tools\":[]}", KAMAK_ERR_UNSUPPORTED,
+         "{\"sampling\":{\"tools\":{}}}"},
+        {"roots/list", NULL, KAMAK_ERR_UNSUPPORTED, "{\"roots\":{}}"},
+        {"elicitation/create", "{\"mode\":\"voice\"}", KAMAK_ERR_INVALID_ARGUMENT, NULL},
+        {"elicitation/create", "{\"mode\":1}", KAMAK_ERR_INVALID_ARGUMENT, NULL},
+        {"elicitation/create", NULL, KAMAK_ERR_INVALID_ARGUMENT, NULL},
+        {"sampling/createMessage", "[]", KAMAK_ERR_INVALID_ARGUMENT, NULL},
+        {"tools/list", "{}", KAMAK_ERR_INVALID_ARGUMENT, NULL},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        kamak_server_options o = KAMAK_SERVER_OPTIONS_INIT;
+        o.max_input_requests = 1;
+        kamak_server *srv = new_server(&o);
+        ASSERT_TRUE(srv != NULL);
+        ASSERT_EQ(KAMAK_OK, add_tool(srv, "in", h_request_input, &cases[i]));
+        ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
+        capture c = {0};
+        g_input_got = KAMAK_ERR_INTERNAL;
+        ASSERT_EQ(KAMAK_OK,
+                  dispatch_p(srv, NULL, &c,
+                             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{"
+                             "\"name\":\"in\",\"_meta\":{"
+                             "\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\","
+                             "\"io.modelcontextprotocol/clientCapabilities\":{"
+                             "\"elicitation\":{\"form\":{}},\"sampling\":{}}}}}",
+                             NULL));
+        EXPECT_EQ_MSG(cases[i].want, g_input_got, cases[i].params != NULL ? cases[i].params : "-");
+        if (cases[i].want == KAMAK_OK) {
+            EXPECT_TRUE(strstr(cap_last(&c), "\"resultType\":\"input_required\"") != NULL);
+        } else if (cases[i].missing != NULL) {
+            EXPECT_TRUE(strstr(cap_last(&c), "\"code\":-32021") != NULL);
+            EXPECT_TRUE_MSG(strstr(cap_last(&c), cases[i].missing) != NULL, cap_last(&c));
+        } else {
+            EXPECT_TRUE(strstr(cap_last(&c), "refused") != NULL);
+        }
+        cap_reset(&c);
+        kamak_server_destroy(srv);
+    }
+}
+
+/* A result field the engine writes itself cannot be set, whatever the kind of call. */
+static kamak_status h_owned_fields(kamak_call *call, void *user)
+{
+    static const char *const everywhere[] = {"resultType", "inputRequests", "requestState", ""};
+    kamak_json_builder *b = kamak_call_builder(call);
+    int *accepted = user;
+    for (size_t i = 0; i < sizeof everywhere / sizeof everywhere[0]; i++) {
+        *accepted += kamak_call_set_result_field(call, kamak_str_from_cstr(everywhere[i]),
+                                                 kamak_json_mut_bool(b, true)) == KAMAK_OK;
+    }
+    static const char *const own[][2] = {
+        {"structuredContent", "isError"}, {"contents", "ttlMs"}, {"messages", "description"}};
+    kamak_call_kind kind = kamak_call_get_kind(call);
+    size_t k = kind == KAMAK_CALL_TOOL ? 0 : kind == KAMAK_CALL_RESOURCE ? 1 : 2;
+    for (size_t i = 0; i < 2; i++) {
+        *accepted += kamak_call_set_result_field(call, kamak_str_from_cstr(own[k][i]),
+                                                 kamak_json_mut_bool(b, true)) == KAMAK_OK;
+    }
+    if (kamak_call_set_result_field(call, KAMAK_STR("_meta"), kamak_json_mut_bool(b, true)) !=
+        KAMAK_ERR_TYPE_MISMATCH) {
+        (*accepted)++;
+    }
+    TRY(kamak_call_set_result_field(call, KAMAK_STR("x-own"), kamak_json_mut_bool(b, true)));
+    return kind == KAMAK_CALL_RESOURCE ? h_res_text(call, (void *)(uintptr_t)"r")
+                                       : kamak_call_add_text(call, KAMAK_STR("ok"));
+}
+
+UTEST(server, handlers_cannot_overwrite_the_engines_result_fields)
+{
+    kamak_server *srv = new_server(NULL);
+    ASSERT_TRUE(srv != NULL);
+    int accepted = 0;
+    ASSERT_EQ(KAMAK_OK, add_tool(srv, "t", h_owned_fields, &accepted));
+    kamak_resource_def r = KAMAK_RESOURCE_DEF_INIT;
+    r.uri = KAMAK_STR("x://r");
+    r.name = KAMAK_STR("r");
+    r.fn = h_owned_fields;
+    r.user = &accepted;
+    ASSERT_EQ(KAMAK_OK, kamak_server_add_resource(srv, &r));
+    ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
+    static const char *const calls[] = {
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\"," META
+        "}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"resources/read\",\"params\":{\"uri\":"
+        "\"x://r\"," META "}}"};
+    for (size_t i = 0; i < 2; i++) {
+        capture c = {0};
+        ASSERT_EQ(KAMAK_OK, dispatch_p(srv, NULL, &c, calls[i], NULL));
+        EXPECT_TRUE(strstr(cap_last(&c), "\"x-own\":true") != NULL);
+        EXPECT_EQ(0, accepted);
+        cap_reset(&c);
+    }
+    kamak_server_destroy(srv);
+}
+
+/* Subscriptions of one connection end one by one, in any order, without disturbing the others. */
+UTEST(server, subscriptions_end_in_any_order)
+{
+    static const int orders[][3] = {{1, 0, 2}, {1, 2, 0}, {0, 1, 2}, {2, 1, 0}};
+    for (size_t k = 0; k < sizeof orders / sizeof orders[0]; k++) {
+        kamak_server *srv = full_server();
+        ASSERT_TRUE(srv != NULL);
+        kamak_conn *conn = NULL;
+        ASSERT_EQ(KAMAK_OK, kamak_conn_create(srv, &conn));
+        capture c[3];
+        memset(c, 0, sizeof c);
+        for (int i = 0; i < 3; i++) {
+            char req[512];
+            (void)snprintf(req, sizeof req,
+                           "{\"jsonrpc\":\"2.0\",\"id\":%d,\"method\":\"subscriptions/listen\","
+                           "\"params\":{" META ",\"notifications\":{\"resourceSubscriptions\":["
+                           "\"test://a\"]}}}",
+                           i + 1);
+            kamak_status st = dispatch_p(srv, conn, &c[i], req, NULL);
+            EXPECT_TRUE(st == KAMAK_OK || st == KAMAK_PENDING);
+        }
+        bool live[3] = {true, true, true};
+        for (size_t n = 0; n < 3; n++) {
+            int gone = orders[k][n];
+            char note[160];
+            (void)snprintf(note, sizeof note,
+                           "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\","
+                           "\"params\":{\"requestId\":%d}}",
+                           gone + 1);
+            capture none = {0};
+            EXPECT_EQ(KAMAK_OK, dispatch_p(srv, conn, &none, note, NULL));
+            cap_reset(&none);
+            live[gone] = false;
+            EXPECT_EQ(2 - n, kamak_server_subscription_count(srv));
+            size_t before[3] = {c[0].count, c[1].count, c[2].count};
+            EXPECT_EQ(KAMAK_OK, kamak_server_notify_resource_updated(srv, KAMAK_STR("test://a")));
+            for (int i = 0; i < 3; i++) {
+                EXPECT_EQ(before[i] + (live[i] ? 1u : 0u), c[i].count);
+            }
+        }
+        kamak_conn_destroy(conn);
+        for (int i = 0; i < 3; i++) {
+            cap_reset(&c[i]);
+        }
+        kamak_server_destroy(srv);
+    }
+}

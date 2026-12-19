@@ -2939,6 +2939,15 @@ static kamak_status deliver_one(kamak_client *c, uint64_t exchange, kamak_json_d
     case KAMAK__RPC_INVALID:
     default:
         kamak__client_warn(c, "dropped an invalid message", (kamak_str){NULL, 0}, m.reason);
+        if (m.response && m.id != NULL) {
+            /* A malformed answer is still the answer: no other one will come. */
+            kamak_client_request *rq = find_sent(c, m.id, exchange);
+            if (rq != NULL) {
+                kamak_json_doc_free(doc);
+                finish(rq, KAMAK_ERR_PROTOCOL);
+                return KAMAK_OK;
+            }
+        }
         break;
     }
     kamak_json_doc_free(doc);
