@@ -1,0 +1,6 @@
+libkamak provides CMake targets:
+
+    find_package(kamak CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE kamak::kamak)
+
+The HTTP client needs the feature http-client.

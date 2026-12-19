@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Builds the vcpkg port and the Conan recipe in packaging/ and runs a program
+# against each result. They package the release they name, not this commit, so
+# this runs only when they change.
+name: packaging
+
+on:
+  push:
+    branches: [main]
+    paths: ["packaging/**", ".github/workflows/packaging.yml"]
+  pull_request:
+    paths: ["packaging/**", ".github/workflows/packaging.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  vcpkg:
+    name: vcpkg ${{ matrix.triplet }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, triplet: x64-linux }
+          - { os: ubuntu-24.04, triplet: x64-linux-dynamic }
+          - { os: macos-15, triplet: arm64-osx }
+          - { os: windows-2025, triplet: x64-windows }
+          - { os: windows-2025, triplet: x64-windows-static }
+    env:
+      TRIPLET: ${{ matrix.triplet }}
+      VCPKG_COMMIT: 27c5bb0a5135fc82649f2634cf0488342fd3b058
+      VCPKG_DISABLE_METRICS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get vcpkg
+        run: |
+          git init -q vcpkg
+          git -C vcpkg fetch -q --depth 1 https://github.com/microsoft/vcpkg.git "$VCPKG_COMMIT"
+          git -C vcpkg checkout -q FETCH_HEAD
+          if [ "$RUNNER_OS" = Windows ]; then
+            ./vcpkg/bootstrap-vcpkg.bat -disableMetrics
+          else
+            ./vcpkg/bootstrap-vcpkg.sh -disableMetrics
+          fi
+          echo "VCPKG_ROOT=$PWD/vcpkg" >> "$GITHUB_ENV"
+      - name: Install the port and run a program against it, without and with the HTTP client
+        run: |
+          for port in libkamak 'libkamak[http-client]'; do
+            case $port in *http*) dir=http ;; *) dir=core ;; esac
+            ./vcpkg/vcpkg install "$port:$TRIPLET" --overlay-ports=packaging/vcpkg/ports \
+              --x-install-root="$PWD/out/$dir/installed"
+            args=()
+            if [ "$TRIPLET" = x64-windows-static ]; then
+              args+=(-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded)
+            fi
+            cmake -S packaging/conan/recipes/libkamak/all/test_package -B "out/$dir/build" \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_TOOLCHAIN_FILE="$PWD/vcpkg/scripts/buildsystems/vcpkg.cmake" \
+              -DVCPKG_TARGET_TRIPLET="$TRIPLET" \
+              -DVCPKG_INSTALLED_DIR="$PWD/out/$dir/installed" \
+              -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE="$PWD/out/$dir/bin" "${args[@]}"
+            cmake --build "out/$dir/build" --config Release
+            "out/$dir/bin/test_package"
+          done
+
+  conan:
+    name: conan ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: pipx install conan==2.35.0
+      - run: conan profile detect
+      # The recipe uses CMake 3, as ConanCenter's do, and only CMake 4.2 and later can
+      # generate projects for the runner's Visual Studio 2026.
+      - name: Use Ninja on Windows
+        if: runner.os == 'Windows'
+        run: echo "tools.cmake.cmaketoolchain:generator=Ninja" >> "$(conan config home)/global.conf"
+      - name: Build the recipe and run its test, with each choice of options
+        run: |
+          for shared in False True; do
+            for curl in False True; do
+              conan create packaging/conan/recipes/libkamak/all --version 0.2.0 --build=missing \
+                -o "&:shared=$shared" -o "&:with_libcurl=$curl"
+            done
+          done

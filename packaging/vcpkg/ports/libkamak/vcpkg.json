@@ -1,0 +1,40 @@
+{
+  "name": "libkamak",
+  "version": "0.2.0",
+  "description": "C library for Model Context Protocol (MCP) servers and clients",
+  "homepage": "https://github.com/aoreshkov/libkamak",
+  "license": "Apache-2.0 AND BSD-2-Clause",
+  "supports": "!uwp",
+  "dependencies": [
+    {
+      "name": "vcpkg-cmake",
+      "host": true
+    },
+    {
+      "name": "vcpkg-cmake-config",
+      "host": true
+    },
+    {
+      "name": "yyjson",
+      "default-features": false,
+      "features": [
+        "reader",
+        "writer"
+      ]
+    }
+  ],
+  "features": {
+    "http-client": {
+      "description": "Streamable HTTP client, OAuth client and HTTP agent, on libcurl",
+      "dependencies": [
+        {
+          "name": "curl",
+          "default-features": false,
+          "features": [
+            "ssl"
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,9 +1,30 @@
 # Packaging libkamak
 
-Notes for distribution and port maintainers. libkamak has not been released yet. Before 1.0,
+Notes for distribution and port maintainers. The releases so far are pre-releases. Before 1.0,
 every minor release may break the ABI and changes the SONAME (`libkamak.so.0.<minor>`); see
 [VERSIONING.md](../VERSIONING.md). Distributions that ship a runtime package per SONAME may prefer to
 wait for 1.0.
+
+## vcpkg and Conan
+
+libkamak is in neither vcpkg's nor ConanCenter's registry yet. A port and a recipe for the latest
+release are kept in `packaging/`, and the `packaging` workflow builds them on Linux, macOS and
+Windows. Both build against their package manager's yyjson. To use them from a clone:
+
+```sh
+vcpkg install 'libkamak[http-client]' --overlay-ports=packaging/vcpkg/ports
+conan create packaging/conan/recipes/libkamak/all --version 0.2.0 --build=missing
+```
+
+- **vcpkg:** the HTTP client is the feature `http-client`, off by default. The triplet chooses a
+  static or a shared library.
+- **Conan:** the option `with_libcurl` (default `True`) controls the HTTP client, and `shared`
+  (default `False`) the kind of library. With Visual Studio 2026, which the recipe's CMake 3
+  does not know, add `-c tools.cmake.cmaketoolchain:generator=Ninja`.
+
+After a release, update the version and the archive's checksum: `SHA512` in `portfile.cmake` and
+`version` in `vcpkg.json`; `config.yml` and `conandata.yml` for Conan; and the version in the command
+above and in `.github/workflows/packaging.yml`.
 
 ## Configuring
 
