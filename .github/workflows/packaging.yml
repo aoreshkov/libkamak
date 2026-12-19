@@ -91,6 +91,11 @@ jobs:
           persist-credentials: false
       - run: pipx install conan==2.35.0
       - run: conan profile detect
+      # The recipe uses CMake 3, as ConanCenter's do, and only CMake 4.2 and later can
+      # generate projects for the runner's Visual Studio 2026.
+      - name: Use Ninja on Windows
+        if: runner.os == 'Windows'
+        run: echo "tools.cmake.cmaketoolchain:generator=Ninja" >> "$(conan config home)/global.conf"
       - name: Build the recipe and run its test, with each choice of options
         run: |
           for shared in False True; do

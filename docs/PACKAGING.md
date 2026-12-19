@@ -19,7 +19,8 @@ conan create packaging/conan/recipes/libkamak/all --version 0.2.0 --build=missin
 - **vcpkg:** the HTTP client is the feature `http-client`, off by default. The triplet chooses a
   static or a shared library.
 - **Conan:** the option `with_libcurl` (default `True`) controls the HTTP client, and `shared`
-  (default `False`) the kind of library.
+  (default `False`) the kind of library. With Visual Studio 2026, which the recipe's CMake 3
+  does not know, add `-c tools.cmake.cmaketoolchain:generator=Ninja`.
 
 After a release, update the version and the archive's checksum: `SHA512` in `portfile.cmake` and
 `version` in `vcpkg.json`; `config.yml` and `conandata.yml` for Conan; and the version in the command
