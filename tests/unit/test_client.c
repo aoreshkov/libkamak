@@ -2440,6 +2440,122 @@ UTEST(client_e2e, legacy_session)
     kamak_server_destroy(srv);
 }
 
+/* _meta on input requests and their results travels both ways, untouched. */
+static const struct {
+    const char *key;
+    const char *method;
+    const char *params;
+    const char *result;
+} meta_rounds[] = {
+    {"form", "elicitation/create",
+     "{\"mode\":\"form\",\"message\":\"?\",\"requestedSchema\":{\"type\":\"object\","
+     "\"properties\":{}},\"_meta\":{\"example.com/ask\":\"form\"}}",
+     "{\"action\":\"accept\",\"content\":{},\"_meta\":{\"example.com/answer\":\"form\"}}"},
+    {"url", "elicitation/create",
+     "{\"mode\":\"url\",\"message\":\"?\",\"elicitationId\":\"e1\","
+     "\"url\":\"https://example.com/\",\"_meta\":{\"example.com/ask\":\"url\"}}",
+     "{\"action\":\"accept\",\"_meta\":{\"example.com/answer\":\"url\"}}"},
+    {"sample", "sampling/createMessage",
+     "{\"messages\":[],\"maxTokens\":1,\"_meta\":{\"example.com/ask\":\"sample\"}}",
+     "{\"role\":\"assistant\",\"model\":\"m\",\"content\":{\"type\":\"text\",\"text\":\"t\"},"
+     "\"_meta\":{\"example.com/answer\":\"sample\"}}"},
+    {"roots", "roots/list", "{\"_meta\":{\"example.com/ask\":\"roots\"}}",
+     "{\"roots\":[],\"_meta\":{\"example.com/answer\":\"roots\"}}"},
+};
+
+enum { META_ROUNDS = sizeof meta_rounds / sizeof meta_rounds[0] };
+
+static bool meta_is(const kamak_json *obj, const char *name, const char *want)
+{
+    kamak_str v;
+    return kamak_json_get_string(kamak_json_obj_get(kamak_json_obj_get(obj, KAMAK_STR("_meta")),
+                                                    kamak_str_from_cstr(name)),
+                                 &v) == KAMAK_OK &&
+           kamak_str_eq(v, kamak_str_from_cstr(want));
+}
+
+/* Asks every question at once; on the retry, counts the answers with the right _meta. */
+static kamak_status h_meta(kamak_call *call, void *user)
+{
+    (void)user;
+    if (kamak_call_input_response(call, KAMAK_STR("form")) == NULL) {
+        for (size_t i = 0; i < META_ROUNDS; i++) {
+            kamak_status st = kamak_call_request_input(
+                call, kamak_str_from_cstr(meta_rounds[i].key),
+                kamak_str_from_cstr(meta_rounds[i].method),
+                kamak_json_mut_parse(kamak_call_builder(call),
+                                     kamak_str_from_cstr(meta_rounds[i].params)));
+            if (st != KAMAK_OK) {
+                return st;
+            }
+        }
+        return KAMAK_INPUT_REQUIRED;
+    }
+    size_t good = 0;
+    for (size_t i = 0; i < META_ROUNDS; i++) {
+        const char *key = meta_rounds[i].key;
+        good += meta_is(kamak_call_input_response(call, kamak_str_from_cstr(key)),
+                        "example.com/answer", key);
+    }
+    return kamak_call_add_text(call, good == META_ROUNDS ? KAMAK_STR("all") : KAMAK_STR("missing"));
+}
+
+/* Finds the question by its _meta: in the legacy era the key is not the handler's. */
+static kamak_status on_meta_input(kamak_client_input *in, void *user)
+{
+    for (size_t i = 0; i < META_ROUNDS; i++) {
+        if (meta_is(kamak_client_input_params(in), "example.com/ask", meta_rounds[i].key) &&
+            kamak_str_eq(kamak_client_input_method(in),
+                         kamak_str_from_cstr(meta_rounds[i].method))) {
+            *(unsigned *)user |= 1u << i;
+            return kamak_client_input_respond(in, kamak_str_from_cstr(meta_rounds[i].result));
+        }
+    }
+    return KAMAK_ERR_PROTOCOL;
+}
+
+UTEST(client_e2e, input_requests_carry_meta)
+{
+    for (int legacy = 0; legacy < 2; legacy++) {
+        kamak_server_options so = KAMAK_SERVER_OPTIONS_INIT;
+        so.info.name = KAMAK_STR("srv");
+        so.info.version = KAMAK_STR("1");
+        kamak_server *srv = NULL;
+        ASSERT_EQ(KAMAK_OK, kamak_server_create(&so, &srv));
+        kamak_tool_def t = KAMAK_TOOL_DEF_INIT;
+        t.name = KAMAK_STR("meta");
+        t.fn = h_meta;
+        ASSERT_EQ(KAMAK_OK, kamak_server_add_tool(srv, &t));
+        ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
+
+        unsigned seen = 0;
+        kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
+        ASSERT_EQ(KAMAK_OK, kamak_memory_transport_create(srv, false, &tr));
+        kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
+        o.info.name = KAMAK_STR("cli");
+        o.info.version = KAMAK_STR("1");
+        o.user = &seen;
+        o.on_elicit = on_meta_input;
+        o.elicit_url = true;
+        o.on_sample = on_meta_input;
+        o.on_roots = on_meta_input;
+        if (legacy != 0) {
+            o.versions = legacy_only;
+            o.version_count = 1;
+        }
+        kamak_client *c = NULL;
+        ASSERT_EQ(KAMAK_OK, kamak_client_create(&o, &tr, &c));
+        kamak_client_request *rq = NULL;
+        ASSERT_EQ(KAMAK_OK, kamak_client_call_tool(c, KAMAK_STR("meta"), KAMAK_STR(""), NULL, &rq));
+        EXPECT_EQ(KAMAK_OK, kamak_client_wait(rq));
+        EXPECT_TRUE(text_is(rq, "all"));
+        EXPECT_EQ((1u << META_ROUNDS) - 1u, seen);
+        kamak_client_request_free(rq);
+        kamak_client_destroy(c);
+        kamak_server_destroy(srv);
+    }
+}
+
 UTEST(client_e2e, dual_client_against_a_legacy_only_server)
 {
     kamak_server_options so = KAMAK_SERVER_OPTIONS_INIT;

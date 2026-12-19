@@ -8,6 +8,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
 
 ## [Unreleased]
 
+### Changed
+
+- `kamak_oauth_client_create()` checks `client_metadata_url` against the rules for Client
+  Identifier URLs in draft-ietf-oauth-client-id-metadata-document-03, which the draft of the next
+  MCP revision requires. `http` to a loopback host, a URL without a path or with the path `/`, and
+  `.` or `..` path segments now give `KAMAK_ERR_INVALID_ARGUMENT`; they were accepted before.
+
 ## [0.2.0] - 2026-12-15
 
 Adds streaming HTTP requests to any server, a parser for JSON that arrives in pieces, and a JSON

@@ -778,6 +778,48 @@ bool kamak__oauth_url_secure(const char *url)
     return url != NULL && url_secure(kamak_str_from_cstr(url), NULL, true);
 }
 
+/* "." or "..", with the dots also as %2E, which URL normalization decodes (RFC 3986 §6.2.2). */
+static bool dot_segment(kamak_str s)
+{
+    size_t dots = 0;
+    size_t i = 0;
+    while (i < s.len) {
+        if (s.ptr[i] == '.') {
+            i++;
+        } else if (s.len - i >= 3 && s.ptr[i] == '%' && s.ptr[i + 1] == '2' &&
+                   (s.ptr[i + 2] == 'E' || s.ptr[i + 2] == 'e')) {
+            i += 3;
+        } else {
+            return false;
+        }
+        dots++;
+    }
+    return dots == 1 || dots == 2;
+}
+
+/*
+ * A Client Identifier URL (draft-ietf-oauth-client-id-metadata-document-03
+ * §3): https even on loopback, a path other than "/", and no dot segments,
+ * userinfo or fragment. A query is only advised against, so it is accepted.
+ */
+static bool client_id_url_valid(const char *s)
+{
+    oc_url u;
+    if (!url_secure(kamak_str_from_cstr(s), &u, false) || u.path.len < 2) {
+        return false;
+    }
+    size_t start = 1; /* after the leading '/' */
+    for (size_t i = 1; i <= u.path.len; i++) {
+        if (i == u.path.len || u.path.ptr[i] == '/') {
+            if (dot_segment((kamak_str){u.path.ptr + start, i - start})) {
+                return false;
+            }
+            start = i + 1;
+        }
+    }
+    return true;
+}
+
 /*
  * A redirect URI the code may be sent to: https, http to a loopback host
  * (RFC 8252 §7.3), or a private-use scheme (§7.1). Plain http to any other
@@ -2032,8 +2074,7 @@ kamak_status kamak_oauth_client_create(const kamak_oauth_client_options *options
         return KAMAK_ERR_INVALID_ARGUMENT;
     }
     if (!redirect_uri_valid(o.redirect_uri) ||
-        (o.client_metadata_url != NULL &&
-         !url_secure(kamak_str_from_cstr(o.client_metadata_url), NULL, true))) {
+        (o.client_metadata_url != NULL && !client_id_url_valid(o.client_metadata_url))) {
         return KAMAK_ERR_INVALID_ARGUMENT;
     }
     for (size_t i = 0; i < o.credential_count; i++) {

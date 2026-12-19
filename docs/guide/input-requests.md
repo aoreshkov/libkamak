@@ -172,6 +172,15 @@ static kamak_status ask_to_sign_in(kamak_call *call)
 }
 ```
 
+### Metadata
+
+To attach `_meta` to an input request, put it in the parameters given to
+`kamak_call_request_input()`; `kamak_call_request_elicitation()` has no
+argument for it. The client finds it in `kamak_client_input_params()`, and can
+put a `_meta` of its own in the result it responds with, which the handler
+reads with `kamak_call_input_response()`. The 2026-07-28 schema does not list
+`_meta` on elicitations and their results; the draft of the next revision does.
+
 ### Sampling and roots (deprecated)
 
 `sampling/createMessage` and `roots/list` work the same way through
