@@ -49,6 +49,7 @@ Every non-experimental component of the two revisions, optional capabilities inc
 | Authorization: protected resource side (metadata, Bearer challenges, a verify callback); OAuth 2.1 client (discovery, PKCE, CIMD, Dynamic Client Registration, step-up, refresh) | done; independent review pending |
 | Deprecated features surfaced to users ([Tier 1 obligation](https://modelcontextprotocol.io/community/feature-lifecycle)) | done |
 | Tasks extension (`io.modelcontextprotocol/tasks`; not required for any tier) | done |
+| Extension points ([SEP-3371](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3371), accepted, not merged yet): extension registration and custom methods on the server | done; middleware waits for the SEP ([design](docs/design/extension-points.md)), the client side is not designed yet |
 
 ## Milestones
 
@@ -110,4 +111,5 @@ follows the adoption steps in [docs/PLAN.md](docs/PLAN.md) (§12, Next, item 6).
   validator in `kamak/schema.h` is there for applications to call.
 - A freestanding or RTOS build. The protocol core makes no OS calls, which CI checks, so a port
   stays possible.
-- MCP Apps and other optional extensions apart from Tasks.
+- MCP Apps and other optional extensions apart from Tasks. Applications can add their own
+  ([guide](docs/guide/extensions.md)).

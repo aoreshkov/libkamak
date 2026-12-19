@@ -32,16 +32,18 @@ chapters point out where the two differ.
    from the server that announces them to the client that listens.
 7. [Tasks](tasks.md): the Tasks extension, for tool calls that run longer
    than a request should.
-8. [Authorization](authorization.md): protecting an HTTP server with OAuth
+8. [Extensions](extensions.md): adding other extensions, with their own
+   requests and notifications.
+9. [Authorization](authorization.md): protecting an HTTP server with OAuth
    bearer tokens, and authorizing a client in the browser.
-9. [JSON](json.md): reading requests and results, building values, and values that arrive in pieces.
-10. [JSON Schema](schema.md): validating tool arguments and results
+10. [JSON](json.md): reading requests and results, building values, and values that arrive in pieces.
+11. [JSON Schema](schema.md): validating tool arguments and results
     against their schemas.
-11. [Server-sent events](sse.md): parsing an event stream that the
+12. [Server-sent events](sse.md): parsing an event stream that the
     application reads itself.
-12. [HTTP requests](http-requests.md): streaming requests to any HTTP API
+13. [HTTP requests](http-requests.md): streaming requests to any HTTP API
     on libcurl, driven from the application's loop.
-13. [Operating libkamak](operations.md): threads, memory and limits, scaling
+14. [Operating libkamak](operations.md): threads, memory and limits, scaling
     out, observability, deprecated protocol features, and versioning.
 
 Running an HTTP server in production has its own document:

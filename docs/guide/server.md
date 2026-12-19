@@ -454,6 +454,7 @@ should, or that should survive a dropped connection, is a candidate for a
 | `kamak_call_client_info()` | The client's self-reported name and version: for logs, never for decisions about security. |
 | `kamak_call_principal()`, `kamak_call_scopes()`, `kamak_call_has_scope()` | The authenticated caller and its scopes (see [Authorization](authorization.md)). |
 | `kamak_call_meta()` | The request's `_meta`, for extension keys. |
+| `kamak_call_client_extension()` | The settings the client declared for an extension (see [Extensions](extensions.md)). |
 | `kamak_call_trace_context()` | The OpenTelemetry trace context, to continue the caller's trace (see [Operating libkamak](operations.md#observability)). |
 
 To add a member to the result that has no setter, such as an extension's

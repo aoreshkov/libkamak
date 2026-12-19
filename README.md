@@ -43,6 +43,7 @@ Design goals (see [docs/PLAN.md](docs/PLAN.md)):
 | Client driven from an external event loop: `kamak_client_poll_fds` reports the descriptors (or Windows handles) and the next deadline | `kamak/client.h` | done (P6) |
 | Server-side SSE stream resumption for sessions: with `sse_replay_bytes`, response streams and the session's GET stream keep their latest events and replay them on `Last-Event-ID` | `kamak/http.h` | done (P6) |
 | Tasks extension (`io.modelcontextprotocol/tasks`): tools that run as tasks, `tasks/get`, `tasks/update`, `tasks/cancel`, input requests, TTL expiry, principal binding; the client follows tasks to their result; `notifications/tasks` | `kamak/server.h`, `kamak/client.h` | done (P6) |
+| Server extension points: registering extensions with their dependencies, and custom requests and notifications with JSON Schemas (two of the three parts of SEP-3371; no middleware yet) | `kamak/server.h` | done |
 
 Conformance with the [MCP conformance suite](https://github.com/modelcontextprotocol/conformance)
 (`tests/conformance/`, CI jobs `conformance` and `conformance-client`):

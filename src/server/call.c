@@ -199,6 +199,40 @@ static kamak_status finish_meta(kamak_call *call, kamak_json_mut *res)
     return kamak_json_mut_obj_put(b, res, KAMAK_STR("_meta"), meta);
 }
 
+/* Whether the handler's custom result matches the method's schema. */
+static kamak_status check_result(kamak_call *call, kamak_json_mut *res)
+{
+    const kamak__custom *m = call->custom;
+    if (m->result_schema == NULL) {
+        return KAMAK_OK;
+    }
+    kamak_json_doc *doc = NULL;
+    KAMAK__TRY(kamak__json_freeze(call->b, res, call->srv->alloc, &doc));
+    const kamak_json *value = kamak_json_doc_root(doc);
+    kamak_json_doc *own = NULL;
+    kamak_status st = KAMAK_OK;
+    if (kamak_json_obj_get(value, KAMAK_STR("_meta")) != NULL) {
+        st = kamak__json_without(value, KAMAK_STR("_meta"), call->srv->alloc, &own);
+        value = kamak_json_doc_root(own);
+    }
+    if (st == KAMAK_OK) {
+        kamak__buf msg;
+        kamak__buf_init(&msg, call->srv->alloc, 0);
+        st = kamak__schema_check(m->result_schema, value, KAMAK_STR("result"), &msg);
+        if (st == KAMAK_ERR_SCHEMA_VIOLATION) {
+            const kamak_str parts[] = {KAMAK_STR("the result of "),
+                                       m->name,
+                                       KAMAK_STR(" does not match its schema:"),
+                                       {msg.data, msg.len}};
+            kamak__server_warn(call->srv, parts, KAMAK__ARRAY_LEN(parts));
+        }
+        kamak__buf_dispose(&msg);
+    }
+    kamak_json_doc_free(own);
+    kamak_json_doc_free(doc);
+    return st;
+}
+
 /* Builds the success result for the call's kind. */
 static kamak_status build_complete(kamak_call *call, kamak_json_mut **out)
 {
@@ -257,6 +291,12 @@ static kamak_status build_complete(kamak_call *call, kamak_json_mut **out)
         KAMAK__TRY(kamak_json_mut_obj_put(b, res, KAMAK_STR("completion"), c));
         break;
     }
+    case KAMAK_CALL_CUSTOM:
+        if (call->has_cache) {
+            KAMAK__TRY(put_cache(b, res, call->cache));
+        }
+        KAMAK__TRY(check_result(call, res));
+        break;
     default:
         return KAMAK_ERR_INTERNAL;
     }
@@ -270,10 +310,16 @@ static kamak_status build_complete(kamak_call *call, kamak_json_mut **out)
     return KAMAK_OK;
 }
 
+/* The protocol lets these requests alone answer with an InputRequiredResult. */
+static bool may_ask(const kamak_call *call)
+{
+    return call->kind == KAMAK_CALL_TOOL || call->kind == KAMAK_CALL_RESOURCE ||
+           call->kind == KAMAK_CALL_PROMPT;
+}
+
 static kamak_status build_input_required(kamak_call *call, kamak_json_mut **out)
 {
-    if (call->kind == KAMAK_CALL_COMPLETION ||
-        (call->input_request_count == 0 && !call->has_new_state)) {
+    if (!may_ask(call) || (call->input_request_count == 0 && !call->has_new_state)) {
         return KAMAK_ERR_PROTOCOL; /* misuse: reported as an internal error */
     }
     kamak_json_builder *b = call->b;
@@ -387,7 +433,7 @@ void kamak__call_finish(kamak_call *call, kamak_status status)
         return;
     }
     const kamak_allocator *alloc = call->srv->alloc;
-    if (kamak__atomic_load(&call->cancelled) == 0) {
+    if (kamak__atomic_load(&call->cancelled) == 0 && call->kind != KAMAK_CALL_NOTIFICATION) {
         unsigned flags = KAMAK_SINK_FINAL;
         kamak_json_mut *msg = build_response(call, status, &flags);
         if (msg == NULL || kamak_json_builder_status(call->b) != KAMAK_OK) {
@@ -505,6 +551,15 @@ bool kamak_call_trace_context(const kamak_call *call, kamak_trace_context *out)
     return out->traceparent.len != 0;
 }
 
+const kamak_json *kamak_call_client_extension(const kamak_call *call, kamak_str id)
+{
+    const kamak_json *x =
+        call != NULL
+            ? kamak_json_obj_get(kamak_json_obj_get(call->caps, KAMAK_STR("extensions")), id)
+            : NULL;
+    return kamak_json_type_of(x) == KAMAK_JSON_OBJECT ? x : NULL;
+}
+
 bool kamak_call_client_has(const kamak_call *call, unsigned caps)
 {
     return call != NULL && (call->caps_bits & caps) == caps;
@@ -602,6 +657,22 @@ kamak_json_builder *kamak_call_builder(kamak_call *call)
 /* Notifications                                                             */
 /* ------------------------------------------------------------------------- */
 
+/* Sends a notification whose params were built in b with status st, and frees b. Its own builder
+   keeps a long stream of notifications from growing the call's. */
+static kamak_status send_notification(const kamak_call *call, kamak_json_builder *b,
+                                      kamak_status st, kamak_str method, kamak_json_mut *params)
+{
+    if (st == KAMAK_OK) {
+        kamak_json_mut *msg = kamak__rpc_notification(b, method, params);
+        st = kamak_json_builder_status(b);
+        if (st == KAMAK_OK) {
+            kamak__send_and_free(&call->sink, b, msg, 0, call->srv->alloc);
+        }
+    }
+    kamak_json_builder_free(b);
+    return st;
+}
+
 kamak_status kamak_call_progress(kamak_call *call, double progress, double total, kamak_str message)
 {
     if (call == NULL || progress != progress || total != total || !kamak_utf8_valid(message)) {
@@ -615,25 +686,63 @@ kamak_status kamak_call_progress(kamak_call *call, double progress, double total
     }
     call->any_progress = true;
     call->last_progress = progress;
-    kamak_json_builder *b = call->b;
+    kamak_json_builder *b = NULL;
+    KAMAK__TRY(kamak_json_builder_create(call->srv->alloc, &b));
     kamak_json_mut *params = kamak_json_mut_object(b);
-    KAMAK__TRY(kamak_json_mut_obj_put(b, params, KAMAK_STR("progressToken"),
-                                      kamak_json_mut_copy(b, call->progress_token)));
-    KAMAK__TRY(kamak_json_mut_obj_put(b, params, KAMAK_STR("progress"),
-                                      kamak_json_mut_double(b, progress)));
-    if (total >= 0) {
-        KAMAK__TRY(
-            kamak_json_mut_obj_put(b, params, KAMAK_STR("total"), kamak_json_mut_double(b, total)));
+    kamak_status st = kamak_json_mut_obj_put(b, params, KAMAK_STR("progressToken"),
+                                             kamak_json_mut_copy(b, call->progress_token));
+    if (st == KAMAK_OK) {
+        st = kamak_json_mut_obj_put(b, params, KAMAK_STR("progress"),
+                                    kamak_json_mut_double(b, progress));
     }
-    if (message.len != 0) {
-        KAMAK__TRY(kamak_json_mut_obj_put(b, params, KAMAK_STR("message"),
-                                          kamak_json_mut_string(b, message)));
+    if (st == KAMAK_OK && total >= 0) {
+        st = kamak_json_mut_obj_put(b, params, KAMAK_STR("total"), kamak_json_mut_double(b, total));
     }
-    kamak_json_mut *msg =
-        kamak__rpc_notification(b, KAMAK_STR(KAMAK_NOTIFICATION_PROGRESS), params);
-    KAMAK__TRY(kamak_json_builder_status(b));
-    kamak__send_and_free(&call->sink, b, msg, 0, call->srv->alloc);
-    return KAMAK_OK;
+    if (st == KAMAK_OK && message.len != 0) {
+        st = kamak_json_mut_obj_put(b, params, KAMAK_STR("message"),
+                                    kamak_json_mut_string(b, message));
+    }
+    return send_notification(call, b, st, KAMAK_STR(KAMAK_NOTIFICATION_PROGRESS), params);
+}
+
+kamak_status kamak_call_notify(kamak_call *call, kamak_str method, kamak_str params)
+{
+    if (call == NULL || call->kind == KAMAK_CALL_NOTIFICATION ||
+        (method.ptr == NULL && method.len != 0) || (params.ptr == NULL && params.len != 0)) {
+        return KAMAK_ERR_INVALID_ARGUMENT;
+    }
+    if (call->legacy) {
+        return KAMAK_ERR_UNSUPPORTED;
+    }
+    const kamak__custom *m = kamak__custom_find(call->srv, method);
+    if (m == NULL || m->kind != KAMAK_METHOD_NOTIFICATION) {
+        return KAMAK_ERR_NOT_FOUND;
+    }
+    const kamak_allocator *alloc = call->srv->alloc;
+    kamak_json_doc *doc = NULL;
+    if (params.len != 0) {
+        KAMAK__TRY(kamak_json_parse(params.ptr, params.len, NULL, alloc, &doc, NULL));
+    }
+    const kamak_json *value = kamak_json_doc_root(doc);
+    kamak_status st = KAMAK_OK;
+    if (doc != NULL && kamak_json_type_of(value) != KAMAK_JSON_OBJECT) {
+        st = KAMAK_ERR_TYPE_MISMATCH;
+    } else {
+        kamak__buf problems;
+        kamak__buf_init(&problems, alloc, 0);
+        st = kamak__params_check(call->srv, m->params_schema, value, &problems);
+        kamak__buf_dispose(&problems);
+    }
+    if (st == KAMAK_OK && call_live(call)) {
+        kamak_json_builder *b = NULL;
+        st = kamak_json_builder_create(alloc, &b);
+        if (st == KAMAK_OK) {
+            st = send_notification(call, b, KAMAK_OK, m->name,
+                                   doc != NULL ? kamak_json_mut_copy(b, value) : NULL);
+        }
+    }
+    kamak_json_doc_free(doc);
+    return st;
 }
 
 bool kamak_call_log_enabled(const kamak_call *call, kamak_log_level level)
@@ -772,12 +881,15 @@ kamak_status kamak_call_add_resource_blob(kamak_call *call, kamak_str uri, kamak
 
 kamak_status kamak_call_set_cache(kamak_call *call, kamak_cache_hint hint)
 {
-    KAMAK__TRY(need_kind(call, KAMAK_CALL_RESOURCE));
+    if (call == NULL || (call->kind != KAMAK_CALL_RESOURCE && call->kind != KAMAK_CALL_CUSTOM)) {
+        return KAMAK_ERR_INVALID_ARGUMENT;
+    }
     if (hint.ttl_ms < 0 ||
         (hint.scope != KAMAK_CACHE_PRIVATE && hint.scope != KAMAK_CACHE_PUBLIC)) {
         return KAMAK_ERR_INVALID_ARGUMENT;
     }
     call->cache = hint;
+    call->has_cache = true;
     return KAMAK_OK;
 }
 
@@ -833,15 +945,17 @@ kamak_status kamak_call_set_completion_total(kamak_call *call, int64_t total, bo
     return KAMAK_OK;
 }
 
+static const char *const common_owned[] = {"resultType", "inputRequests", "requestState"};
+static const char *const custom_owned[] = {"ttlMs", "cacheScope"};
+
 static bool engine_owned_key(kamak_call_kind kind, kamak_str key)
 {
-    static const char *const common[] = {"resultType", "inputRequests", "requestState"};
     static const char *const tool[] = {"content", "structuredContent", "isError"};
     static const char *const resource[] = {"contents", "ttlMs", "cacheScope"};
     static const char *const prompt[] = {"messages", "description"};
     static const char *const completion[] = {"completion"};
-    for (size_t i = 0; i < KAMAK__ARRAY_LEN(common); i++) {
-        if (kamak_str_eq(key, kamak_str_from_cstr(common[i]))) {
+    for (size_t i = 0; i < KAMAK__ARRAY_LEN(common_owned); i++) {
+        if (kamak_str_eq(key, kamak_str_from_cstr(common_owned[i]))) {
             return true;
         }
     }
@@ -863,6 +977,10 @@ static bool engine_owned_key(kamak_call_kind kind, kamak_str key)
     case KAMAK_CALL_COMPLETION:
         set = completion;
         n = KAMAK__ARRAY_LEN(completion);
+        break;
+    case KAMAK_CALL_CUSTOM:
+        set = custom_owned;
+        n = KAMAK__ARRAY_LEN(custom_owned);
         break;
     default:
         break;
@@ -886,6 +1004,31 @@ kamak_status kamak_call_set_result_field(kamak_call *call, kamak_str key, kamak_
         return KAMAK_ERR_TYPE_MISMATCH;
     }
     return kamak_json_mut_obj_put(call->b, result_object(call), key, value);
+}
+
+kamak_status kamak_call_set_result(kamak_call *call, kamak_json_mut *object)
+{
+    KAMAK__TRY(need_kind(call, KAMAK_CALL_CUSTOM));
+    if (kamak_json_mut_type_of(object) != KAMAK_JSON_OBJECT) {
+        kamak_status st = object == NULL ? kamak_json_builder_status(call->b) : KAMAK_OK;
+        return st != KAMAK_OK ? st : KAMAK_ERR_TYPE_MISMATCH;
+    }
+    for (size_t i = 0; i < KAMAK__ARRAY_LEN(common_owned); i++) {
+        if (kamak_json_mut_obj_get(object, kamak_str_from_cstr(common_owned[i])) != NULL) {
+            return KAMAK_ERR_INVALID_ARGUMENT;
+        }
+    }
+    for (size_t i = 0; i < KAMAK__ARRAY_LEN(custom_owned); i++) {
+        if (kamak_json_mut_obj_get(object, kamak_str_from_cstr(custom_owned[i])) != NULL) {
+            return KAMAK_ERR_INVALID_ARGUMENT;
+        }
+    }
+    const kamak_json_mut *meta = kamak_json_mut_obj_get(object, KAMAK_STR("_meta"));
+    if (meta != NULL && kamak_json_mut_type_of(meta) != KAMAK_JSON_OBJECT) {
+        return KAMAK_ERR_TYPE_MISMATCH;
+    }
+    call->result = object;
+    return KAMAK_OK;
 }
 
 kamak_status kamak_call_fail(kamak_call *call, int64_t code, kamak_str message,
@@ -970,6 +1113,23 @@ kamak_status kamak_call_require(kamak_call *call, unsigned caps)
     return KAMAK_ERR_UNSUPPORTED;
 }
 
+kamak_status kamak_call_require_extension(kamak_call *call, kamak_str id)
+{
+    if (call == NULL || id.ptr == NULL || id.len == 0 || !kamak_utf8_valid(id)) {
+        return KAMAK_ERR_INVALID_ARGUMENT;
+    }
+    if (kamak_call_client_extension(call, id) != NULL) {
+        return KAMAK_OK;
+    }
+    kamak_json_builder *b = call->b;
+    if (call->missing_caps == NULL) {
+        call->missing_caps = kamak_json_mut_object(b);
+    }
+    (void)child_object(b, child_object(b, call->missing_caps, KAMAK_STR("extensions")), id);
+    KAMAK__TRY(kamak_json_builder_status(b));
+    return KAMAK_ERR_UNSUPPORTED;
+}
+
 const kamak_json *kamak_call_input_response(const kamak_call *call, kamak_str key)
 {
     return call != NULL ? kamak_json_obj_get(call->input_responses, key) : NULL;
@@ -1003,8 +1163,7 @@ static void report_input_deprecations(kamak_server *srv, unsigned need, kamak_js
 kamak_status kamak_call_request_input(kamak_call *call, kamak_str key, kamak_str method,
                                       kamak_json_mut *params)
 {
-    if (call == NULL || call->kind == KAMAK_CALL_COMPLETION || key.len == 0 ||
-        !kamak_utf8_valid(key)) {
+    if (call == NULL || !may_ask(call) || key.len == 0 || !kamak_utf8_valid(key)) {
         return KAMAK_ERR_INVALID_ARGUMENT;
     }
     unsigned need;
@@ -1077,7 +1236,7 @@ kamak_status kamak_call_request_elicitation(kamak_call *call, kamak_str key, kam
 
 kamak_status kamak_call_set_state(kamak_call *call, const void *data, size_t len)
 {
-    if (call == NULL || (data == NULL && len != 0) || call->kind == KAMAK_CALL_COMPLETION) {
+    if (call == NULL || (data == NULL && len != 0) || !may_ask(call)) {
         return KAMAK_ERR_INVALID_ARGUMENT;
     }
     if (call->new_state.max != 0 && len > call->new_state.max) {

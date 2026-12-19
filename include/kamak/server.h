@@ -12,8 +12,8 @@
  *
  * Lifecycle:
  *  1. kamak_server_create() with ::kamak_server_options.
- *  2. Register tools, resources, resource templates, prompts and an optional
- *     completion handler.
+ *  2. Register tools, resources, resource templates, prompts, an optional
+ *     completion handler, and extensions with their own methods.
  *  3. kamak_server_start().
  *  4. kamak_server_dispatch() from any number of threads at once. Tools,
  *     resources, templates and prompts may still be added or removed; each
@@ -52,6 +52,9 @@ typedef struct kamak_conn kamak_conn;
 typedef struct kamak_session kamak_session;
 /** One request being handled: what the handler reads and where it builds the result. */
 typedef struct kamak_call kamak_call;
+
+/** A diagnostic for the application's log, such as an extension that cannot run. */
+typedef void (*kamak_server_warning_fn)(void *user, kamak_str message);
 
 /* ------------------------------------------------------------------------- */
 /* Options                                                                   */
@@ -190,6 +193,15 @@ typedef struct kamak_server_options {
      * validator does not implement, such as `pattern`, fails the registration.
      */
     const kamak_schema_options *tool_schema_options;
+    /**
+     * Receives diagnostics: an extension whose setup failed or whose
+     * dependency is missing, and a custom method's result that does not match
+     * its schema. The message is valid during the call only. May run on any
+     * thread that calls into the server; must not call back into it. NULL:
+     * not reported.
+     */
+    kamak_server_warning_fn on_warning;
+    void *warning_user; /**< Passed to @ref on_warning. */
 } kamak_server_options;
 
 /** Initializes an ::kamak_server_options with its defaults. */
@@ -224,6 +236,8 @@ typedef struct kamak_server_options {
        NULL,                                                                                       \
        NULL,                                                                                       \
        false,                                                                                      \
+       NULL,                                                                                       \
+       NULL,                                                                                       \
        NULL}
 #else
 /* Designated, so that the deprecated `logging` member is not named. */
@@ -247,7 +261,13 @@ KAMAK_NODISCARD KAMAK_API kamak_status kamak_server_create(const kamak_server_op
 /** Destroys the server. Every dispatched request must have completed. NULL is a no-op. */
 KAMAK_API void kamak_server_destroy(kamak_server *srv);
 
-/** Starts serving. Required before kamak_server_dispatch(). */
+/**
+ * Starts serving. Required before kamak_server_dispatch(). Fails if an
+ * extension cannot run (see kamak_server_add_extension()): with the status its
+ * setup returned, or with #KAMAK_ERR_NOT_FOUND if something it depends on is
+ * missing. After the latter, the application may add what is missing and start
+ * again. #KAMAK_ERR_INVALID_ARGUMENT if the server has started already.
+ */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_server_start(kamak_server *srv);
 
 /* ------------------------------------------------------------------------- */
@@ -430,6 +450,140 @@ kamak_server_remove_resource_template(kamak_server *srv, kamak_str uri_template)
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_server_remove_prompt(kamak_server *srv,
                                                                   kamak_str name);
 /** @} */
+
+/* ------------------------------------------------------------------------- */
+/* Extensions and custom methods                                             */
+/* ------------------------------------------------------------------------- */
+
+/*
+ * An extension adds capabilities and methods of its own to the protocol. It is
+ * declared in `capabilities.extensions` and negotiated per request, so it
+ * exists in the stateless revisions only: a session of an earlier revision
+ * neither sees the declaration nor reaches the methods (`-32601`).
+ *
+ * The functions of this section are called before kamak_server_start(), from
+ * one thread at a time. Afterwards the extensions and methods are fixed, and
+ * adding one fails with #KAMAK_ERR_INVALID_ARGUMENT.
+ */
+
+/** Features of the server that an extension can depend on, as bits. */
+typedef enum kamak_server_feature {
+    KAMAK_FEATURE_TOOLS = 1u << 0,      /**< The server declares `tools`. */
+    KAMAK_FEATURE_PROMPTS = 1u << 1,    /**< The server declares `prompts`. */
+    KAMAK_FEATURE_RESOURCES = 1u << 2,  /**< The server declares `resources`. */
+    KAMAK_FEATURE_COMPLETION = 1u << 3, /**< kamak_server_set_completion() was called. */
+    KAMAK_FEATURE_TASKS = 1u << 4       /**< kamak_server_options.tasks is set. */
+} kamak_server_feature;
+
+/** An extension of the server. Strings and arrays are copied when it is added. */
+typedef struct kamak_extension_def {
+    uint32_t struct_size; /**< sizeof(kamak_extension_def); set by the INIT macro. */
+    /**
+     * Required, unique: `prefix/name`, such as `com.example/search`, with the
+     * syntax of `_meta` keys. The prefix is a domain of the extension's
+     * author, reversed.
+     */
+    kamak_str id;
+    /** JSON object declared as `capabilities.extensions[id]`. Empty: `{}`. */
+    kamak_str settings;
+    unsigned needs;              /**< ::kamak_server_feature bits that must be on at start. */
+    const kamak_str *depends_on; /**< Ids of extensions that must be registered at start. */
+    size_t depends_on_count;     /**< Number of entries in @ref depends_on. */
+    /**
+     * Registers what the extension consists of: methods, tools, resources and
+     * so on. Runs inside kamak_server_add_extension(). NULL: nothing, or the
+     * caller does it separately.
+     */
+    kamak_status (*setup)(kamak_server *srv, void *user);
+    /**
+     * Frees @ref user. Runs in kamak_server_destroy(), in reverse order of
+     * registration, if adding the extension succeeded. Optional.
+     */
+    void (*destroy)(void *user);
+    void *user; /**< Passed to @ref setup and @ref destroy. */
+} kamak_extension_def;
+
+/** Initializes an ::kamak_extension_def with its defaults. */
+#define KAMAK_EXTENSION_DEF_INIT KAMAK_STRUCT_INIT(kamak_extension_def)
+
+/**
+ * Adds an extension and runs its setup.
+ *
+ * What it depends on is checked by kamak_server_start(), so it may be added
+ * later than the extension. If the setup fails, its status is returned and the
+ * server cannot be started any more, so it never runs with half an extension.
+ * @return #KAMAK_ERR_DUPLICATE_KEY if the id is taken, also by an extension
+ * the library implements (#KAMAK_EXTENSION_TASKS), enabled or not.
+ */
+KAMAK_NODISCARD KAMAK_API kamak_status kamak_server_add_extension(kamak_server *srv,
+                                                                  const kamak_extension_def *def);
+/** True if the extension @p id is registered, or is #KAMAK_EXTENSION_TASKS and enabled. */
+KAMAK_API bool kamak_server_has_extension(const kamak_server *srv, kamak_str id);
+
+/** What a custom method is. */
+typedef enum kamak_method_kind {
+    KAMAK_METHOD_REQUEST = 1,     /**< A request from the client, answered with a result. */
+    KAMAK_METHOD_NOTIFICATION = 2 /**< A notification, in either direction. */
+} kamak_method_kind;
+
+/**
+ * A custom method. Strings are copied and schemas compiled when it is added.
+ *
+ * The schemas describe the method's own members. `_meta`, which every message
+ * may have, and a result's `resultType` are left out of the value checked, so
+ * a schema with `additionalProperties: false` need not name them. Absent
+ * params are checked as an empty object.
+ */
+typedef struct kamak_method_def {
+    uint32_t struct_size;   /**< sizeof(kamak_method_def); set by the INIT macro. */
+    kamak_method_kind kind; /**< Required. */
+    /**
+     * Required: visible ASCII characters, such as `com.example/search`. A name
+     * the protocol uses, in any revision and either direction, is refused.
+     */
+    kamak_str name;
+    kamak_str extension;     /**< Id of the extension it belongs to. Empty: the application. */
+    kamak_str params_schema; /**< JSON Schema of the params. Empty: not checked. */
+    kamak_str result_schema; /**< Requests: JSON Schema of the result. Empty: not checked. */
+    /** How the schemas are compiled, as kamak_schema_compile() does. NULL: the defaults. */
+    const kamak_schema_options *schema_options;
+    /**
+     * Requests: refuse with `-32021` a client that did not declare
+     * @ref extension in the request's capabilities.
+     */
+    bool require_client;
+    kamak_handler_fn fn; /**< Runs each one received. NULL: a notification that is only sent. */
+    void *user;          /**< Passed to @ref fn. */
+} kamak_method_def;
+
+/** Initializes an ::kamak_method_def with its defaults. */
+#define KAMAK_METHOD_DEF_INIT KAMAK_STRUCT_INIT(kamak_method_def)
+
+/**
+ * Adds a custom method.
+ *
+ * A request runs its handler like a tool call does, with a call of kind
+ * #KAMAK_CALL_CUSTOM: it may defer, report progress, fail, and it builds its
+ * result with kamak_call_set_result() or kamak_call_set_result_field(). It
+ * cannot ask the client for input: the protocol allows #KAMAK_INPUT_REQUIRED
+ * for tools, resources and prompts only. Params that do not match their schema
+ * are answered with `-32602`, a result that does not with `-32603`.
+ *
+ * A notification received runs its handler with a call of kind
+ * #KAMAK_CALL_NOTIFICATION. Nothing is ever sent back, its status is ignored,
+ * and params that do not match the schema drop it. The client need not send
+ * its version, capabilities or info with it, so those may be absent. The
+ * handler may defer too; over HTTP the notification is acknowledged once the
+ * call completes.
+ * @return
+ * - #KAMAK_ERR_DUPLICATE_KEY: the name is registered, as either kind, or is
+ *   one of the protocol's;
+ * - #KAMAK_ERR_NOT_FOUND: kamak_method_def::extension is not registered;
+ * - the status of kamak_json_parse() or kamak_schema_compile() for a schema;
+ * - #KAMAK_ERR_INVALID_ARGUMENT.
+ */
+KAMAK_NODISCARD KAMAK_API kamak_status kamak_server_add_method(kamak_server *srv,
+                                                               const kamak_method_def *def);
 
 /* ------------------------------------------------------------------------- */
 /* Dispatch                                                                  */
@@ -660,18 +814,20 @@ KAMAK_API size_t kamak_server_task_count(kamak_server *srv);
 
 /** What a call answers. */
 typedef enum kamak_call_kind {
-    KAMAK_CALL_NONE = 0,      /**< Not a call (a NULL argument). */
-    KAMAK_CALL_TOOL = 1,      /**< `tools/call` */
-    KAMAK_CALL_RESOURCE = 2,  /**< `resources/read` */
-    KAMAK_CALL_PROMPT = 3,    /**< `prompts/get` */
-    KAMAK_CALL_COMPLETION = 4 /**< `completion/complete` */
+    KAMAK_CALL_NONE = 0,        /**< Not a call (a NULL argument). */
+    KAMAK_CALL_TOOL = 1,        /**< `tools/call` */
+    KAMAK_CALL_RESOURCE = 2,    /**< `resources/read` */
+    KAMAK_CALL_PROMPT = 3,      /**< `prompts/get` */
+    KAMAK_CALL_COMPLETION = 4,  /**< `completion/complete` */
+    KAMAK_CALL_CUSTOM = 5,      /**< A custom request (kamak_server_add_method()). */
+    KAMAK_CALL_NOTIFICATION = 6 /**< A custom notification: nothing is answered. */
 } kamak_call_kind;
 
 /** What @p call answers. */
 KAMAK_API kamak_call_kind kamak_call_get_kind(const kamak_call *call);
 /**
  * Tool or prompt name; resource URI. For a completion, the referenced prompt
- * name or resource template URI.
+ * name or resource template URI. For a custom method, its name.
  */
 KAMAK_API kamak_str kamak_call_name(const kamak_call *call);
 /**
@@ -689,6 +845,11 @@ KAMAK_API const kamak_json *kamak_call_client_capabilities(const kamak_call *cal
 KAMAK_API const kamak_json *kamak_call_client_info(const kamak_call *call);
 /** True if the client declared every capability in @p caps (::kamak_client_cap bits). */
 KAMAK_API bool kamak_call_client_has(const kamak_call *call, unsigned caps);
+/**
+ * The settings object the client declared for extension @p id in this
+ * request's capabilities, or NULL if it did not declare it.
+ */
+KAMAK_API const kamak_json *kamak_call_client_extension(const kamak_call *call, kamak_str id);
 /** The authenticated caller (::kamak_inbound.principal). Empty: none. */
 KAMAK_API kamak_str kamak_call_principal(const kamak_call *call);
 /** The scopes granted to the caller, space-separated. Empty without authorization. */
@@ -737,6 +898,22 @@ KAMAK_API kamak_json_builder *kamak_call_builder(kamak_call *call);
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_progress(kamak_call *call, double progress,
                                                            double total, kamak_str message);
 
+/**
+ * Sends a custom notification on the stream of the current request. @p method
+ * was registered with kamak_server_add_method(), else #KAMAK_ERR_NOT_FOUND.
+ * @p params is a JSON object as text, or empty for none; it is checked against
+ * the method's `params_schema` (#KAMAK_ERR_SCHEMA_VIOLATION). Like progress, it
+ * is not sent once the request is cancelled or answered, or for a task.
+ *
+ * Nothing of it stays in the call's memory, so a deferred request can keep a
+ * stream open for any time. Check kamak_call_client_extension() first if the
+ * client may not know the extension. #KAMAK_ERR_UNSUPPORTED in a session of an
+ * earlier revision, #KAMAK_ERR_INVALID_ARGUMENT in the handler of a
+ * notification, which has no stream.
+ */
+KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_notify(kamak_call *call, kamak_str method,
+                                                         kamak_str params);
+
 /* Logging is a deprecated feature; these keep working during the deprecation window. */
 /** True if a message at @p level would be sent (logging on, level requested). */
 KAMAK_DEPRECATED(KAMAK__MSG_LOGGING)
@@ -778,7 +955,10 @@ KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_add_resource_text(kamak_call *
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_add_resource_blob(kamak_call *call, kamak_str uri,
                                                                     kamak_str mime_type,
                                                                     const void *data, size_t len);
-/** Overrides the cache hint of this read. */
+/**
+ * Overrides the cache hint of this read. For a custom request, adds the hint
+ * (`ttlMs` and `cacheScope`) to the result, which otherwise has none.
+ */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_set_cache(kamak_call *call,
                                                             kamak_cache_hint hint);
 
@@ -800,6 +980,16 @@ KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_add_completion(kamak_call *cal
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_set_completion_total(kamak_call *call,
                                                                        int64_t total,
                                                                        bool has_more);
+
+/* Custom requests. */
+/**
+ * Sets the whole result: @p object is a JSON object from kamak_call_builder().
+ * Replaces members set earlier. Refused like kamak_call_set_result_field() if
+ * it has a member the engine owns. Custom requests only; a result never set is
+ * an empty object.
+ */
+KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_set_result(kamak_call *call,
+                                                             kamak_json_mut *object);
 
 /**
  * Sets an extra member of the result object (for fields without a dedicated
@@ -823,6 +1013,8 @@ KAMAK_API kamak_status kamak_call_fail(kamak_call *call, int64_t code, kamak_str
  * session) and returns #KAMAK_ERR_UNSUPPORTED.
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_require(kamak_call *call, unsigned caps);
+/** The same for extension @p id: the client must have declared it. */
+KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_require_extension(kamak_call *call, kamak_str id);
 
 /* ------------------------------------------------------------------------- */
 /* Calls: multi round-trip requests                                           */

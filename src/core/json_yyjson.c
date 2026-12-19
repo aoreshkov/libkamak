@@ -1052,6 +1052,33 @@ kamak_status kamak_json_mut_obj_put(kamak_json_builder *b, kamak_json_mut *obj, 
     return KAMAK_OK;
 }
 
+kamak_status kamak__json_without(const kamak_json *obj, kamak_str key, const kamak_allocator *alloc,
+                                 kamak_json_doc **out)
+{
+    kamak_json_builder *b = NULL;
+    KAMAK__TRY(kamak_json_builder_create(alloc, &b));
+    kamak_json_mut *copy = kamak_json_mut_copy(b, obj);
+    kamak_status st = kamak_json_builder_status(b);
+    if (st == KAMAK_OK) {
+        (void)yyjson_mut_obj_remove_keyn(MV(copy), key.ptr, key.len);
+        char *text = NULL;
+        size_t len = 0;
+        st = kamak_json_mut_write(b, copy, alloc, &text, &len);
+        if (st == KAMAK_OK) {
+            kamak_json_limits lim = KAMAK_JSON_LIMITS_INIT;
+            lim.max_input_bytes = SIZE_MAX / 2;
+            lim.max_string_bytes = SIZE_MAX / 2;
+            lim.max_container_items = SIZE_MAX / 2;
+            lim.max_depth = 512;
+            lim.allow_duplicate_keys = true; /* obj was accepted as it is */
+            st = kamak_json_parse(text, len, &lim, alloc, out, NULL);
+            kamak_free(alloc, text);
+        }
+    }
+    kamak_json_builder_free(b);
+    return st;
+}
+
 kamak_status kamak_json_mut_arr_push(kamak_json_builder *b, kamak_json_mut *arr,
                                      kamak_json_mut *value)
 {

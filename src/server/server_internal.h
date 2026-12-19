@@ -64,6 +64,33 @@ typedef struct kamak__registry {
     const kamak__entry **sorted; /* by key; NULL until the catalog is published */
 } kamak__registry;
 
+/* A registered extension, in srv->arena. Immutable once the server has started. */
+typedef struct kamak__ext {
+    struct kamak__ext *next; /* registration order */
+    struct kamak__ext *prev;
+    kamak_str id;
+    kamak_json_doc *settings; /* NULL: {} */
+    unsigned needs;
+    kamak_str *depends_on;
+    size_t depends_on_count;
+    void (*destroy)(void *user);
+    void *user;
+    bool failed; /* its setup failed: the server cannot start, and user is the caller's */
+} kamak__ext;
+
+/* A registered custom method, likewise. */
+typedef struct kamak__custom {
+    struct kamak__custom *next;
+    kamak_str name;
+    kamak_str extension; /* empty: the application's */
+    kamak_method_kind kind;
+    bool require_client;
+    kamak_schema *params_schema; /* NULL: not checked */
+    kamak_schema *result_schema;
+    kamak_handler_fn fn; /* NULL: a notification that is only sent */
+    void *user;
+} kamak__custom;
+
 /* A snapshot of everything a client can list. Readers hold a reference for the
    duration of a request; a change after start publishes a new catalog. */
 typedef struct kamak__catalog {
@@ -158,7 +185,13 @@ struct kamak_server {
     size_t task_count;
     kamak__atomic deprecations;       /* kamak_deprecation bits already reported */
     kamak_schema_options schema_opts; /* opts.tool_schema_options points here */
-    kamak_json_doc *empty_args;       /* `{}`, checked for a tools/call without arguments */
+    kamak_json_doc *empty_args;       /* `{}`, checked for absent arguments or params */
+    /* Extensions and custom methods: fixed once started, then read without a lock. */
+    kamak__ext *exts;
+    kamak__ext *last_ext;
+    kamak__custom *customs;
+    unsigned setups;           /* extension setups running: no start from inside one */
+    kamak_status setup_status; /* the first failed setup's; start returns it */
 };
 
 struct kamak_conn {
@@ -251,6 +284,7 @@ struct kamak_call {
     char *principal_buf;     /* owned copy of both, or NULL */
     kamak__catalog *catalog; /* reference held for the call's lifetime */
     const kamak__entry *entry;
+    const kamak__custom *custom; /* custom requests and notifications */
 
     kamak_json_builder *b;
     /* result under construction */
@@ -297,6 +331,7 @@ struct kamak_call {
     bool any_progress;
     bool ref_is_prompt; /* completion */
     bool legacy;        /* in a session of a session-based revision */
+    bool has_cache;     /* kamak_call_set_cache() was called */
 };
 
 /* registry.c */
@@ -311,6 +346,26 @@ KAMAK__HIDDEN bool kamak__catalog_has_resources(const kamak_server *srv, const k
 KAMAK__HIDDEN bool kamak__catalog_has_prompts(const kamak_server *srv, const kamak__catalog *c);
 KAMAK__HIDDEN kamak_status kamak__json_freeze(const kamak_json_builder *b, const kamak_json_mut *v,
                                               const kamak_allocator *alloc, kamak_json_doc **out);
+
+/* extension.c */
+KAMAK__HIDDEN const kamak__custom *kamak__custom_find(const kamak_server *srv, kamak_str name);
+/* Adds the registered extensions to capabilities.extensions object x. */
+KAMAK__HIDDEN kamak_status kamak__exts_declare(const kamak_server *srv, kamak_json_builder *b,
+                                               kamak_json_mut *x);
+/* Finds a dependency that the server, with catalog c, does not meet. KAMAK_OK: there is none;
+   KAMAK_ERR_NOT_FOUND: *ext needs *what. */
+KAMAK__HIDDEN kamak_status kamak__exts_check(const kamak_server *srv, const kamak__catalog *c,
+                                             const kamak__ext **ext, kamak_str *what);
+KAMAK__HIDDEN void kamak__exts_destroy(kamak_server *srv);
+/* Reports the concatenation of the parts (NULL-pointer parts are skipped) to on_warning. */
+KAMAK__HIDDEN void kamak__server_warn(const kamak_server *srv, const kamak_str *parts, size_t n);
+/* Validates value against schema. KAMAK_ERR_SCHEMA_VIOLATION: msg then has one line per violation,
+   "\n<label><pointer>: <what>". KAMAK_ERR_NO_MEMORY otherwise. */
+KAMAK__HIDDEN kamak_status kamak__schema_check(const kamak_schema *schema, const kamak_json *value,
+                                               kamak_str label, kamak__buf *msg);
+/* The same for a message's params (NULL: none), whose `_meta` is left out. */
+KAMAK__HIDDEN kamak_status kamak__params_check(const kamak_server *srv, const kamak_schema *schema,
+                                               const kamak_json *params, kamak__buf *msg);
 
 /* call.c */
 KAMAK__HIDDEN kamak_status kamak__call_new(kamak_server *srv, const kamak_sink *sink,

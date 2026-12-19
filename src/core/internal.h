@@ -219,6 +219,12 @@ struct kamak_json_iter;
 KAMAK__HIDDEN const struct kamak_json *
 kamak__json_obj_iter_next_name(struct kamak_json_iter *it, const struct kamak_json **name);
 
+/* A copy of object @p obj without its member @p key, as a document of its own. */
+struct kamak_json_doc;
+KAMAK__HIDDEN kamak_status kamak__json_without(const struct kamak_json *obj, kamak_str key,
+                                               const kamak_allocator *alloc,
+                                               struct kamak_json_doc **out);
+
 /*
  * Line framing (stdio, SSE): a serialised message holds a CR or LF byte only as whitespace inside
  * a raw JSON value (kamak_json_mut_raw()), since JSON strings cannot contain one. Transports that

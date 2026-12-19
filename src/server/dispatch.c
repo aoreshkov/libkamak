@@ -1030,6 +1030,11 @@ static bool prepare_call(const exchange *ex, kamak_call *call, const kamak_json 
 {
     const kamak__catalog *cat = ex->cat;
     kamak_str s;
+    if (call->custom != NULL) {
+        call->kind = KAMAK_CALL_CUSTOM;
+        call->name = call->method_name;
+        return true; /* the params are checked against the method's schema */
+    }
     switch (call->method) {
     case KAMAK__M_TOOLS_CALL: {
         call->kind = KAMAK_CALL_TOOL;
@@ -1172,7 +1177,7 @@ static bool prepare_call(const exchange *ex, kamak_call *call, const kamak_json 
 /* Multi round-trip fields of tools/call, resources/read and prompts/get. */
 static bool prepare_mrtr(const exchange *ex, kamak_call *call, const kamak_json *params)
 {
-    if (call->kind == KAMAK_CALL_COMPLETION) {
+    if (call->kind == KAMAK_CALL_COMPLETION || call->kind == KAMAK_CALL_CUSTOM) {
         return true;
     }
     call->input_responses = kamak_json_obj_get(params, KAMAK_STR("inputResponses"));
@@ -1206,44 +1211,12 @@ static bool prepare_mrtr(const exchange *ex, kamak_call *call, const kamak_json 
     return true;
 }
 
-/* The most violations listed in the tool error for arguments that do not match. */
-#define KAMAK__MAX_ARGUMENT_PROBLEMS 16
-
-typedef struct argument_report {
-    kamak__buf text;
-    size_t count;
-    kamak_status st;
-} argument_report;
-
-static void on_argument_violation(void *user, kamak_str where, kamak_str message)
+/* "<what><name>:" */
+static kamak_status invalid_intro(kamak__buf *msg, kamak_str what, kamak_str name)
 {
-    argument_report *r = user;
-    if (r->count++ >= KAMAK__MAX_ARGUMENT_PROBLEMS || r->st != KAMAK_OK) {
-        return;
-    }
-    kamak_status st = kamak__buf_append(&r->text, "\narguments", 10);
-    if (st == KAMAK_OK) {
-        st = kamak__buf_append(&r->text, where.ptr, where.len);
-    }
-    if (st == KAMAK_OK) {
-        st = kamak__buf_append(&r->text, ": ", 2);
-    }
-    if (st == KAMAK_OK) {
-        st = kamak__buf_append(&r->text, message.ptr, message.len);
-    }
-    r->st = st;
-}
-
-/* Appends the decimal digits of n. */
-static kamak_status buf_append_size(kamak__buf *b, size_t n)
-{
-    char digits[24];
-    size_t i = sizeof digits;
-    do {
-        digits[--i] = (char)('0' + n % 10);
-        n /= 10;
-    } while (n != 0);
-    return kamak__buf_append(b, digits + i, sizeof digits - i);
+    KAMAK__TRY(kamak__buf_append(msg, what.ptr, what.len));
+    KAMAK__TRY(kamak__buf_append(msg, name.ptr, name.len));
+    return kamak__buf_append_byte(msg, ':');
 }
 
 /* With validate_tool_arguments: checks a tool call's arguments against the tool's input schema.
@@ -1258,57 +1231,120 @@ static kamak_status check_arguments(kamak_call *call, bool *rejected)
     }
     const kamak_json *args =
         call->arguments != NULL ? call->arguments : kamak_json_doc_root(call->srv->empty_args);
-    argument_report r = {{0}, 0, KAMAK_OK};
-    kamak__buf_init(&r.text, call->srv->alloc, 0);
-    kamak_status st = kamak_schema_validate(schema, args, on_argument_violation, &r);
-    if (st == KAMAK_ERR_SCHEMA_VIOLATION || st == KAMAK_ERR_LIMIT_EXCEEDED) {
-        kamak_str intro = KAMAK_STR("Invalid arguments for tool ");
-        kamak__buf msg;
-        kamak__buf_init(&msg, call->srv->alloc, 0);
-        st = r.st;
-        if (st == KAMAK_OK) {
-            st = kamak__buf_append(&msg, intro.ptr, intro.len);
-        }
-        if (st == KAMAK_OK) {
-            st = kamak__buf_append(&msg, call->name.ptr, call->name.len);
-        }
-        if (st == KAMAK_OK) {
-            st = kamak__buf_append_byte(&msg, ':');
-        }
-        if (st == KAMAK_OK && r.text.len != 0) {
-            st = kamak__buf_append(&msg, r.text.data, r.text.len);
-        }
-        if (st == KAMAK_OK && r.count > KAMAK__MAX_ARGUMENT_PROBLEMS) {
-            st = kamak__buf_append(&msg, "\nand ", 5);
-            if (st == KAMAK_OK) {
-                st = buf_append_size(&msg, r.count - KAMAK__MAX_ARGUMENT_PROBLEMS);
-            }
-            if (st == KAMAK_OK) {
-                kamak_str more = KAMAK_STR(" more");
-                st = kamak__buf_append(&msg, more.ptr, more.len);
-            }
-        }
-        if (st == KAMAK_OK && r.count == 0) {
-            /* a limit stopped validation before any violation was found */
-            kamak_str limit = KAMAK_STR("\narguments: too deeply nested or too complex to check");
-            st = kamak__buf_append(&msg, limit.ptr, limit.len);
-        }
-        if (st == KAMAK_OK) {
-            st = kamak_call_add_text(call, (kamak_str){msg.data, msg.len});
-        }
+    kamak__buf msg;
+    kamak__buf_init(&msg, call->srv->alloc, 0);
+    kamak_status st = invalid_intro(&msg, KAMAK_STR("Invalid arguments for tool "), call->name);
+    if (st == KAMAK_OK) {
+        st = kamak__schema_check(schema, args, KAMAK_STR("arguments"), &msg);
+    }
+    if (st == KAMAK_ERR_SCHEMA_VIOLATION) {
+        st = kamak_call_add_text(call, (kamak_str){msg.data, msg.len});
         if (st == KAMAK_OK) {
             st = kamak_call_set_tool_error(call, true);
         }
         *rejected = st == KAMAK_OK;
-        kamak__buf_dispose(&msg);
     }
-    kamak__buf_dispose(&r.text);
+    kamak__buf_dispose(&msg);
     return st;
 }
 
-/* Returns KAMAK_PENDING if the handler deferred, else KAMAK_OK (exchange complete). */
+/* Checks a custom method's call before its handler runs. KAMAK_OK: run it. Otherwise the status
+   to finish the call with, whose error is recorded. */
+static kamak_status check_custom(kamak_call *call)
+{
+    const kamak__custom *m = call->custom;
+    if (m->require_client) {
+        KAMAK__TRY(kamak_call_require_extension(call, m->extension));
+    }
+    if (m->params_schema == NULL) {
+        return KAMAK_OK;
+    }
+    kamak__buf msg;
+    kamak__buf_init(&msg, call->srv->alloc, 0);
+    kamak_status st = invalid_intro(&msg, KAMAK_STR("Invalid params for "), m->name);
+    if (st == KAMAK_OK) {
+        st = kamak__params_check(call->srv, m->params_schema, call->params, &msg);
+    }
+    if (st == KAMAK_ERR_SCHEMA_VIOLATION) {
+        st = kamak_call_fail(call, KAMAK_RPC_INVALID_PARAMS, (kamak_str){msg.data, msg.len}, NULL);
+    }
+    kamak__buf_dispose(&msg);
+    return st;
+}
+
+/* Copies the caller's principal and scopes, which the call outlives. */
+static kamak_status copy_caller(kamak_call *call, const kamak_inbound *in)
+{
+    if (in->principal.len == 0 && in->scopes.len == 0) {
+        return KAMAK_OK;
+    }
+    char *p = kamak__malloc(call->srv->alloc, in->principal.len + in->scopes.len);
+    if (p == NULL) {
+        return KAMAK_ERR_NO_MEMORY;
+    }
+    if (in->principal.len != 0) {
+        memcpy(p, in->principal.ptr, in->principal.len);
+    }
+    if (in->scopes.len != 0) {
+        memcpy(p + in->principal.len, in->scopes.ptr, in->scopes.len);
+    }
+    call->principal_buf = p;
+    call->principal = (kamak_str){p, in->principal.len};
+    call->scopes = (kamak_str){p + in->principal.len, in->scopes.len};
+    return KAMAK_OK;
+}
+
+/* Checks the call against its schema and runs its handler. */
+static kamak_status run_call(kamak_call *call)
+{
+    kamak_server *srv = call->srv;
+    switch (call->kind) {
+    case KAMAK_CALL_CUSTOM:
+        KAMAK__TRY(check_custom(call));
+        return call->custom->fn(call, call->custom->user);
+    case KAMAK_CALL_COMPLETION:
+        return srv->completion_fn(call, srv->completion_user);
+    case KAMAK_CALL_TOOL: {
+        if (call->entry->task_support == KAMAK_TASK_REQUIRED && !kamak_call_tasks_available(call)) {
+            /* -32021 naming the extension (-32602 in a legacy session) */
+            KAMAK__TRY(kamak__call_record_missing(call, KAMAK_CLIENT_CAP_TASKS));
+            return KAMAK_ERR_UNSUPPORTED;
+        }
+        bool rejected = false;
+        KAMAK__TRY(check_arguments(call, &rejected));
+        if (rejected) {
+            return KAMAK_OK;
+        }
+        break;
+    }
+    default:
+        break;
+    }
+    return call->entry->fn(call, call->entry->user);
+}
+
+/* Runs a prepared call, dropping the dispatch's reference. Returns KAMAK_PENDING if the handler
+   deferred, else KAMAK_OK (exchange complete). */
+static kamak_status start_call(kamak_call *call, kamak_status (*run)(kamak_call *call))
+{
+    kamak__atomic_add(&call->refs, 1); /* the handler's reference, dropped by finish or complete */
+    kamak_status st = run(call);
+    if (st != KAMAK_PENDING) {
+        kamak__call_settle(call, st); /* finishes, or sends a legacy call's input requests */
+    }
+    /* KAMAK_OK promises that done has run. A handler completing on another
+       thread sets finished before it sends and runs done, so finished alone
+       would report an exchange over while its response is still on the way. */
+    bool answered = kamak__atomic_load(&call->answered) != 0;
+    kamak__call_release(call); /* dispatch's reference */
+    return answered ? KAMAK_OK : KAMAK_PENDING;
+}
+
+/* Returns KAMAK_PENDING if the handler deferred, else KAMAK_OK (exchange complete). custom: the
+   method if it is not one of the protocol's, else NULL. */
 static kamak_status handle_call(const exchange *ex, kamak_json_doc **doc, const kamak__rpc_msg *msg,
-                                kamak__method method, const req_meta *meta, const kamak_inbound *in)
+                                kamak__method method, const kamak__custom *custom,
+                                const req_meta *meta, const kamak_inbound *in)
 {
     kamak_server *srv = ex->srv;
     kamak_call *call = NULL;
@@ -1318,6 +1354,7 @@ static kamak_status handle_call(const exchange *ex, kamak_json_doc **doc, const 
         return KAMAK_OK;
     }
     call->method = method;
+    call->custom = custom;
     call->method_name = msg->method;
     call->id = msg->id;
     call->params = msg->params;
@@ -1327,23 +1364,11 @@ static kamak_status handle_call(const exchange *ex, kamak_json_doc **doc, const 
     call->client_info = meta->client_info;
     call->log_threshold = meta->log_threshold;
     call->progress_token = meta->progress_token;
-    if (in->principal.len != 0 || in->scopes.len != 0) {
-        char *p = kamak__malloc(srv->alloc, in->principal.len + in->scopes.len);
-        if (p == NULL) {
-            kamak__call_release(call);
-            ex_error(ex, KAMAK_RPC_INTERNAL_ERROR, KAMAK_STR("Internal error"), NULL);
-            ex_done(ex);
-            return KAMAK_OK;
-        }
-        if (in->principal.len != 0) {
-            memcpy(p, in->principal.ptr, in->principal.len);
-        }
-        if (in->scopes.len != 0) {
-            memcpy(p + in->principal.len, in->scopes.ptr, in->scopes.len);
-        }
-        call->principal_buf = p;
-        call->principal = (kamak_str){p, in->principal.len};
-        call->scopes = (kamak_str){p + in->principal.len, in->scopes.len};
+    if (copy_caller(call, in) != KAMAK_OK) {
+        kamak__call_release(call);
+        ex_error(ex, KAMAK_RPC_INTERNAL_ERROR, KAMAK_STR("Internal error"), NULL);
+        ex_done(ex);
+        return KAMAK_OK;
     }
 
     kamak__atomic_add(&ex->cat->refs, 1);
@@ -1366,33 +1391,7 @@ static kamak_status handle_call(const exchange *ex, kamak_json_doc **doc, const 
     if (in->conn != NULL && !conn_add(in->conn, call)) {
         kamak__atomic_store(&call->cancelled, 1);
     }
-
-    kamak_handler_fn fn =
-        call->kind == KAMAK_CALL_COMPLETION ? srv->completion_fn : call->entry->fn;
-    void *user = call->kind == KAMAK_CALL_COMPLETION ? srv->completion_user : call->entry->user;
-    kamak__atomic_add(&call->refs, 1); /* the handler's reference, dropped by finish or complete */
-    kamak_status st;
-    if (call->kind == KAMAK_CALL_TOOL && call->entry->task_support == KAMAK_TASK_REQUIRED &&
-        !kamak_call_tasks_available(call)) {
-        /* -32021 naming the extension (-32602 in a legacy session), before the handler runs */
-        st = kamak__call_record_missing(call, KAMAK_CLIENT_CAP_TASKS);
-        st = st == KAMAK_OK ? KAMAK_ERR_UNSUPPORTED : st;
-    } else {
-        bool rejected = false;
-        st = call->kind == KAMAK_CALL_TOOL ? check_arguments(call, &rejected) : KAMAK_OK;
-        if (st == KAMAK_OK && !rejected) {
-            st = fn(call, user);
-        }
-    }
-    if (st != KAMAK_PENDING) {
-        kamak__call_settle(call, st); /* finishes, or sends a legacy call's input requests */
-    }
-    /* KAMAK_OK promises that done has run. A handler completing on another
-       thread sets finished before it sends and runs done, so finished alone
-       would report an exchange over while its response is still on the way. */
-    bool answered = kamak__atomic_load(&call->answered) != 0;
-    kamak__call_release(call); /* dispatch's reference */
-    return answered ? KAMAK_OK : KAMAK_PENDING;
+    return start_call(call, run_call);
 }
 
 /* -32021 naming the Tasks extension. */
@@ -1440,6 +1439,64 @@ static void handle_tasks(const exchange *ex, kamak__method method, const kamak_j
 /* Entry point                                                               */
 /* ------------------------------------------------------------------------- */
 
+static kamak_status run_notification(kamak_call *call)
+{
+    return call->custom->fn(call, call->custom->user);
+}
+
+/* Runs the handler of a custom notification. Whatever goes wrong drops it, since nothing can be
+   answered. Returns KAMAK_PENDING if the handler deferred. */
+static kamak_status handle_custom_notification(const exchange *ex, kamak_json_doc **doc,
+                                               const kamak__rpc_msg *msg,
+                                               const kamak__custom *custom, const kamak_inbound *in)
+{
+    kamak_server *srv = ex->srv;
+    /* Clients may leave out the metadata of a request; a revision the server does not speak, or a
+       session's, would give the notification another meaning. */
+    const kamak_json *meta = kamak_json_obj_get(msg->params, KAMAK_STR("_meta"));
+    const kamak_json *version = kamak_json_obj_get(meta, KAMAK_STR(KAMAK_META_PROTOCOL_VERSION));
+    kamak_str v = {NULL, 0};
+    bool known = version == NULL && srv->version_count != 0;
+    if (version != NULL && kamak_json_get_string(version, &v) == KAMAK_OK) {
+        for (size_t i = 0; i < srv->version_count; i++) {
+            known = known || kamak_str_eq(srv->versions[i], v);
+        }
+    }
+    kamak_call *call = NULL;
+    bool ok = false;
+    if (known) {
+        kamak__buf problems;
+        kamak__buf_init(&problems, srv->alloc, 0);
+        ok = kamak__params_check(srv, custom->params_schema, msg->params, &problems) == KAMAK_OK &&
+             kamak__call_new(srv, ex->sink, &call) == KAMAK_OK && copy_caller(call, in) == KAMAK_OK;
+        kamak__buf_dispose(&problems);
+    }
+    if (!ok) {
+        kamak__call_release(call);
+        ex_done(ex);
+        return KAMAK_OK;
+    }
+    call->kind = KAMAK_CALL_NOTIFICATION;
+    call->custom = custom;
+    call->method_name = msg->method;
+    call->name = msg->method;
+    call->params = msg->params;
+    call->version = v;
+    const kamak_json *caps = kamak_json_obj_get(meta, KAMAK_STR(KAMAK_META_CLIENT_CAPABILITIES));
+    if (kamak_json_type_of(caps) == KAMAK_JSON_OBJECT) {
+        call->caps = caps;
+        call->caps_bits = kamak__client_caps_bits(caps);
+    }
+    call->client_info = kamak_json_obj_get(meta, KAMAK_STR(KAMAK_META_CLIENT_INFO));
+    call->catalog = kamak__catalog_acquire(srv);
+    call->doc = *doc;
+    *doc = NULL;
+    if (in->conn != NULL && !conn_add(in->conn, call)) {
+        kamak__atomic_store(&call->cancelled, 1);
+    }
+    return start_call(call, run_notification);
+}
+
 static void handle_notification(const kamak__rpc_msg *msg, const kamak_inbound *in)
 {
     kamak_session *s = kamak_session_is_active(in->session) ? in->session : NULL;
@@ -1457,7 +1514,7 @@ static void handle_notification(const kamak__rpc_msg *msg, const kamak_inbound *
     } else if (s != NULL && kamak_str_eq(msg->method, KAMAK_STR(KAMAK_NOTIFICATION_INITIALIZED))) {
         kamak__session_set_ready(s);
     }
-    /* Other notifications carry nothing the server must act on. */
+    /* The protocol's other notifications carry nothing the server must act on. */
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1666,7 +1723,7 @@ static kamak_status handle_legacy_request(exchange *ex, kamak_json_doc **doc,
                      NULL);
             break;
         }
-        return handle_call(ex, doc, msg, method, &meta, in);
+        return handle_call(ex, doc, msg, method, NULL, &meta, in);
     }
     }
     ex_done(ex);
@@ -1702,7 +1759,12 @@ static kamak_status handle_request(exchange *ex, kamak_json_doc **doc, const kam
     }
     ex->cat = kamak__catalog_acquire(srv);
     req_meta meta;
-    if (method == KAMAK__M_UNKNOWN || !method_available(srv, ex->cat, method)) {
+    const kamak__custom *custom =
+        method == KAMAK__M_UNKNOWN ? kamak__custom_find(srv, msg->method) : NULL;
+    if (custom != NULL && custom->kind != KAMAK_METHOD_REQUEST) {
+        custom = NULL;
+    }
+    if (custom == NULL && (method == KAMAK__M_UNKNOWN || !method_available(srv, ex->cat, method))) {
         ex_error2(ex, KAMAK_RPC_METHOD_NOT_FOUND, KAMAK_STR("Method not found: "), msg->method);
         ex_done(ex);
         return KAMAK_OK;
@@ -1758,7 +1820,7 @@ static kamak_status handle_request(exchange *ex, kamak_json_doc **doc, const kam
         break;
     }
     default:
-        return handle_call(ex, doc, msg, method, &meta, in);
+        return handle_call(ex, doc, msg, method, custom, &meta, in);
     }
     ex_done(ex);
     return KAMAK_OK;
@@ -1773,9 +1835,15 @@ static kamak_status handle_message(exchange *ex, kamak_json_doc **doc, const kam
     switch (msg.kind) {
     case KAMAK__RPC_REQUEST:
         return handle_request(ex, doc, &msg, in);
-    case KAMAK__RPC_NOTIFICATION:
+    case KAMAK__RPC_NOTIFICATION: {
+        const kamak__custom *custom =
+            kamak_session_is_active(in->session) ? NULL : kamak__custom_find(ex->srv, msg.method);
+        if (custom != NULL && custom->kind == KAMAK_METHOD_NOTIFICATION && custom->fn != NULL) {
+            return handle_custom_notification(ex, doc, &msg, custom, in);
+        }
         handle_notification(&msg, in);
         break;
+    }
     case KAMAK__RPC_RESULT:
     case KAMAK__RPC_ERROR:
         /* Only legacy sessions send server-to-client requests. */

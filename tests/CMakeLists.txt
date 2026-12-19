@@ -27,6 +27,7 @@ add_executable(kamak_unit_tests
   unit/test_core.c
   unit/test_crypto.c
   unit/test_engine_http.c
+  unit/test_extension.c
   unit/test_http.c
   unit/test_http_parser.c
   unit/test_json.c

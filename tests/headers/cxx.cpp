@@ -57,6 +57,8 @@ int main()
     CHECK_SIZE(kamak_resource_def, KAMAK_RESOURCE_DEF_INIT);
     CHECK_SIZE(kamak_resource_template_def, KAMAK_RESOURCE_TEMPLATE_DEF_INIT);
     CHECK_SIZE(kamak_prompt_def, KAMAK_PROMPT_DEF_INIT);
+    CHECK_SIZE(kamak_extension_def, KAMAK_EXTENSION_DEF_INIT);
+    CHECK_SIZE(kamak_method_def, KAMAK_METHOD_DEF_INIT);
     CHECK_SIZE(kamak_inbound, KAMAK_INBOUND_INIT);
     CHECK_SIZE(kamak_stdio_options, KAMAK_STDIO_OPTIONS_INIT);
     CHECK_SIZE(kamak_stdio_client_options, KAMAK_STDIO_CLIENT_OPTIONS_INIT);
@@ -74,7 +76,8 @@ int main()
     CHECK(o.limits == nullptr && o.page_size == 100 && o.state_ttl_ms == 600000u &&
           o.max_input_rounds == 8 && o.max_input_requests == 16 &&
           o.max_state_bytes == 16u * 1024 && o.subscribe_check == nullptr &&
-          !o.validate_tool_arguments && o.tool_schema_options == nullptr);
+          !o.validate_tool_arguments && o.tool_schema_options == nullptr &&
+          o.on_warning == nullptr && o.warning_user == nullptr);
     kamak_client_options co = KAMAK_CLIENT_OPTIONS_INIT;
     CHECK(co.limits == nullptr && co.allocator == nullptr && !co.validate_structured_content &&
           co.output_schema_options == nullptr);
