@@ -25,7 +25,7 @@ Include `kamak/kamak.h` for everything, or a single header:
 
 The copy at <https://aoreshkov.github.io/libkamak/> documents the development
 version on `main`; the branch and commit appear next to the project name.
-Nothing has been released yet, and the API may change until 1.0.
+The releases so far are pre-releases, and the API may change until 1.0.
 
 The conventions every header follows are listed in kamak/core.h. The
 [user guide](https://github.com/aoreshkov/libkamak/blob/main/docs/guide/README.md)

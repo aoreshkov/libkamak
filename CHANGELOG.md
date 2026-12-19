@@ -20,6 +20,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
   SEP-3371; middleware is not included. See the [guide](docs/guide/extensions.md).
 - `kamak_server_options.on_warning`: diagnostics about extensions that cannot run and custom
   results that do not match their schema.
+- A vcpkg port and a Conan recipe in `packaging/`, to be used from a clone; see
+  [PACKAGING.md](docs/PACKAGING.md#vcpkg-and-conan).
 
 ### Changed
 
