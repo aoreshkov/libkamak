@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-#include <stdio.h>
 #include <string.h>
 
 #include "test_alloc.h"
@@ -180,10 +179,13 @@ UTEST(uritemplate, more_compile_errors)
         EXPECT_TRUE_MSG(compile(bad[i]) == NULL, bad[i]);
     }
     /* One variable too many. */
-    char many[KAMAK__URITEMPLATE_MAX_VARS * 8 + 16];
-    size_t n = 0;
-    for (int i = 0; i < KAMAK__URITEMPLATE_MAX_VARS; i++) {
-        n += (size_t)snprintf(many + n, sizeof many - n, "{v%d}/", i);
+    static const char entry[] = "{v00}/";
+    const size_t len = sizeof entry - 1;
+    char many[KAMAK__URITEMPLATE_MAX_VARS * (sizeof entry - 1) + sizeof "{z}"];
+    for (size_t i = 0; i < KAMAK__URITEMPLATE_MAX_VARS; i++) {
+        memcpy(many + i * len, entry, sizeof entry);
+        many[i * len + 2] = (char)('0' + i / 10);
+        many[i * len + 3] = (char)('0' + i % 10);
     }
     kamak__uritemplate *t = compile(many);
     ASSERT_TRUE(t != NULL);
@@ -192,7 +194,7 @@ UTEST(uritemplate, more_compile_errors)
     EXPECT_FALSE(kamak__uritemplate_match(t, (kamak_str){NULL, 3}, NULL));
     kamak__uritemplate_free(t);
     t = NULL;
-    (void)snprintf(many + n, sizeof many - n, "{z}");
+    memcpy(many + KAMAK__URITEMPLATE_MAX_VARS * len, "{z}", sizeof "{z}");
     EXPECT_EQ(KAMAK_ERR_LIMIT_EXCEEDED,
               kamak__uritemplate_compile(NULL, kamak_str_from_cstr(many), &t));
     EXPECT_TRUE(t == NULL);
