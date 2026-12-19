@@ -23,10 +23,10 @@ so it can be proposed as an official SDK later.
    clang-format -i $(git ls-files '*.c' '*.h' ':!third_party')
    ```
    CI uses LLVM 21 for clang-format, clang-tidy and coverage. To check line coverage as CI does
-   (Clang, llvm-cov and jq; the gate is 85% of the lines in `src/`):
+   (Clang, llvm-cov and jq; the gate is 90% of the lines in `src/`):
    ```sh
    CC=clang CXX=clang++ cmake --preset coverage && cmake --build --preset coverage
-   scripts/coverage.sh 85
+   scripts/coverage.sh 90
    ```
    Every public declaration needs a Doxygen comment: `mkdir -p build/docs && doxygen docs/api/Doxyfile` must finish
    without a warning (CI pins Doxygen 1.15.0, in `.github/scripts/install-doxygen.sh`). After a

@@ -377,10 +377,10 @@ jobs:
           "libclang-rt-$LLVM_VERSION-dev" ninja-build libcurl4-openssl-dev jq
       - run: CC="clang-$LLVM_VERSION" CXX="clang++-$LLVM_VERSION" cmake --preset coverage
       - run: cmake --build --preset coverage
-      - name: Tests and line coverage gate (85% of src/, llvm-cov)
+      - name: Tests and line coverage gate (90% of src/, llvm-cov)
         run: >
           LLVM_PROFDATA="llvm-profdata-$LLVM_VERSION" LLVM_COV="llvm-cov-$LLVM_VERSION"
-          scripts/coverage.sh 85
+          scripts/coverage.sh 90
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage

@@ -113,6 +113,7 @@ enum browser_mode {
     BROWSER_REDIRECT, /* only the redirect */
     BROWSER_CANCEL,   /* the application gives up */
     BROWSER_FLOOD,    /* another local process holds every slot and the backlog first */
+    BROWSER_BROKEN,   /* requests that are too large, incomplete or misencoded come first */
     BROWSER_HALF      /* the redirect, then a half-close before the answer */
 };
 
@@ -154,6 +155,24 @@ static void browse(void *arg)
         b->page[n > 0 ? n : 0] = '\0';
         tclose(s);
         return;
+    }
+    if (b->mode == BROWSER_BROKEN) {
+        static char large[10000];
+        (void)snprintf(large, sizeof large, "GET /callback?state=");
+        memset(large + strlen(large), 'x', sizeof large - 1 - strlen(large));
+        (void)request(b->port, large, resp, sizeof resp); /* a reset may overtake the answer */
+        tsock s = tconnect(b->port);
+        (void)send(s, "GET /callb", 10, 0);
+        (void)shutdown(s, TSHUT_WR);
+        b->status[0] = (int)recv(s, resp, (int)sizeof resp, 0); /* closed without an answer */
+        tclose(s);
+        static const char *const states[] = {"a%2", "a%zzb", "a%20c"};
+        for (int i = 0; i < 3; i++) {
+            (void)snprintf(req, sizeof req,
+                           "GET /callback?code=abc&state=%s HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n\r\n",
+                           states[i], (unsigned)b->port);
+            b->status[1 + i] = request(b->port, req, resp, sizeof resp);
+        }
     }
     tsock flood[FLOOD_CONNS];
     size_t flooded = 0;
@@ -355,6 +374,26 @@ UTEST(oauth_loopback, captures_the_redirect)
     browser_join(&g_br);
     EXPECT_EQ(500, g_br.status[5]);
     EXPECT_STREQ("", out);
+    kamak_oauth_loopback_destroy(lb);
+}
+
+UTEST(oauth_loopback, broken_requests_do_not_end_the_wait)
+{
+    kamak_oauth_loopback *lb = make_loopback(10000);
+    ASSERT_TRUE(lb != NULL);
+    g_br.mode = BROWSER_BROKEN;
+    g_br.query = "code=abc&state=a+b"; /* '+' and %20 are the same character */
+    char out[512];
+    EXPECT_EQ(KAMAK_OK, kamak_oauth_loopback_authorize(
+                            lb, "https://as.example/authorize?state=a%20b",
+                            kamak_oauth_loopback_redirect_uri(lb), out, sizeof out));
+    browser_join(&g_br);
+    EXPECT_EQ(0, g_br.status[0]);
+    EXPECT_EQ(400, g_br.status[1]);
+    EXPECT_EQ(400, g_br.status[2]);
+    EXPECT_EQ(400, g_br.status[3]);
+    EXPECT_EQ(200, g_br.status[5]);
+    EXPECT_TRUE(strstr(out, "?code=abc&state=a+b") != NULL);
     kamak_oauth_loopback_destroy(lb);
 }
 

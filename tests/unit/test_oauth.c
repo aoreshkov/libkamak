@@ -103,6 +103,18 @@ UTEST(oauth, resource_must_name_the_server)
         {"https://a.example/mcp?t=1", "https://a.example/mcp?t=1", true},
         {"https://u@a.example/mcp", "https://a.example/mcp", false},
         {"mcp", "https://a.example/mcp", false},
+        {"https://[2001:db8::1]/mcp", "https://[2001:DB8::1]:443/mcp", true},
+        {"https://[2001:db8::1/mcp", "https://[2001:db8::1/mcp", false},
+        {"https://[2001:db8::1]x/mcp", "https://[2001:db8::1]x/mcp", false},
+        {"https://a.example:/mcp", "https://a.example:/mcp", false},
+        {"https://a.example:0/mcp", "https://a.example:0/mcp", false},
+        {"https://a.example:65536/mcp", "https://a.example:65536/mcp", false},
+        {"https://a.example:100443/mcp", "https://a.example:100443/mcp", false},
+        {"https://a.example:44x/mcp", "https://a.example:44x/mcp", false},
+        {"https:a.example/mcp", "https:a.example/mcp", false},
+        {"https:///mcp", "https:///mcp", false},
+        {"https://a.example/m cp", "https://a.example/m cp", false},
+        {"https://a.example/m\xc3\xa9", "https://a.example/m\xc3\xa9", false},
     };
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         EXPECT_EQ(cases[i].ok, kamak__oauth_resource_covers(kamak_str_from_cstr(cases[i].resource),
@@ -1194,6 +1206,471 @@ UTEST(oauth, authorizes_refreshes_and_steps_up_over_loopback)
     kamak__thread_join(&th);
     kamak_http_server_destroy(hs);
     kamak_server_destroy(srv);
+}
+
+/* ---- A scripted authorization server ----------------------------------------------------------
+ */
+
+/*
+ * One loopback server that is both the MCP server's metadata host and the authorization server.
+ * Each document is configured per case; every "@" in one becomes "http://127.0.0.1:PORT".
+ */
+typedef struct world {
+    tsock listener;
+    uint16_t port;
+    atomic_int stop;
+    /* Set by the test while no request is in flight. */
+    const char *prm, *as, *as_path, *registration, *token;
+    const char *redirect; /* after the redirect URI; "$" is the state */
+    int registration_status, token_status;
+    /* What was received. */
+    char url[2048]; /* the authorization request */
+    char register_req[4096], token_req[4096];
+    int registrations, token_requests, asked;
+    char log[4096];
+} world;
+
+static world g_w;
+
+#  define W_PRM "{\"resource\":\"@/mcp\",\"authorization_servers\":[\"@\"]}"
+#  define W_AS_BASE                                                                                \
+      "\"authorization_endpoint\":\"@/authorize\",\"token_endpoint\":\"@/token\","                 \
+      "\"code_challenge_methods_supported\":[\"plain\",\"S256\"]"
+#  define W_AS(more) "{\"issuer\":\"@\"," W_AS_BASE more "}"
+#  define W_REG ",\"registration_endpoint\":\"@/register\""
+
+/* Copies `in` to out, replacing each `from` by `to`. */
+static void expand(char *out, size_t cap, const char *in, char from, const char *to)
+{
+    size_t n = 0;
+    for (; *in != '\0' && n + 1 < cap; in++) {
+        if (*in == from) {
+            int k = snprintf(out + n, cap - n, "%s", to);
+            n += k > 0 && (size_t)k < cap - n ? (size_t)k : 0;
+        } else {
+            out[n++] = *in;
+        }
+    }
+    out[n] = '\0';
+}
+
+static void serve_world(void *arg)
+{
+    (void)arg;
+    static char req[4096];
+    static char body[8192];
+    char origin[64];
+    (void)snprintf(origin, sizeof origin, "http://127.0.0.1:%u", (unsigned)g_w.port);
+    for (;;) {
+        tsock s = accept(g_w.listener, NULL, NULL);
+        if (s == TBAD || atomic_load(&g_w.stop)) {
+            if (s != TBAD) {
+                tclose(s);
+            }
+            return;
+        }
+        if (!read_request(s, req, sizeof req)) {
+            tclose(s);
+            continue;
+        }
+        char path[256] = "";
+        char method[8] = "";
+        (void)sscanf(req, "%7s %255s", method, path);
+        const char *doc = NULL;
+        int status = 200;
+        if (strncmp(path, "/.well-known/oauth-protected-resource", 37) == 0) {
+            doc = g_w.prm;
+        } else if (strcmp(path, g_w.as_path) == 0) {
+            doc = g_w.as;
+        } else if (strcmp(path, "/register") == 0) {
+            g_w.registrations++;
+            (void)snprintf(g_w.register_req, sizeof g_w.register_req, "%s", req);
+            doc = g_w.registration;
+            status = g_w.registration_status;
+        } else if (strcmp(path, "/token") == 0) {
+            g_w.token_requests++;
+            (void)snprintf(g_w.token_req, sizeof g_w.token_req, "%s", req);
+            doc = g_w.token;
+            status = g_w.token_status;
+        }
+        if (doc == NULL) {
+            reply(s, 404, "{}");
+        } else {
+            expand(body, sizeof body, doc, '@', origin);
+            reply(s, status, body);
+        }
+        tclose(s);
+    }
+}
+
+static void w_log(void *user, const char *message)
+{
+    (void)user;
+    size_t n = strlen(g_w.log);
+    (void)snprintf(g_w.log + n, sizeof g_w.log - n, "%s\n", message);
+}
+
+static kamak_status w_authorize(void *user, const char *url, const char *redirect_uri, char *out,
+                                size_t cap)
+{
+    (void)user;
+    g_w.asked++;
+    (void)snprintf(g_w.url, sizeof g_w.url, "%s", url);
+    if (strcmp(g_w.redirect, "TOO LONG") == 0) {
+        memset(out, 'a', cap); /* no terminator */
+        return KAMAK_OK;
+    }
+    char state[64];
+    if (!query_param(url, "state", state, sizeof state)) {
+        return KAMAK_ERR_PROTOCOL;
+    }
+    char tail[512];
+    expand(tail, sizeof tail, g_w.redirect, '$', state);
+    int n = snprintf(out, cap, "%s%s", tail[0] == 'h' ? "" : redirect_uri, tail);
+    return n > 0 && (size_t)n < cap ? KAMAK_OK : KAMAK_ERR_BUFFER_TOO_SMALL;
+}
+
+static kamak_oauth_client_options w_options(void)
+{
+    kamak_oauth_client_options o = KAMAK_OAUTH_CLIENT_OPTIONS_INIT;
+    o.redirect_uri = "http://127.0.0.1:8765/callback";
+    o.authorize = w_authorize;
+    o.log = w_log;
+    return o;
+}
+
+/* The defaults: everything succeeds, with dynamic registration. */
+static void w_reset(void)
+{
+    g_w.prm = W_PRM;
+    g_w.as = W_AS(W_REG);
+    g_w.as_path = "/.well-known/oauth-authorization-server";
+    g_w.registration = "{\"client_id\":\"dyn\"}";
+    g_w.registration_status = 201;
+    g_w.token = "{\"access_token\":\"tok\",\"token_type\":\"Bearer\"}";
+    g_w.token_status = 200;
+    g_w.redirect = "?code=c&state=$";
+    g_w.url[0] = g_w.register_req[0] = g_w.token_req[0] = g_w.log[0] = '\0';
+    g_w.registrations = g_w.token_requests = g_w.asked = 0;
+}
+
+/* Authorizes a new client with `o`; its token is then held, or not, accordingly. */
+static kamak_status w_run(const kamak_oauth_client_options *o)
+{
+    char server[64];
+    (void)snprintf(server, sizeof server, "http://127.0.0.1:%u/mcp", (unsigned)g_w.port);
+    kamak_oauth_client *oc = NULL;
+    kamak_status st = kamak_oauth_client_create(o, &oc);
+    if (st != KAMAK_OK) {
+        return KAMAK_ERR_INTERNAL;
+    }
+    st = kamak_oauth_client_authorize(oc, server);
+    uint64_t gen = 0;
+    const char *token = kamak__oauth_token(oc, server, &gen);
+    if ((st == KAMAK_OK) != (token != NULL)) {
+        st = KAMAK_ERR_INTERNAL;
+    }
+    kamak_oauth_client_destroy(oc);
+    return st;
+}
+
+static kamak__thread g_w_thread;
+
+static bool w_start(void)
+{
+    memset(&g_w, 0, sizeof g_w);
+    w_reset();
+    g_w.listener = listen_loopback(&g_w.port);
+    return g_w.listener != TBAD && kamak__thread_create(&g_w_thread, serve_world, NULL) == KAMAK_OK;
+}
+
+static void w_stop(void)
+{
+    atomic_store(&g_w.stop, 1);
+    wake(g_w.port);
+    kamak__thread_join(&g_w_thread);
+    tclose(g_w.listener);
+}
+
+/* Each broken document, answer or redirect ends the flow with no token, and says why. */
+UTEST(oauth, broken_servers_are_refused)
+{
+    static const struct {
+        const char *log;                                        /* expected in the log */
+        const char *prm, *as, *registration, *token, *redirect; /* NULL: the default */
+        int registration_status, token_status;
+        int asked; /* whether the user was asked */
+    } cases[] = {
+        {.log = "no resource", .prm = "{\"authorization_servers\":[\"@\"]}"},
+        {.log = "not a JSON object", .prm = "[1]"},
+        {.log = "no protected resource metadata", .prm = "{"},
+        {.log = "does not name the server",
+         .prm = "{\"resource\":\"https://other.example/mcp\",\"authorization_servers\":[\"@\"]}"},
+        {.log = "no usable authorization server", .prm = "{\"resource\":\"@/mcp\"}"},
+        {.log = "no usable authorization server",
+         .prm = "{\"resource\":\"@/mcp\",\"authorization_servers\":[7]}"},
+        {.log = "no usable authorization server", /* cleartext off loopback */
+         .prm = "{\"resource\":\"@/mcp\",\"authorization_servers\":[\"http://as.example\"]}"},
+        {.log = "no usable authorization server",
+         .prm = "{\"resource\":\"@/mcp\",\"authorization_servers\":[\"@?tenant=1\"]}"},
+        {.log = "no authorization server metadata", .as = "[]"},
+        {.log = "is not http://127.0.0.1",
+         .as = "{\"issuer\":\"https://as.example\"," W_AS_BASE "}"},
+        {.log = "is not http://127.0.0.1", .as = "{" W_AS_BASE "}"},
+        {.log = "no usable authorization or token endpoint",
+         .as = "{\"issuer\":\"@\",\"authorization_endpoint\":\"http://as.example/a\","
+               "\"token_endpoint\":\"@/token\"}"},
+        {.log = "no usable authorization or token endpoint",
+         .as = "{\"issuer\":\"@\",\"authorization_endpoint\":\"@/a\"}"},
+        {.log = "PKCE S256 is not supported",
+         .as = "{\"issuer\":\"@\",\"authorization_endpoint\":\"@/a\",\"token_endpoint\":\"@/t\","
+               "\"code_challenge_methods_supported\":[\"plain\"]}"},
+        {.log = "offers no way to register", .as = W_AS("")},
+        {.log = "registration failed (HTTP 403)", .registration_status = 403},
+        {.log = "has no client_id", .registration = "{\"client_secret\":\"s\"}"},
+        {.log = "no supported token endpoint authentication",
+         .registration = "{\"client_id\":\"i\",\"client_secret\":\"s\","
+                         "\"token_endpoint_auth_method\":\"private_key_jwt\"}",
+         .asked = 1},
+        {.log = "does not go to", .redirect = "x?code=c&state=$", .asked = 1},
+        {.log = "does not go to",
+         .redirect = "http://127.0.0.1:8765/other?code=c&state=$",
+         .asked = 1},
+        {.log = "does not go to", .redirect = "#code=c&state=$", .asked = 1},
+        {.log = "authorization denied: access_denied: not today",
+         .redirect = "?error=access_denied&error_description=not+tod%61y&state=$",
+         .asked = 1},
+        {.log = "authorization denied: server_error",
+         .redirect = "?error=server_error",
+         .asked = 1},
+        {.log = "query is malformed", .redirect = "?code=%6&state=$", .asked = 1},
+        {.log = "query is malformed", .redirect = "?code=%zz&state=$", .asked = 1},
+        {.log = "has no code", .redirect = "?state=$", .asked = 1},
+        {.log = "has no code", .redirect = "?code=&state=$", .asked = 1},
+        {.log = "state does not match", .redirect = "?code=c", .asked = 1},
+        {.log = "the redirect URL is too long", .redirect = "TOO LONG", .asked = 1},
+        {.log = "token request refused (HTTP 400)", .token_status = 400, .asked = 1},
+        {.log = "token request refused (HTTP 500)", .token_status = 500, .asked = 1},
+        {.log = "no Bearer access token", .token = "{\"token_type\":\"Bearer\"}", .asked = 1},
+        {.log = "no Bearer access token",
+         .token = "{\"access_token\":\"t\",\"token_type\":\"DPoP\"}",
+         .asked = 1},
+        {.log = "no Bearer access token", /* would split the Authorization header */
+         .token = "{\"access_token\":\"t\\r\\nX: y\",\"token_type\":\"Bearer\"}",
+         .asked = 1},
+    };
+    ASSERT_TRUE(w_start());
+    kamak_oauth_client_options o = w_options();
+    EXPECT_EQ(KAMAK_OK, w_run(&o)); /* the default world works */
+    EXPECT_STREQ("", g_w.log);
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        w_reset();
+        g_w.prm = cases[i].prm != NULL ? cases[i].prm : g_w.prm;
+        g_w.as = cases[i].as != NULL ? cases[i].as : g_w.as;
+        g_w.registration = cases[i].registration != NULL ? cases[i].registration : g_w.registration;
+        g_w.token = cases[i].token != NULL ? cases[i].token : g_w.token;
+        g_w.redirect = cases[i].redirect != NULL ? cases[i].redirect : g_w.redirect;
+        if (cases[i].registration_status != 0) {
+            g_w.registration_status = cases[i].registration_status;
+        }
+        if (cases[i].token_status != 0) {
+            g_w.token_status = cases[i].token_status;
+        }
+        EXPECT_EQ_MSG(KAMAK_ERR_UNAUTHORIZED, w_run(&o), cases[i].log);
+        EXPECT_TRUE_MSG(strstr(g_w.log, cases[i].log) != NULL, g_w.log);
+        EXPECT_EQ_MSG(cases[i].asked, g_w.asked, cases[i].log);
+    }
+    w_stop();
+}
+
+/* How the client identifies itself at the token endpoint. */
+UTEST(oauth, client_authentication_methods)
+{
+    ASSERT_TRUE(w_start());
+    char issuer[64];
+    (void)snprintf(issuer, sizeof issuer, "http://127.0.0.1:%u", (unsigned)g_w.port);
+    kamak_oauth_credentials cr = {(uint32_t)sizeof cr, issuer, "my id", "s:e&c", NULL};
+    const kamak_oauth_credentials *list[] = {&cr};
+    kamak_oauth_client_options o = w_options();
+    o.credentials = list;
+    o.credential_count = 1;
+
+    /* RFC 6749 section 2.3.1: base64 of the form-encoded id and secret, my%20id:s%3Ae%26c. */
+    static const char basic[] = "Authorization: Basic bXklMjBpZDpzJTNBZSUyNmM=\r\n";
+    static const struct {
+        const char *method, *as;
+        bool basic, post;
+    } cases[] = {
+        {"client_secret_basic", W_AS(""), true, false},
+        {"client_secret_post", W_AS(""), false, true},
+        {"none", W_AS(""), false, false},
+        /* Not configured: what the metadata says, and basic when it says nothing (RFC 8414). */
+        {NULL, W_AS(""), true, false},
+        {NULL, W_AS(",\"token_endpoint_auth_methods_supported\":[\"client_secret_post\"]"), false,
+         true},
+        {NULL,
+         W_AS(",\"token_endpoint_auth_methods_supported\":[\"client_secret_post\","
+              "\"client_secret_basic\"]"),
+         true, false},
+        {NULL, W_AS(",\"token_endpoint_auth_methods_supported\":[\"none\"]"), false, false},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        w_reset();
+        g_w.as = cases[i].as;
+        cr.token_endpoint_auth_method = cases[i].method;
+        EXPECT_EQ(KAMAK_OK, w_run(&o));
+        EXPECT_EQ(0, g_w.registrations);
+        EXPECT_EQ(cases[i].basic, strstr(g_w.token_req, basic) != NULL);
+        EXPECT_EQ(cases[i].basic, strstr(g_w.token_req, "Authorization:") != NULL);
+        /* The id goes into the body unless the header has it; the secret only with "post". */
+        EXPECT_EQ(!cases[i].basic, strstr(g_w.token_req, "client_id=my%20id") != NULL);
+        EXPECT_EQ(cases[i].post, strstr(g_w.token_req, "client_secret=s%3Ae%26c") != NULL);
+        EXPECT_EQ(cases[i].post, strstr(g_w.token_req, "client_secret") != NULL);
+    }
+    w_reset();
+    g_w.as = W_AS(",\"token_endpoint_auth_methods_supported\":[\"private_key_jwt\"]");
+    EXPECT_EQ(KAMAK_ERR_UNAUTHORIZED, w_run(&o));
+    EXPECT_TRUE(strstr(g_w.log, "no supported token endpoint authentication") != NULL);
+    EXPECT_EQ(0, g_w.token_requests);
+
+    /* Dynamic registration asks for a method the server has, and keeps the secret it gets. */
+    o.credentials = NULL;
+    o.credential_count = 0;
+    static const char *const offered[] = {"client_secret_basic", "client_secret_post"};
+    static const char *const metadata[] = {
+        W_AS(W_REG ",\"token_endpoint_auth_methods_supported\":[\"client_secret_basic\"]"),
+        W_AS(W_REG ",\"token_endpoint_auth_methods_supported\":[\"client_secret_post\"]")};
+    for (size_t i = 0; i < 2; i++) {
+        w_reset();
+        g_w.as = metadata[i];
+        g_w.registration = "{\"client_id\":\"my id\",\"client_secret\":\"s:e&c\"}";
+        EXPECT_EQ(KAMAK_OK, w_run(&o));
+        char want[80];
+        (void)snprintf(want, sizeof want, "\"token_endpoint_auth_method\":\"%s\"", offered[i]);
+        EXPECT_TRUE(strstr(g_w.register_req, want) != NULL);
+        EXPECT_TRUE(strstr(g_w.register_req, "\"application_type\":\"native\"") != NULL);
+        EXPECT_EQ(i == 0, strstr(g_w.token_req, basic) != NULL);
+        EXPECT_EQ(i == 1, strstr(g_w.token_req, "client_secret=s%3Ae%26c") != NULL);
+    }
+    o.no_dynamic_registration = true;
+    w_reset();
+    EXPECT_EQ(KAMAK_ERR_UNAUTHORIZED, w_run(&o));
+    EXPECT_EQ(0, g_w.registrations);
+    w_stop();
+}
+
+UTEST(oauth, discovery_paths_scopes_and_metadata_documents)
+{
+    ASSERT_TRUE(w_start());
+    kamak_oauth_client_options o = w_options();
+
+    /* An issuer with a path: each of the three places its metadata may be (RFC 8414, OIDC). */
+    static const char *const paths[] = {"/.well-known/oauth-authorization-server/tenant",
+                                        "/.well-known/openid-configuration/tenant",
+                                        "/tenant/.well-known/openid-configuration"};
+    for (size_t i = 0; i < sizeof paths / sizeof paths[0]; i++) {
+        w_reset();
+        g_w.prm = "{\"resource\":\"@/mcp\",\"authorization_servers\":[\"@/tenant\"]}";
+        g_w.as = "{\"issuer\":\"@/tenant\"," W_AS_BASE W_REG "}";
+        g_w.as_path = paths[i];
+        EXPECT_EQ_MSG(KAMAK_OK, w_run(&o), paths[i]);
+    }
+
+    /* A Client ID Metadata Document is the client_id where the server supports it. */
+    w_reset();
+    o.client_metadata_url = "https://client.example/metadata.json";
+    g_w.as = W_AS(W_REG ",\"client_id_metadata_document_supported\":true");
+    EXPECT_EQ(KAMAK_OK, w_run(&o));
+    EXPECT_EQ(0, g_w.registrations);
+    char id[128] = "";
+    EXPECT_TRUE(query_param(g_w.url, "client_id", id, sizeof id));
+    EXPECT_STREQ("https%3A%2F%2Fclient.example%2Fmetadata.json", id);
+    EXPECT_TRUE(strstr(g_w.token_req, "client_id=https%3A%2F%2Fclient.example") != NULL);
+    w_reset(); /* not supported: registers */
+    EXPECT_EQ(KAMAK_OK, w_run(&o));
+    EXPECT_EQ(1, g_w.registrations);
+    o.client_metadata_url = NULL;
+
+    /* offline_access is asked for only when wanted and offered; the endpoint keeps its query. */
+    char scope[64] = "";
+    o.offline_access = true;
+    w_reset();
+    g_w.prm =
+        "{\"resource\":\"@/mcp\",\"authorization_servers\":[\"@\"],"
+        "\"scopes_supported\":[\"a\",7,\"b c\",\"a\",\"d\"]}"; /* only "a" and "d" are usable */
+    g_w.as = "{\"issuer\":\"@\",\"authorization_endpoint\":\"@/authorize?x=1\","
+             "\"token_endpoint\":\"@/token\",\"code_challenge_methods_supported\":[\"S256\"],"
+             "\"scopes_supported\":[\"offline_access\"]" W_REG "}";
+    EXPECT_EQ(KAMAK_OK, w_run(&o));
+    EXPECT_TRUE(query_param(g_w.url, "scope", scope, sizeof scope));
+    EXPECT_STREQ("a%20d%20offline_access", scope);
+    EXPECT_TRUE(strstr(g_w.url, "/authorize?x=1&response_type=code&") != NULL);
+    w_reset();
+    EXPECT_EQ(KAMAK_OK, w_run(&o));
+    EXPECT_FALSE(query_param(g_w.url, "scope", scope, sizeof scope));
+    w_stop();
+}
+
+/* kamak__oauth_challenge(): 401 and 403 answers of a server, as the transport reports them. */
+UTEST(oauth, challenges_step_up_and_move)
+{
+    ASSERT_TRUE(w_start());
+    char server[64];
+    (void)snprintf(server, sizeof server, "http://127.0.0.1:%u/mcp", (unsigned)g_w.port);
+    kamak_oauth_client_options o = w_options();
+    kamak_oauth_client *oc = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_oauth_client_create(&o, &oc));
+    uint64_t gen = 0;
+
+    /* A 403 that asks for no usable scope is final: the user is not asked. */
+    static const char *const refused[] = {"", "Bearer error=\"access_denied\", scope=\"x\"",
+                                          "Bearer error=\"insufficient_scope\"",
+                                          "Bearer error=\"insufficient_scope\", scope=\"a\x01\""};
+    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+        EXPECT_EQ(KAMAK_ERR_UNAUTHORIZED,
+                  kamak__oauth_challenge(oc, server, 403, kamak_str_from_cstr(refused[i]), 0, 0));
+    }
+    EXPECT_EQ(0, g_w.asked);
+    EXPECT_TRUE(strstr(g_w.log, "refused the request (403)") != NULL);
+
+    /* A 403 before any token: discovery first, then the scope it names. */
+    char scope[64] = "";
+    EXPECT_EQ(KAMAK_OK, kamak__oauth_challenge(
+                            oc, server, 403,
+                            KAMAK_STR("Bearer error=\"insufficient_scope\", scope=\"w\""), 0, 0));
+    EXPECT_EQ(1, g_w.asked);
+    EXPECT_TRUE(query_param(g_w.url, "scope", scope, sizeof scope));
+    EXPECT_STREQ("w", scope);
+    EXPECT_STREQ("tok", kamak__oauth_token(oc, server, &gen));
+    /* Refused with an older token: the newer one is tried first. */
+    EXPECT_EQ(KAMAK_OK, kamak__oauth_challenge(oc, server, 401, KAMAK_STR("Bearer"), gen + 1, 0));
+    EXPECT_EQ(1, g_w.asked);
+    /* The same scope again: it was granted, so asking once more would loop. */
+    EXPECT_EQ(KAMAK_ERR_UNAUTHORIZED,
+              kamak__oauth_challenge(oc, server, 403,
+                                     KAMAK_STR("Bearer error=\"insufficient_scope\", scope=\"w\""),
+                                     gen, 0));
+    EXPECT_EQ(1, g_w.asked);
+    EXPECT_TRUE(strstr(g_w.log, "which was granted: not asking again") != NULL);
+
+    /* The server names another issuer: its tokens and granted scopes are not carried over. */
+    g_w.prm = "{\"resource\":\"@/mcp\",\"authorization_servers\":[\"@/two\"]}";
+    g_w.as = "{\"issuer\":\"@/two\"," W_AS_BASE W_REG "}";
+    g_w.as_path = "/.well-known/oauth-authorization-server/two";
+    g_w.redirect = "?error=access_denied&state=$";
+    EXPECT_EQ(KAMAK_ERR_UNAUTHORIZED,
+              kamak__oauth_challenge(
+                  oc, server, 401,
+                  KAMAK_STR("Bearer resource_metadata=\"http://evil.example/prm\", scope=\"r\""),
+                  gen, 0));
+    EXPECT_TRUE(strstr(g_w.log, "ignoring resource_metadata http://evil.example/prm") != NULL);
+    EXPECT_EQ(2, g_w.asked);
+    EXPECT_TRUE(query_param(g_w.url, "scope", scope, sizeof scope));
+    EXPECT_STREQ("r", scope); /* not "w": another server granted that */
+    EXPECT_TRUE(kamak__oauth_token(oc, server, &gen) == NULL);
+    EXPECT_EQ(2, g_w.registrations); /* a registration belongs to one issuer */
+    kamak_oauth_client_destroy(oc);
+    w_stop();
 }
 
 #endif /* KAMAK_HAS_HTTP_CLIENT */

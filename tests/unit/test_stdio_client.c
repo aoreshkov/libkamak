@@ -741,4 +741,79 @@ UTEST(stdio_client, one_descriptor_for_both_directions)
     EXPECT_EQ(-1, fcntl(sv[0], F_GETFD));
     (void)close(sv[1]);
 }
+
+static bool put(int fd, const char *data, size_t len)
+{
+    while (len != 0) {
+        ssize_t n = write(fd, data, len);
+        if (n <= 0) {
+            return false;
+        }
+        data += n;
+        len -= (size_t)n;
+    }
+    return true;
+}
+
+/* Lines that end in CRLF are read; overlong ones are dropped, however they arrive. */
+UTEST(stdio_client, line_endings_and_overlong_lines)
+{
+    int in[2];  /* server to client */
+    int out[2]; /* client to server */
+    ASSERT_EQ(0, pipe(in));
+    ASSERT_EQ(0, pipe(out));
+    kamak_stdio_client_options so = KAMAK_STDIO_CLIENT_OPTIONS_INIT;
+    so.read_fd = in[0];
+    so.write_fd = out[1];
+    so.max_line_bytes = 200;
+    kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
+    ASSERT_EQ(KAMAK_OK, kamak_stdio_client_transport_create(&so, &tr));
+    static const kamak_str modern[] = {KAMAK_STR_INIT("2026-07-28")};
+    kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
+    o.info.name = KAMAK_STR("t");
+    o.info.version = KAMAK_STR("1");
+    o.versions = modern;
+    o.version_count = 1;
+    kamak_client *c = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_client_create(&o, &tr, &c));
+
+    /* 0: as is; 1: after an overlong line in one read; 2: after one in two reads. */
+    static char junk[1000];
+    memset(junk, 'x', sizeof junk);
+    for (int i = 0; i < 3; i++) {
+        kamak_client_request *rq = NULL;
+        ASSERT_EQ(KAMAK_OK, kamak_client_list_tools(c, KAMAK_STR(""), NULL, &rq));
+        char sent[2048];
+        ssize_t n = read(out[0], sent, sizeof sent - 1);
+        ASSERT_GT(n, 0);
+        sent[n] = '\0';
+        const char *id = strstr(sent, "\"id\":");
+        ASSERT_TRUE(id != NULL);
+        if (i != 0) {
+            ASSERT_TRUE(put(in[1], junk, sizeof junk));
+            if (i == 2) {
+                EXPECT_EQ(KAMAK_OK, kamak_client_poll(c, 0));
+            }
+            ASSERT_TRUE(put(in[1], "\n", 1));
+        }
+        char line[256];
+        (void)snprintf(line, sizeof line,
+                       "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":{\"tools\":[]}}\r\n",
+                       strtol(id + 5, NULL, 10));
+        ASSERT_TRUE(put(in[1], line, strlen(line)));
+        EXPECT_EQ(KAMAK_OK, kamak_client_poll(c, 0));
+        EXPECT_EQ(KAMAK_OK, kamak_client_request_status(rq));
+        kamak_client_request_free(rq);
+    }
+
+    /* The server closes its end: the request fails, and so does every later poll. */
+    kamak_client_request *rq = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_client_list_tools(c, KAMAK_STR(""), NULL, &rq));
+    (void)close(in[1]);
+    EXPECT_EQ(KAMAK_ERR_IO, kamak_client_wait(rq));
+    kamak_client_request_free(rq);
+    EXPECT_EQ(KAMAK_ERR_IO, kamak_client_poll(c, 0));
+    kamak_client_destroy(c);
+    (void)close(out[0]);
+}
 #endif

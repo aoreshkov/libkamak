@@ -30,6 +30,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
 
 ### Fixed
 
+- A malformed response (such as a `result` that is not an object) now ends the client request it
+  answers with `KAMAK_ERR_PROTOCOL`, as documented. The request stayed in flight until its timeout,
+  or forever without one.
 - `kamak_call_progress()` no longer keeps the memory of each message until the call ends.
 
 ## [0.2.0] - 2026-12-15
