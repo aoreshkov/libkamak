@@ -79,8 +79,17 @@ Set `allowed_hosts` to `"*"` only if the proxy validates `Host` itself.
 6. **Send request bodies with `Content-Length`.** The built-in server refuses
    `Transfer-Encoding` on requests (`411` for chunked); nginx, Caddy and Envoy
    buffer small request bodies and send a length.
+7. **Forward the metadata path of a server that uses authorization**
+   (`http.auth`). Clients find the authorization server through
+   `/.well-known/oauth-protected-resource/mcp` (the well-known prefix, then the
+   path of the endpoint), which the server answers without a token. The
+   samples below forward it, with `Host` unchanged; leave it out otherwise.
 
-Only `POST` is used on the MCP endpoint. Other methods get `405`.
+Clients of the stateless revision use only `POST` on the MCP endpoint. Those of
+the session-based ones (2025-03-26 to 2025-11-25), which are on by default, also
+use `GET` (the session's notification stream, and resuming a stream) and
+`DELETE` (ending the session): forward all three. Other methods get `405`, and
+so do these two on a server whose `versions` are stateless only.
 
 ### nginx
 
@@ -110,6 +119,13 @@ server {
         client_max_body_size 4m;            # match http.max_body_bytes
     }
 
+    location = /.well-known/oauth-protected-resource/mcp {   # with http.auth
+        proxy_pass http://mcp;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+    }
+
     location = /healthz {
         proxy_pass http://mcp;
         access_log off;
@@ -121,7 +137,8 @@ server {
 
 ```caddyfile
 mcp.example.com {
-    reverse_proxy /mcp 127.0.0.1:3001 {
+    @mcp path /mcp /.well-known/oauth-protected-resource/mcp   # the latter with http.auth
+    reverse_proxy @mcp 127.0.0.1:3001 {
         flush_interval -1          # flush every write (SSE)
         request_buffers 4MB        # upstream gets Content-Length
         transport http {
@@ -160,6 +177,8 @@ static_resources:
                       routes:
                         - match: { path: "/mcp" }
                           route: { cluster: mcp, timeout: 0s, idle_timeout: 3600s }
+                        - match: { path: "/.well-known/oauth-protected-resource/mcp" }  # with http.auth
+                          route: { cluster: mcp }
                 http_filters:
                   - name: envoy.filters.http.buffer   # gives the upstream a Content-Length
                     typed_config:
@@ -197,9 +216,14 @@ total-response timeout, which would otherwise cut subscription streams.
 
 Protocol revision 2026-07-28 is stateless: every request carries its own
 protocol version and client capabilities, and there are no sessions. Any
-instance can serve any request, so round-robin load balancing works without
-sticky sessions. Three things need care:
+instance can serve any request of it, so round-robin load balancing works
+without sticky sessions. Four things need care:
 
+- **Sessions of earlier revisions.** Clients of 2025-03-26 to 2025-11-25, which
+  a server accepts by default, get a session that lives in the memory of the
+  instance that answered `initialize`; elsewhere their requests get `404`.
+  Route requests with an `Mcp-Session-Id` header on its value, or turn these
+  revisions off by setting `kamak_server_options.versions` to `2026-07-28` only.
 - **Multi round-trip state.** `requestState` is sealed with the server's key.
   Give every instance the same key ring (`kamak_server_options.state_keys`),
   otherwise a retry that reaches another instance fails with `-32602`. Rotate

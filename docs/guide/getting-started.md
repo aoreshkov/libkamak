@@ -195,7 +195,8 @@ predictable.
   their `*_INIT` macro; then set the fields you need. This lets later
   versions add fields without breaking programs built against older headers.
   A struct that points to another one (such as `kamak_server_options.tasks`)
-  is copied at create, so it can live on the stack.
+  is copied at create, so it can live on the stack. The exception is
+  `allocator`: it is used, not copied, and must outlive the object.
 - **Ownership.** Objects that act (servers, clients, transports, endpoints)
   are released with `*_destroy`; values (JSON documents, builders, requests)
   with `*_free`. Both accept NULL. Everything a handler reads through its

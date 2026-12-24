@@ -379,6 +379,7 @@ drives the client without blocking:
 
 ```c
 #if !defined(_WIN32)
+#  include <errno.h>
 #  include <poll.h>
 
 static kamak_status run_with_poll(kamak_client *c, const bool *quit)
@@ -398,8 +399,8 @@ static kamak_status run_with_poll(kamak_client *c, const bool *quit)
                                     ((fds[i].events & KAMAK_POLL_OUT) ? POLLOUT : 0));
             pfd[i].revents = 0;
         }
-        if (poll(pfd, (nfds_t)count, timeout_ms) < 0) {
-            return KAMAK_ERR_IO;
+        if (poll(pfd, (nfds_t)count, timeout_ms) < 0 && errno != EINTR) {
+            return KAMAK_ERR_IO; /* EINTR: a signal, whose handler may have set *quit */
         }
         st = kamak_client_poll(c, 0); /* deliver what arrived; never blocks */
         if (st != KAMAK_OK) {

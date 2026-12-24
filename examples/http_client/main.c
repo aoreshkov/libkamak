@@ -80,10 +80,13 @@ static kamak_status list_tools(kamak_client *c)
         cursor[0] = '\0';
         if (st == KAMAK_OK &&
             kamak_json_get_string(kamak_json_obj_get(result, KAMAK_STR("nextCursor")), &next) ==
-                KAMAK_OK &&
-            next.len < sizeof cursor) {
-            memcpy(cursor, next.ptr, next.len);
-            cursor[next.len] = '\0';
+                KAMAK_OK) {
+            if (next.len < sizeof cursor) {
+                memcpy(cursor, next.ptr, next.len);
+                cursor[next.len] = '\0';
+            } else {
+                st = KAMAK_ERR_BUFFER_TOO_SMALL; /* not the end of the list: do not hide it */
+            }
         }
         kamak_client_request_free(rq);
         if (st != KAMAK_OK) {
@@ -102,7 +105,16 @@ static kamak_status run(kamak_client *c, const char *tool, const char *args)
     }
     st = kamak_client_wait(rq);
     kamak_client_request_free(rq);
-    if (st != KAMAK_OK && st != KAMAK_ERR_RPC) { /* a legacy server answers -32601 */
+    if (st == KAMAK_ERR_UNSUPPORTED) {
+        /* A server of an earlier revision: the client has started `initialize` instead. A ping
+           is sent once that is through. */
+        st = kamak_client_ping(c, NULL, &rq);
+        if (st == KAMAK_OK) {
+            st = kamak_client_wait(rq);
+            kamak_client_request_free(rq);
+        }
+    }
+    if (st != KAMAK_OK && st != KAMAK_ERR_RPC) {
         printf("connect: %s\n", kamak_status_str(st));
         return st;
     }

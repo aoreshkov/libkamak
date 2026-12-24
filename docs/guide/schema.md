@@ -107,8 +107,10 @@ static void on_violation(void *user, kamak_str where, kamak_str message)
     size_t room = sizeof p->text - p->len;
     int n = snprintf(p->text + p->len, room, "%s%s: %s", p->len > 0 ? "\n" : "",
                      where.len > 0 ? where.ptr : "arguments", message.ptr);
-    if (n > 0) {
-        p->len += (size_t)n < room ? (size_t)n : room - 1; /* the rest is cut */
+    if (n > 0 && (size_t)n < room) {
+        p->len += (size_t)n;
+    } else {
+        p->text[p->len] = '\0'; /* no room: leave the line out, as a cut could split a character */
     }
 }
 

@@ -123,6 +123,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
   empty entry, and the loopback helper refused every redirect on port 80.
 - Resource servers refuse URLs with an invalid port in their configuration, and `operation_scopes`
   gets a name only for tools, prompts and resources, as documented.
+- Documentation: the headers say how long an allocator, a removed handler's `user`, a server with
+  connections and sessions, and a server whose requests just ended must stay alive. The deployment
+  guide covers the authorization metadata path, `GET` and `DELETE`, and routing of sessions, and
+  several samples in the guide are corrected, among them one that made every resource publicly
+  cacheable.
+- Examples: `http_client` works with servers of earlier revisions again, and `http_server` refuses
+  unknown or incomplete options rather than start without authorization.
 - HTTP client and `kamak_http_agent`: a connection closed by the server cannot raise SIGPIPE, and
   sockets above `FD_SETSIZE` no longer stall an external event loop with libcurl before 8.11.
 

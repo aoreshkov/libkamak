@@ -34,6 +34,7 @@ custom heap:
 ```c
 /* Counts the bytes a client uses; a client runs on one thread, so no locking. */
 typedef struct counting_heap {
+    kamak_allocator alloc;
     size_t used;
     size_t peak;
 } counting_heap;
@@ -79,13 +80,12 @@ static void ch_free(void *ctx, void *ptr)
 static kamak_status create_counted_client(counting_heap *heap, kamak_client_transport *tr,
                                         kamak_client **out)
 {
-    static kamak_allocator alloc; /* must outlive the client */
-    alloc.alloc_fn = ch_alloc;
-    alloc.realloc_fn = ch_realloc;
-    alloc.free_fn = ch_free;
-    alloc.ctx = heap;
+    heap->alloc.alloc_fn = ch_alloc;
+    heap->alloc.realloc_fn = ch_realloc;
+    heap->alloc.free_fn = ch_free;
+    heap->alloc.ctx = heap;
     kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
-    o.allocator = &alloc;
+    o.allocator = &heap->alloc; /* not copied: the heap must outlive the client */
     o.info.name = KAMAK_STR("counted");
     o.info.version = KAMAK_STR("1.0.0");
     return kamak_client_create(&o, tr, out);

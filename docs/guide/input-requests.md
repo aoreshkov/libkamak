@@ -111,6 +111,8 @@ static kamak_status transfer(kamak_call *call, void *user)
         !ok) {
         return kamak_call_add_text(call, KAMAK_STR("Transfer cancelled."));
     }
+    /* The same answer may arrive twice (see below): a real server marks the quote as used
+       here, and refuses one that is. */
     char text[96];
     int n = snprintf(text, sizeof text, "Transferred (%.*s).", (int)state_len, (const char *)state);
     if (n < 0 || (size_t)n >= sizeof text) {
@@ -123,7 +125,10 @@ static kamak_status transfer(kamak_call *call, void *user)
 The engine seals the state with XChaCha20-Poly1305 before it leaves the
 server, bound to the method, the request's parameters, the caller and an
 expiry (`state_ttl_ms`, 10 minutes by default). The client can neither read
-nor change it, nor replay it for another request or another user. The state
+nor change it, nor replay it for another request or another user. The same
+user can send the same retry again, though, and the server accepts it until the
+state expires. Before an action that must happen only once, record on the
+server that the id in the state has been used. The state
 is limited to `max_state_bytes` (16 KiB by default): keep an id there, and
 the data itself on the server, if it is larger.
 
@@ -214,8 +219,11 @@ static kamak_status on_elicit(kamak_client_input *input, void *user)
     /* A real client builds a form from params.requestedSchema and shows it. */
     printf("The server asks: %.*s [y/N] ", (int)message.len, message.ptr);
     fflush(stdout);
-    int c = getchar();
-    if (c == 'y' || c == 'Y') {
+    char line[64] = ""; /* the whole line, or its rest would answer the next question */
+    bool yes = fgets(line, sizeof line, stdin) != NULL && (line[0] == 'y' || line[0] == 'Y');
+    while (strchr(line, '\n') == NULL && fgets(line, sizeof line, stdin) != NULL) {
+    }
+    if (yes) {
         return kamak_client_input_respond(
             input, KAMAK_STR("{\"action\":\"accept\",\"content\":{\"really\":true,\"ok\":true}}"));
     }

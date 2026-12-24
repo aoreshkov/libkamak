@@ -110,10 +110,11 @@ typedef struct kamak_task_options {
 
 /** Options for kamak_server_create(). */
 typedef struct kamak_server_options {
-    uint32_t struct_size;             /**< sizeof(kamak_server_options); set by the INIT macro. */
-    const kamak_allocator *allocator; /**< NULL: the C library. Must be thread-safe. */
-    kamak_implementation info;        /**< Required: `name` and `version`. */
-    kamak_str instructions;           /**< Optional guidance returned by `server/discover`. */
+    uint32_t struct_size; /**< sizeof(kamak_server_options); set by the INIT macro. */
+    /** NULL: the C library. Must be thread-safe. Not copied: must outlive the server. */
+    const kamak_allocator *allocator;
+    kamak_implementation info; /**< Required: `name` and `version`. */
+    kamak_str instructions;    /**< Optional guidance returned by `server/discover`. */
     /**
      * Supported protocol versions, preferred first (see
      * kamak_protocol_version_era()). The stateless ones answer `server/discover`;
@@ -258,7 +259,14 @@ typedef struct kamak_server_options {
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_server_create(const kamak_server_options *options,
                                                            kamak_server **out);
 
-/** Destroys the server. Every dispatched request must have completed. NULL is a no-op. */
+/**
+ * Destroys the server. NULL is a no-op. Before that,
+ *  - every dispatched request must have completed, and every call of
+ *    kamak_server_dispatch() and kamak_call_complete() must have returned: they
+ *    still use the server for a moment after kamak_conn_inflight() dropped to 0
+ *    and the sink's `done` ran. Join or stop the threads that make them;
+ *  - its connections and sessions must have been destroyed.
+ */
 KAMAK_API void kamak_server_destroy(kamak_server *srv);
 
 /**
@@ -436,6 +444,9 @@ KAMAK_NODISCARD KAMAK_API kamak_status kamak_server_set_completion(kamak_server 
  * or URI template). #KAMAK_ERR_NOT_FOUND if there is none. Like the add
  * functions, they may be called before or after kamak_server_start(), from any
  * thread; requests already running finish with the entry they started with.
+ * They, and tasks waiting for input, may still call its handler with its
+ * `user` after the removal, so `user` must stay valid until the server is
+ * destroyed, or until every request that started before the removal has ended.
  * @{
  */
 /** Removes the tool @p name. */
@@ -686,7 +697,8 @@ KAMAK_NODISCARD KAMAK_API kamak_status kamak_server_dispatch(kamak_server *srv,
 /**
  * A connection: the scope of request ids for `notifications/cancelled`.
  * Create one per stdio session or socket. Destroying it cancels its in-flight
- * requests; its memory is released when the last of them completes.
+ * requests; its memory is released when the last of them completes. The server
+ * must outlive it: destroy it before kamak_server_destroy().
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_conn_create(kamak_server *srv, kamak_conn **out);
 /** Destroys the connection, cancelling its in-flight requests. NULL does nothing. */
@@ -712,7 +724,7 @@ KAMAK_API size_t kamak_conn_inflight(const kamak_conn *conn);
  * Responses from the client must be dispatched on the same session.
  */
 
-/** Creates an inactive session. */
+/** Creates an inactive session. Destroy it before kamak_server_destroy(). */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_session_create(kamak_server *srv, kamak_session **out);
 /**
  * Ends the session: cancels its calls (those waiting for client responses end

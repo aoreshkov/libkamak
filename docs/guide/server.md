@@ -28,7 +28,7 @@ static kamak_status create_server(kamak_server **out)
     o.info.title = KAMAK_STR("Weather"); /* optional display name */
     o.instructions = KAMAK_STR("Use `forecast` for anything about the coming days.");
     o.page_size = 50; /* items per tools/list page; default 100 */
-    o.list_cache = (kamak_cache_hint){60000, KAMAK_CACHE_PUBLIC}; /* lists may be cached 1 min */
+    o.list_cache = (kamak_cache_hint){60000, KAMAK_CACHE_PRIVATE}; /* fresh for 1 min, per user */
     return kamak_server_create(&o, out);
 }
 ```
@@ -36,7 +36,9 @@ static kamak_status create_server(kamak_server **out)
 `instructions` reach the model as guidance on how to use the server. The
 cache hints tell clients how long a list or a resource stays fresh, and
 whether it may be shared between users (`KAMAK_CACHE_PUBLIC`) or not
-(`KAMAK_CACHE_PRIVATE`, the default).
+(`KAMAK_CACHE_PRIVATE`, the default). `list_cache` is also the hint of every
+resource without one of its own (`has_cache`), so make it public only if the
+lists and all those resources are the same for every user.
 
 By default the server speaks 2026-07-28 and the session-based revisions
 2025-11-25, 2025-06-18 and 2025-03-26. Set `versions` and `version_count` to
@@ -264,14 +266,25 @@ static kamak_status read_city(kamak_call *call, void *user)
     if (st != KAMAK_OK) {
         return st;
     }
-    char json[256];
-    int n = snprintf(json, sizeof json, "{\"city\":\"%.*s\",\"forecast\":\"sunny\"}", (int)city.len,
-                     city.ptr);
-    if (n < 0 || (size_t)n >= sizeof json || memchr(city.ptr, '"', city.len) != NULL) {
-        return kamak_call_fail(call, KAMAK_RPC_INVALID_PARAMS, KAMAK_STR("unsupported city name"), NULL);
+    /* The variable is the client's: the builder escapes what JSON needs escaped. */
+    kamak_json_builder *b = kamak_call_builder(call);
+    kamak_json_mut *o = kamak_json_mut_object(b);
+    char *json = NULL;
+    size_t len = 0;
+    st = kamak_json_mut_obj_put(b, o, KAMAK_STR("city"), kamak_json_mut_string(b, city));
+    if (st == KAMAK_OK) {
+        st = kamak_json_mut_obj_put(b, o, KAMAK_STR("forecast"),
+                                  kamak_json_mut_string(b, KAMAK_STR("sunny")));
     }
-    return kamak_call_add_resource_text(call, kamak_call_name(call), KAMAK_STR("application/json"),
-                                      (kamak_str){json, (size_t)n});
+    if (st == KAMAK_OK) {
+        st = kamak_json_mut_write(b, o, NULL, &json, &len);
+    }
+    if (st == KAMAK_OK) {
+        st = kamak_call_add_resource_text(call, kamak_call_name(call), KAMAK_STR("application/json"),
+                                        (kamak_str){json, len});
+    }
+    kamak_free(NULL, json);
+    return st;
 }
 
 static kamak_status add_city_template(kamak_server *srv)
@@ -286,8 +299,9 @@ static kamak_status add_city_template(kamak_server *srv)
 ```
 
 A static resource wins over a template that also matches its URI. A read
-that matches nothing is answered with an error by the engine. (Building JSON
-text with `snprintf`, as above, needs care with quotes; the
+that matches nothing is answered with an error by the engine. (Do not put
+such a value into JSON text with `snprintf`: a quote, a backslash or a control
+character in it would break the text. The
 [JSON builder](json.md#building-values) escapes for you.)
 
 ## Prompts

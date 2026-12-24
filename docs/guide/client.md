@@ -190,10 +190,13 @@ static kamak_status print_all_tools(kamak_client *c)
         kamak_str next;
         cursor[0] = '\0';
         if (st == KAMAK_OK &&
-            kamak_json_get_string(kamak_json_obj_get(result, KAMAK_STR("nextCursor")), &next) == KAMAK_OK &&
-            next.len < sizeof cursor) {
-            memcpy(cursor, next.ptr, next.len); /* copy: the result goes with the request */
-            cursor[next.len] = '\0';
+            kamak_json_get_string(kamak_json_obj_get(result, KAMAK_STR("nextCursor")), &next) == KAMAK_OK) {
+            if (next.len < sizeof cursor) {
+                memcpy(cursor, next.ptr, next.len); /* copy: the result goes with the request */
+                cursor[next.len] = '\0';
+            } else {
+                st = KAMAK_ERR_BUFFER_TOO_SMALL; /* not the end of the list: do not hide it */
+            }
         }
         kamak_client_request_free(rq);
         if (st != KAMAK_OK) {
@@ -288,10 +291,25 @@ Requests look the same to the application either way.
 static void print_server(kamak_client *c)
 {
     kamak_client_request *rq = NULL;
-    if (kamak_client_discover(c, NULL, &rq) == KAMAK_OK) {
-        (void)kamak_client_wait(rq); /* an older server answers -32601: that is fine too */
+    kamak_status st = kamak_client_discover(c, NULL, &rq);
+    if (st == KAMAK_OK) {
+        st = kamak_client_wait(rq);
     }
     kamak_client_request_free(rq);
+    if (st == KAMAK_ERR_UNSUPPORTED) {
+        /* An earlier revision has no discover. The client has started `initialize`
+           instead; a ping is sent once that is through. */
+        rq = NULL;
+        st = kamak_client_ping(c, NULL, &rq);
+        if (st == KAMAK_OK) {
+            st = kamak_client_wait(rq);
+        }
+        kamak_client_request_free(rq);
+    }
+    if (st != KAMAK_OK) {
+        printf("no answer: %s\n", kamak_status_str(st));
+        return;
+    }
     kamak_str version = kamak_client_protocol_version(c);
     printf("protocol %.*s (%s)\n", (int)version.len, version.ptr,
            kamak_protocol_version_era(version) == 1 ? "stateless" : "session");

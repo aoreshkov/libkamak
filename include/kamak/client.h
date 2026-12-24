@@ -227,10 +227,11 @@ typedef void (*kamak_client_warning_fn)(void *user, kamak_str message);
 
 /** Options for kamak_client_create(). */
 typedef struct kamak_client_options {
-    uint32_t struct_size;             /**< sizeof(kamak_client_options); set by the INIT macro. */
-    const kamak_allocator *allocator; /**< NULL: the C library. */
-    kamak_implementation info;        /**< Required: `clientInfo` name and version. */
-    bool omit_client_info;            /**< Do not send `clientInfo` (it SHOULD be sent). */
+    uint32_t struct_size; /**< sizeof(kamak_client_options); set by the INIT macro. */
+    const kamak_allocator
+        *allocator;            /**< NULL: the C library. Not copied: must outlive the client. */
+    kamak_implementation info; /**< Required: `clientInfo` name and version. */
+    bool omit_client_info;     /**< Do not send `clientInfo` (it SHOULD be sent). */
     /**
      * Supported protocol versions, preferred first within each era. With
      * versions of both eras the client probes the server (see above).
