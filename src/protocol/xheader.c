@@ -310,6 +310,40 @@ kamak_status kamak__xhdr_encode(kamak_arena *arena, kamak_str value, kamak_str *
     return KAMAK_OK;
 }
 
+bool kamak__xhdr_integer(const kamak_json *value, int64_t *out)
+{
+    const int64_t safe = ((int64_t)1 << 53) - 1;
+    int64_t i = 0;
+    double d = 0;
+    if (kamak_json_type_of(value) != KAMAK_JSON_NUMBER) {
+        return false;
+    }
+    if (kamak_json_is_integer(value)) {
+        if (kamak_json_get_int64(value, &i) != KAMAK_OK) {
+            return false;
+        }
+    } else {
+        /* 42.0 and 1e2 are integers to JSON Schema. */
+        if (kamak_json_get_double(value, &d) != KAMAK_OK || !(d >= (double)-safe) ||
+            !(d <= (double)safe)) {
+            return false;
+        }
+        i = (int64_t)d;
+        if ((double)i != d) {
+            return false;
+        }
+    }
+    *out = i;
+    return i <= safe && i >= -safe;
+}
+
+bool kamak__xhdr_mirrored(const kamak_json *value)
+{
+    int64_t i;
+    kamak_json_type t = kamak_json_type_of(value);
+    return t == KAMAK_JSON_STRING || t == KAMAK_JSON_BOOL || kamak__xhdr_integer(value, &i);
+}
+
 kamak_status kamak__xhdr_render(kamak_arena *arena, const kamak_json *value, kamak_str *out,
                                 bool *present)
 {
@@ -331,9 +365,7 @@ kamak_status kamak__xhdr_render(kamak_arena *arena, const kamak_json *value, kam
     }
     case KAMAK_JSON_NUMBER: {
         int64_t i = 0;
-        const int64_t safe = ((int64_t)1 << 53) - 1;
-        if (!kamak_json_is_integer(value) || kamak_json_get_int64(value, &i) != KAMAK_OK ||
-            i > safe || i < -safe) {
+        if (!kamak__xhdr_integer(value, &i)) {
             return KAMAK_OK; /* not an integer header value */
         }
         size_t at = sizeof num;

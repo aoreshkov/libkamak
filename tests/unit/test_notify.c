@@ -619,3 +619,122 @@ UTEST(notify, blocked_stdout)
     kamak_server_destroy(p.srv);
     gate_dispose(&p.out);
 }
+
+/* ---- Cancelling from several threads --------------------------------------------- */
+
+typedef struct cancel_ctx {
+    kamak_server *srv;
+    kamak_session *s;
+    kamak_conn *conn;
+    kamak__atomic *go;
+    bool all;
+} cancel_ctx;
+
+static kamak_status null_send(void *ctx, kamak_str message, unsigned flags)
+{
+    (void)ctx;
+    (void)message;
+    (void)flags;
+    return KAMAK_OK;
+}
+
+static void cancel_thread(void *arg)
+{
+    const cancel_ctx *x = arg;
+    while (kamak__atomic_load(x->go) == 0) {
+        kamak__cpu_relax();
+    }
+    if (x->all) {
+        kamak_conn_cancel_all(x->conn);
+        return;
+    }
+    for (int i = 0; i < 4; i++) {
+        char msg[128];
+        (void)snprintf(msg, sizeof msg,
+                       "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\","
+                       "\"params\":{\"requestId\":%d}}",
+                       10 + i);
+        kamak_inbound in = KAMAK_INBOUND_INIT;
+        in.message = kamak_str_from_cstr(msg);
+        in.conn = x->conn;
+        in.session = x->s;
+        kamak_sink sink = {null_send, NULL, NULL};
+        if (kamak_server_dispatch(x->srv, &in, &sink) != KAMAK_OK) {
+            abort();
+        }
+    }
+}
+
+static kamak_status h_ask(kamak_call *call, void *user)
+{
+    (void)user;
+    kamak_json_mut *schema = kamak_json_mut_object(kamak_call_builder(call));
+    kamak_status st = kamak_call_request_elicitation(call, KAMAK_STR("q"), KAMAK_STR("?"), schema);
+    return st == KAMAK_OK ? KAMAK_INPUT_REQUIRED : st;
+}
+
+static void count_done(void *ctx)
+{
+    kamak__atomic_add(ctx, 1);
+}
+
+/* Session calls that wait for the client's answers, cancelled in overlapping ways: each ends
+   exactly once. */
+UTEST(notify, overlapping_cancellations)
+{
+    kamak_server_options o = KAMAK_SERVER_OPTIONS_INIT;
+    o.info.name = KAMAK_STR("t");
+    o.info.version = KAMAK_STR("1");
+    kamak_server *srv = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_server_create(&o, &srv));
+    kamak_tool_def t = KAMAK_TOOL_DEF_INIT;
+    t.name = KAMAK_STR("ask");
+    t.fn = h_ask;
+    ASSERT_EQ(KAMAK_OK, kamak_server_add_tool(srv, &t));
+    ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
+    for (int round = 0; round < 200; round++) {
+        kamak_session *s = NULL;
+        kamak_conn *conn = NULL;
+        ASSERT_EQ(KAMAK_OK, kamak_session_create(srv, &s));
+        ASSERT_EQ(KAMAK_OK, kamak_conn_create(srv, &conn));
+        kamak__atomic done;
+        kamak__atomic go;
+        kamak__atomic_store(&done, 0);
+        kamak__atomic_store(&go, 0);
+        kamak_inbound in = KAMAK_INBOUND_INIT;
+        in.conn = conn;
+        in.session = s;
+        kamak_sink quiet = {null_send, NULL, NULL};
+        in.message =
+            KAMAK_STR("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{"
+                      "\"protocolVersion\":\"2025-11-25\",\"capabilities\":{"
+                      "\"elicitation\":{}},\"clientInfo\":{\"name\":\"c\",\"version\":\"1\"}"
+                      "}}");
+        ASSERT_EQ(KAMAK_OK, kamak_server_dispatch(srv, &in, &quiet));
+        kamak_sink sink = {null_send, count_done, &done};
+        for (int i = 0; i < 4; i++) {
+            char msg[128];
+            (void)snprintf(msg, sizeof msg,
+                           "{\"jsonrpc\":\"2.0\",\"id\":%d,\"method\":\"tools/call\","
+                           "\"params\":{\"name\":\"ask\"}}",
+                           10 + i);
+            in.message = kamak_str_from_cstr(msg);
+            ASSERT_EQ(KAMAK_PENDING, kamak_server_dispatch(srv, &in, &sink));
+        }
+        cancel_ctx x[3] = {
+            {srv, s, conn, &go, true}, {srv, s, conn, &go, false}, {srv, s, conn, &go, true}};
+        kamak__thread th[3];
+        for (int i = 0; i < 3; i++) {
+            ASSERT_EQ(KAMAK_OK, kamak__thread_create(&th[i], cancel_thread, &x[i]));
+        }
+        kamak__atomic_store(&go, 1);
+        for (int i = 0; i < 3; i++) {
+            kamak__thread_join(&th[i]);
+        }
+        EXPECT_EQ(4, kamak__atomic_load(&done));
+        EXPECT_EQ((size_t)0, kamak_conn_inflight(conn));
+        kamak_conn_destroy(conn);
+        kamak_session_destroy(s);
+    }
+    kamak_server_destroy(srv);
+}

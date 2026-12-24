@@ -39,7 +39,10 @@ typedef struct kamak_stdio_options {
 
 /**
  * Serves @p srv (already started) until end of input. @p options may be NULL.
- * Returns #KAMAK_OK at end of input, #KAMAK_ERR_IO if reading or writing failed.
+ * Returns #KAMAK_OK at end of input, #KAMAK_ERR_IO if reading or writing failed,
+ * and #KAMAK_ERR_INVALID_ARGUMENT if the server has not been started. A message
+ * for which there is no memory is answered with an error, without its id if
+ * that could not be read, and serving goes on.
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_stdio_serve(kamak_server *srv,
                                                          const kamak_stdio_options *options);

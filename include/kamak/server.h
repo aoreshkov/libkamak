@@ -611,6 +611,10 @@ KAMAK_NODISCARD KAMAK_API kamak_status kamak_server_add_method(kamak_server *srv
  * together, as one array flagged #KAMAK_SINK_FINAL. Deferred requests send
  * from the thread that calls kamak_call_complete(), so a sink shared across
  * exchanges must be thread-safe.
+ *
+ * A status other than #KAMAK_OK from @ref send means that the message is lost:
+ * the peer has gone, say. The engine goes on with the exchange and still calls
+ * @ref done; cancel what no longer has a reader with kamak_conn_cancel_all().
  */
 typedef struct kamak_sink {
     /**
@@ -671,8 +675,9 @@ typedef struct kamak_inbound {
  * (`done` has run), #KAMAK_PENDING if a handler deferred (`done` runs later),
  * or an error (nothing sent, `done` not called): #KAMAK_ERR_INVALID_ARGUMENT,
  * or #KAMAK_ERR_NO_MEMORY if not even an error response could be allocated.
- * Protocol violations by the peer are answered on the wire, not returned.
- * Thread-safe after kamak_server_start().
+ * Protocol violations by the peer are answered on the wire, not returned, and
+ * so is a lack of memory while a request is handled (`-32603`).
+ * Thread-safe after kamak_server_start(); before it, #KAMAK_ERR_INVALID_ARGUMENT.
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_server_dispatch(kamak_server *srv,
                                                              const kamak_inbound *in,
@@ -756,6 +761,8 @@ typedef enum kamak_list {
  * functions below, so the sink must be thread-safe: several threads may call
  * it at once. While one of them sends, ending the subscription does not wait
  * for it; that thread then sends the final response and calls `done`.
+ * A connection can have 1024 subscriptions open; a further request for one is
+ * answered with an error.
  */
 
 /**
@@ -763,11 +770,14 @@ typedef enum kamak_list {
  * ::kamak_list bits in @p lists to every subscription that asked for them, and
  * to every session with a sink if the list's `listChanged` is declared.
  * Adding or removing entries after kamak_server_start() calls this itself.
+ * #KAMAK_ERR_NO_MEMORY if at least one of them did not get it for lack of memory;
+ * the others did.
  */
 KAMAK_API kamak_status kamak_server_notify_list_changed(kamak_server *srv, unsigned lists);
 /**
  * Sends `notifications/resources/updated` to every subscription watching
  * @p uri, and to every session that subscribed to it with `resources/subscribe`.
+ * #KAMAK_ERR_NO_MEMORY as for kamak_server_notify_list_changed().
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_server_notify_resource_updated(kamak_server *srv,
                                                                             kamak_str uri);
@@ -890,6 +900,13 @@ KAMAK_API kamak_json_builder *kamak_call_builder(kamak_call *call);
 /* Calls: notifications during the request                                    */
 /* ------------------------------------------------------------------------- */
 
+/*
+ * These functions return #KAMAK_OK also when the transport could not deliver
+ * the message: a client that has gone is no fault of the handler, which learns
+ * of it with kamak_call_is_cancelled(). #KAMAK_ERR_NO_MEMORY means that the
+ * message was not sent; the call can go on.
+ */
+
 /**
  * Sends `notifications/progress` if the request carried a progress token
  * (otherwise does nothing). @p progress must increase on every call.
@@ -918,7 +935,10 @@ KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_notify(kamak_call *call, kamak
 /** True if a message at @p level would be sent (logging on, level requested). */
 KAMAK_DEPRECATED(KAMAK__MSG_LOGGING)
 KAMAK_API bool kamak_call_log_enabled(const kamak_call *call, kamak_log_level level);
-/** Sends `notifications/message` if enabled. @p logger may be empty. */
+/**
+ * Sends `notifications/message` if enabled. @p logger may be empty. @p data stays usable: it may
+ * be logged again or become part of the result.
+ */
 KAMAK_DEPRECATED(KAMAK__MSG_LOGGING)
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_log(kamak_call *call, kamak_log_level level,
                                                       kamak_str logger, kamak_json_mut *data);
@@ -932,7 +952,11 @@ KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_log_text(kamak_call *call, kam
 /* ------------------------------------------------------------------------- */
 
 /* Tools (`CallToolResult`). */
-/** Appends a content block (a JSON object from kamak_call_builder()). Tools only. */
+/**
+ * Appends a content block (a JSON object from kamak_call_builder()). Tools only. A NULL
+ * @p block gives the builder's error, such as #KAMAK_ERR_NO_MEMORY, if it has one, else
+ * #KAMAK_ERR_TYPE_MISMATCH.
+ */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_add_content(kamak_call *call,
                                                               kamak_json_mut *block);
 /** Appends a text content block. Tools only. */
@@ -940,6 +964,8 @@ KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_add_text(kamak_call *call, kam
 /**
  * Sets `structuredContent`. If the result has no content blocks, the engine
  * adds its serialization as a text block, as the specification recommends.
+ * In a session of an earlier revision, where it must be an object, any other
+ * value is sent as that text block only.
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_set_structured(kamak_call *call,
                                                                  kamak_json_mut *value);
@@ -1010,7 +1036,9 @@ KAMAK_API kamak_status kamak_call_fail(kamak_call *call, int64_t code, kamak_str
 /**
  * Checks that the client declared every capability in @p caps. If not,
  * records them for a `-32021` error (`-32602` on a 2025-11-25 or older
- * session) and returns #KAMAK_ERR_UNSUPPORTED.
+ * session) and returns #KAMAK_ERR_UNSUPPORTED. The error is sent if the handler
+ * then returns that or another error; it may instead do without and return
+ * #KAMAK_OK with a result.
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_require(kamak_call *call, unsigned caps);
 /** The same for extension @p id: the client must have declared it. */

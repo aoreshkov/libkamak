@@ -303,10 +303,11 @@ kamak_status kamak__state_open(kamak_call *call, kamak_str sealed)
         max_bin = SIZE_MAX; /* the bound saturates rather than wrapping to a few bytes */
     }
     size_t max_text = kamak__base64_encoded_len(max_bin, KAMAK__B64_URL_NOPAD);
-    if (sealed.len == 0 || sealed.len > max_text) {
+    size_t cap = kamak__base64_decoded_max(sealed.len);
+    if (sealed.len > max_text ||
+        cap < (size_t)HEADER_BYTES + PLAIN_PREFIX + KAMAK__AEAD_TAG_BYTES) {
         return KAMAK_ERR_PROTOCOL;
     }
-    size_t cap = kamak__base64_decoded_max(sealed.len);
     uint8_t *bin = kamak__malloc(alloc, cap);
     if (bin == NULL) {
         return KAMAK_ERR_NO_MEMORY;

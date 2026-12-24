@@ -35,8 +35,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
 - A malformed response (such as a `result` that is not an object) now ends the client request it
   answers with `KAMAK_ERR_PROTOCOL`, as documented. The request stayed in flight until its timeout,
   or forever without one.
-- `kamak_call_progress()` no longer keeps the memory of each message until the call ends.
-
+- `kamak_call_progress()`, `kamak_call_log()` and `kamak_call_log_text()` no longer keep the memory
+  of each message until the call ends, and a value passed to `kamak_call_log()` stays usable.
 - URI templates: `{.var}` matches values that contain dots, a non-ASCII literal matches the
   percent-encoded form that RFC 6570 expansion produces, the prefix modifier counts characters
   rather than percent-encoded bytes and applies to `{?var:n}` and `{&var:n}` too, and the matching
@@ -53,6 +53,26 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
 - `kamak_arena_create()` with a cap at or below the block size made an arena that refused every
   allocation.
 - An SSE event with exactly the maximum size is accepted.
+- Servers answer every request when memory runs out, with its id wherever the id could be read, and
+  `kamak_stdio_serve()` reports a server that was not started instead of ignoring the input.
+- Cancelling the same request of a session from two threads at once could end it twice.
+- Over HTTP, custom notifications need the same matching headers as requests. A `Mcp-Param-*`
+  header without a value in the body is refused, and one is required for an integer written as
+  `42.0` but not for an integer beyond 2^53, which clients cannot mirror.
+- The protocol version of a request is checked before its method, a server with only session-based
+  revisions answers stateless requests with `-32601`, and a batch gets no answer for what is not a
+  request.
+- Sessions of earlier revisions no longer see an `outputSchema` or `structuredContent` that is not
+  an object, which those revisions do not allow.
+- A handler that went on without a capability after `kamak_call_require()` failed had its result
+  replaced by the error.
+- Subscriptions are limited to 1024 for each connection, and the URIs a session watches to 1 MiB.
+  A subscription whose acknowledgement could not be sent for lack of memory gets an error, and
+  `kamak_server_notify_list_changed()` and `kamak_server_notify_resource_updated()` report
+  `KAMAK_ERR_NO_MEMORY`.
+- Tasks: `tasks/update` with more `inputResponses` than the server can have asked for is refused,
+  answers are copied and `now_ms_fn` is called without a lock held, and keys with a NUL character
+  are told apart.
 
 ## [0.2.0] - 2026-12-15
 

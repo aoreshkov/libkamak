@@ -209,6 +209,7 @@ static void entry_unref(const kamak_allocator *alloc, kamak__entry *e)
         return;
     }
     kamak_json_doc_free(e->desc);
+    kamak_json_doc_free(e->legacy_desc);
     kamak_schema_free(e->input_schema);
     kamak__uritemplate_free(e->tmpl);
     kamak_arena_destroy(e->arena);
@@ -710,6 +711,7 @@ static kamak_status copy_keys(kamak_server *srv)
     if (srv->keys == NULL) {
         return KAMAK_ERR_NO_MEMORY;
     }
+    srv->key_count = n; /* from here on they are wiped, whatever happens */
     if (o->state_key_count == 0) {
         srv->keys[0].id = 0;
         KAMAK__TRY(kamak__server_random(srv, srv->keys[0].key, sizeof srv->keys[0].key));
@@ -723,7 +725,6 @@ static kamak_status copy_keys(kamak_server *srv)
             srv->keys[i] = o->state_keys[i];
         }
     }
-    srv->key_count = n;
     srv->opts.state_keys = NULL; /* never keep a pointer to caller memory */
     return KAMAK_OK;
 }
@@ -860,6 +861,16 @@ static kamak_status finish_entry(kamak_server *srv, kamak_json_builder *b, kamak
 {
     KAMAK__TRY(kamak_json_builder_status(b));
     KAMAK__TRY(kamak__json_freeze(b, desc, srv->alloc, &e->desc));
+    const kamak_json *root = kamak_json_doc_root(e->desc);
+    const kamak_json *output = kamak_json_obj_get(root, KAMAK_STR("outputSchema"));
+    kamak_str type;
+    if (output != NULL && srv->legacy_version_count != 0 &&
+        (kamak_json_get_string(kamak_json_obj_get(output, KAMAK_STR("type")), &type) != KAMAK_OK ||
+         !kamak_str_eq(type, KAMAK_STR("object")))) {
+        /* Session-based revisions allow object results only. */
+        KAMAK__TRY(
+            kamak__json_without(root, KAMAK_STR("outputSchema"), srv->alloc, &e->legacy_desc));
+    }
     e->key = kamak_arena_strdup(e->arena, key);
     return e->key.ptr != NULL ? KAMAK_OK : KAMAK_ERR_NO_MEMORY;
 }

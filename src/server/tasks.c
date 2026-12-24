@@ -34,7 +34,14 @@ typedef struct task_input {
     kamak_str key;  /* the handler's key, read back with kamak_call_input_response() */
     kamak_str wire; /* the key the client sees: unique over the task's lifetime */
     bool answered;
+    const kamak_json *response; /* once answered; in one of the task's answers */
 } task_input;
+
+/* The responses of one tasks/update, kept until the call resumes. */
+typedef struct task_answers {
+    struct task_answers *next;
+    kamak_json_doc *doc;
+} task_answers;
 
 struct kamak__task {
     kamak_server *srv;
@@ -62,8 +69,9 @@ struct kamak__task {
     size_t pending_count;
     size_t pending_left;
     char *pending_keys; /* storage of pending[].key and pending[].wire */
-    kamak__buf issued;  /* every wire key so far, each followed by a NUL; the call's thread only */
-    kamak_call *call;   /* while unsettled */
+    task_answers *answers;
+    kamak__buf issued; /* every wire key so far, each after its length; the call's thread only */
+    kamak_call *call;  /* while unsettled */
 };
 
 static bool is_terminal(task_status s)
@@ -84,9 +92,21 @@ static void notify(kamak_server *srv, const char *id)
     kamak__subs_task_changed(srv, (kamak_str){id, 32});
 }
 
+static void free_answers(const kamak_allocator *alloc, task_answers *a)
+{
+    while (a != NULL) {
+        task_answers *next = a->next;
+        kamak_json_doc_free(a->doc);
+        kamak__free(alloc, a);
+        a = next;
+    }
+}
+
 static void free_inputs(kamak__task *t)
 {
     const kamak_allocator *alloc = t->srv->alloc;
+    free_answers(alloc, t->answers);
+    t->answers = NULL;
     kamak_json_doc_free(t->inputs);
     kamak__free(alloc, t->pending);
     kamak__free(alloc, t->pending_keys);
@@ -643,26 +663,35 @@ static bool issued_has(const kamak__buf *issued, kamak_str key)
 {
     size_t i = 0;
     while (i < issued->len) {
-        const char *s = issued->data + i;
-        size_t n = strlen(s);
-        if (n == key.len && memcmp(s, key.ptr, n) == 0) {
+        size_t n;
+        memcpy(&n, issued->data + i, sizeof n);
+        i += sizeof n;
+        if (n == key.len && memcmp(issued->data + i, key.ptr, n) == 0) {
             return true;
         }
-        i += n + 1;
+        i += n;
     }
     return false;
+}
+
+static kamak_status issue(kamak__buf *issued, kamak_str key, kamak_str suffix, size_t *off,
+                          size_t *len)
+{
+    *len = key.len + suffix.len;
+    KAMAK__TRY(kamak__buf_append(issued, len, sizeof *len));
+    *off = issued->len;
+    KAMAK__TRY(kamak__buf_append(issued, key.ptr, key.len));
+    return kamak__buf_append(issued, suffix.ptr, suffix.len);
 }
 
 /* Appends a wire key for @p key to t->issued: the key itself the first time,
    then key-2, key-3, ... so a key never names two requests of one task. */
 static kamak_status issue_key(kamak__task *t, kamak_str key, size_t *off, size_t *len)
 {
-    *off = t->issued.len;
     if (!issued_has(&t->issued, key)) {
-        KAMAK__TRY(kamak__buf_append(&t->issued, key.ptr, key.len));
-        *len = key.len;
-        return kamak__buf_append_byte(&t->issued, '\0');
+        return issue(&t->issued, key, KAMAK_STR(""), off, len);
     }
+    size_t before = t->issued.len;
     for (uint64_t n = 2;; n++) {
         char suffix[24];
         size_t sl = 0;
@@ -675,15 +704,12 @@ static kamak_status issue_key(kamak__task *t, kamak_str key, size_t *off, size_t
         while (dl != 0) {
             suffix[sl++] = digits[--dl];
         }
-        t->issued.len = *off;
-        KAMAK__TRY(kamak__buf_append(&t->issued, key.ptr, key.len));
-        KAMAK__TRY(kamak__buf_append(&t->issued, suffix, sl));
-        kamak_str cand = {t->issued.data + *off, key.len + sl};
-        t->issued.len = *off; /* not yet recorded: look it up among the earlier keys */
-        if (!issued_has(&t->issued, cand)) {
-            t->issued.len = *off + cand.len;
-            *len = cand.len;
-            return kamak__buf_append_byte(&t->issued, '\0');
+        KAMAK__TRY(issue(&t->issued, key, (kamak_str){suffix, sl}, off, len));
+        size_t after = t->issued.len;
+        t->issued.len = before; /* not yet recorded: look it up among the earlier keys */
+        if (!issued_has(&t->issued, (kamak_str){t->issued.data + *off, *len})) {
+            t->issued.len = after;
+            return KAMAK_OK;
         }
     }
 }
@@ -910,15 +936,25 @@ void kamak__task_resume(kamak_call *call)
 
 /* ---- Requests ------------------------------------------------------------- */
 
+/* What update_locked() leaves to do once the lock is released. */
+typedef struct task_resume {
+    kamak_call *call; /* the last input was answered: run its next round */
+    task_input *pending;
+    size_t pending_count;
+    char *pending_keys;
+    task_answers *answers;
+} task_resume;
+
 /* Under the lock: records the responses to outstanding input requests; keys
-   that are not outstanding are ignored. Returns the call to resume when the
-   last one is answered. */
-static kamak_call *update_locked(kamak__task *t, const kamak_json *responses, uint64_t now)
+   that are not outstanding are ignored. *answers owns the responses and is taken
+   over if any is used. */
+static void update_locked(kamak__task *t, task_answers **answers, uint64_t now, task_resume *out)
 {
     if (t->status != TS_INPUT_REQUIRED || !t->parked) {
-        return NULL;
+        return;
     }
-    kamak_call *c = t->call;
+    const kamak_json *responses = kamak_json_doc_root((*answers)->doc);
+    bool used = false;
     kamak_json_iter it;
     kamak_str key;
     const kamak_json *v;
@@ -930,25 +966,73 @@ static kamak_call *update_locked(kamak__task *t, const kamak_json *responses, ui
                     continue;
                 }
                 p->answered = true;
+                p->response = v;
+                used = true;
                 t->pending_left--;
-                if (kamak_json_mut_obj_put(c->resp_b, c->resp_obj, p->key,
-                                           kamak_json_mut_copy(c->resp_b, v)) != KAMAK_OK) {
-                    /* The task fails when it resumes. */
-                    (void)kamak_call_fail(c, KAMAK_RPC_INTERNAL_ERROR, KAMAK_STR("Internal error"),
-                                          NULL);
-                }
                 break;
             }
         }
     }
+    if (used) {
+        (*answers)->next = t->answers;
+        t->answers = *answers;
+        *answers = NULL;
+    }
     touch_locked(t, now);
     if (t->pending_left != 0) {
-        return NULL;
+        return;
     }
+    out->call = t->call; /* the task's hold on the call passes to the resumer */
+    out->pending = t->pending;
+    out->pending_count = t->pending_count;
+    out->pending_keys = t->pending_keys;
+    out->answers = t->answers;
+    t->pending = NULL;
+    t->pending_keys = NULL;
+    t->answers = NULL;
     t->parked = false;
     t->status = TS_WORKING;
     free_inputs(t);
-    return c; /* the task's hold on the call passes to the resumer */
+}
+
+/* Gives a call that is to resume the responses, in the order of its requests. */
+static void collect_responses(const kamak_allocator *alloc, task_resume *r)
+{
+    kamak_call *c = r->call;
+    for (size_t i = 0; i < r->pending_count && !c->has_error; i++) {
+        if (kamak_json_mut_obj_put(c->resp_b, c->resp_obj, r->pending[i].key,
+                                   kamak_json_mut_copy(c->resp_b, r->pending[i].response)) !=
+            KAMAK_OK) {
+            /* The task fails when it resumes. */
+            (void)kamak_call_fail(c, KAMAK_RPC_INTERNAL_ERROR, KAMAK_STR("Internal error"), NULL);
+        }
+    }
+    kamak__free(alloc, r->pending);
+    kamak__free(alloc, r->pending_keys);
+    free_answers(alloc, r->answers);
+}
+
+/* A copy of the responses that outlives the request, made before taking the lock: they may be
+   large. */
+static kamak_status copy_answers(const kamak_allocator *alloc, const kamak_json *responses,
+                                 task_answers **out)
+{
+    task_answers *a = kamak__calloc(alloc, 1, sizeof *a);
+    if (a == NULL) {
+        return KAMAK_ERR_NO_MEMORY;
+    }
+    kamak_json_builder *b = NULL;
+    kamak_status st = kamak_json_builder_create(alloc, &b);
+    if (st == KAMAK_OK) {
+        st = kamak__json_freeze(b, kamak_json_mut_copy(b, responses), alloc, &a->doc);
+        kamak_json_builder_free(b);
+    }
+    if (st != KAMAK_OK) {
+        kamak__free(alloc, a);
+        return st;
+    }
+    *out = a;
+    return KAMAK_OK;
 }
 
 void kamak__tasks_request(kamak_server *srv, kamak__method method, const kamak_json *params,
@@ -970,7 +1054,21 @@ void kamak__tasks_request(kamak_server *srv, kamak__method method, const kamak_j
             out->message = "Invalid params: inputResponses must be an object";
             return;
         }
+        /* Everything a client may have been asked for, should it send all its answers again. */
+        uint64_t most = (uint64_t)srv->opts.max_input_requests * srv->opts.max_input_rounds;
+        if (kamak_json_size(responses) > most) {
+            out->message = "Invalid params: too many inputResponses";
+            return;
+        }
     }
+    task_answers *answers = NULL;
+    if (responses != NULL && copy_answers(srv->alloc, responses, &answers) != KAMAK_OK) {
+        out->code = KAMAK_RPC_INTERNAL_ERROR;
+        out->message = "Internal error";
+        return;
+    }
+    task_resume resume;
+    memset(&resume, 0, sizeof resume);
     kamak_json_mut *res = kamak_json_mut_object(b);
     uint64_t now = kamak__server_now(srv);
     release_list r = {NULL, NULL};
@@ -989,8 +1087,8 @@ void kamak__tasks_request(kamak_server *srv, kamak__method method, const kamak_j
             st = render_locked(srv, b, res, t, &held);
             break;
         case KAMAK__M_TASKS_UPDATE:
-            out->resume = update_locked(t, responses, now);
-            changed = out->resume != NULL; /* working again */
+            update_locked(t, &answers, now, &resume);
+            changed = resume.call != NULL; /* working again */
             break;
         default: /* KAMAK__M_TASKS_CANCEL */
             if (!is_terminal(t->status)) {
@@ -1005,6 +1103,11 @@ void kamak__tasks_request(kamak_server *srv, kamak__method method, const kamak_j
     }
     kamak__spin_unlock(&srv->tasks_lock);
     release_all(&r);
+    free_answers(srv->alloc, answers);
+    if (resume.call != NULL) {
+        collect_responses(srv->alloc, &resume);
+        out->resume = resume.call;
+    }
     if (!found) {
         out->message = "Failed to retrieve task: Task not found";
         return;
@@ -1064,8 +1167,9 @@ size_t kamak_server_task_count(kamak_server *srv)
         return 0;
     }
     release_list r = {NULL, NULL};
+    uint64_t now = kamak__server_now(srv); /* the application's clock: not under the lock */
     kamak__spin_lock(&srv->tasks_lock);
-    sweep_locked(srv, kamak__server_now(srv), &r);
+    sweep_locked(srv, now, &r);
     size_t n = srv->task_count;
     kamak__spin_unlock(&srv->tasks_lock);
     release_all(&r);

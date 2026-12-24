@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "kamak/stdio.h"
+#include "test_alloc.h"
 #include "utest.h"
 
 typedef struct io_script {
@@ -213,4 +214,56 @@ UTEST(stdio, raw_newlines_stay_on_one_line)
     EXPECT_EQ('\n', s.out[s.out_len - 1]);
     EXPECT_TRUE(strchr(s.out, '\r') == NULL);
     EXPECT_TRUE(strstr(s.out, "{\"type\":\"text\",  \"text\":\"raw\"}") != NULL);
+}
+
+UTEST(stdio, a_server_that_is_not_started_is_an_error)
+{
+    kamak_server_options o = KAMAK_SERVER_OPTIONS_INIT;
+    o.info.name = KAMAK_STR("stdio-test");
+    o.info.version = KAMAK_STR("1");
+    kamak_server *srv = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_server_create(&o, &srv));
+    static const char in[] = DISCOVER(1) "\n" DISCOVER(2) "\n";
+    io_script s = {.in = in, .in_len = sizeof in - 1, .chunk = 4096};
+    kamak_stdio_options so = KAMAK_STDIO_OPTIONS_INIT;
+    so.read_fn = s_read;
+    so.write_fn = s_write;
+    so.io_user = &s;
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_stdio_serve(srv, &so));
+    kamak_server_destroy(srv);
+}
+
+/* Whichever allocation fails, every message gets a line. */
+UTEST(stdio, out_of_memory_is_answered)
+{
+    static const char in[] = DISCOVER(1) "\n" DISCOVER(2) "\n";
+    bool completed = false;
+    for (long fail = 0; fail < 5000 && !completed; fail++) {
+        test_alloc ta;
+        test_alloc_init(&ta, -1);
+        kamak_server_options o = KAMAK_SERVER_OPTIONS_INIT;
+        o.allocator = &ta.base;
+        o.info.name = KAMAK_STR("stdio-test");
+        o.info.version = KAMAK_STR("1");
+        kamak_server *srv = NULL;
+        ASSERT_EQ(KAMAK_OK, kamak_server_create(&o, &srv));
+        ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
+        ta.fail_at = ta.calls + fail;
+        io_script s = {.in = in, .in_len = sizeof in - 1, .chunk = 4096};
+        kamak_stdio_options so = KAMAK_STDIO_OPTIONS_INIT;
+        so.read_fn = s_read;
+        so.write_fn = s_write;
+        so.io_user = &s;
+        kamak_status st = kamak_stdio_serve(srv, &so);
+        if (st == KAMAK_OK) {
+            ASSERT_EQ((size_t)2, count_lines(s.out));
+        } else {
+            ASSERT_EQ(KAMAK_ERR_NO_MEMORY, st); /* before the first message */
+            ASSERT_EQ((size_t)0, s.out_len);
+        }
+        completed = ta.failures == 0;
+        kamak_server_destroy(srv);
+        ASSERT_EQ(0, ta.live);
+    }
+    ASSERT_TRUE(completed);
 }

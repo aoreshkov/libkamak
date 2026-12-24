@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* Extensions and custom methods (SEP-3371) through an in-memory sink. */
+#define KAMAK_NO_DEPRECATION_WARNINGS /* logging */
+
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -928,6 +930,47 @@ UTEST(extension, received_notifications_run_their_handler)
         EXPECT_EQ((size_t)1, c.done);
     }
     EXPECT_EQ(2, h.runs);
+    /* Over HTTP the headers must be there and agree with the body. */
+    static const struct {
+        const char *version, *method;
+        const char *error; /* NULL: the handler runs */
+    } posts[] = {
+        {"2026-07-28", "com.example/seen", NULL},
+        {"2026-07-28", "tools/list", "-32020"},
+        {"2026-07-28", NULL, "-32020"},
+        {NULL, "com.example/seen", "-32020"},
+        {"2025-11-25", "com.example/seen", "-32020"},
+    };
+    static const char seen[] = NOTE("com.example/seen", ",\"params\":{\"n\":7," META "}");
+    static const char bare[] = NOTE("com.example/seen", ",\"params\":{\"n\":7}");
+    for (size_t i = 0; i < sizeof posts / sizeof posts[0]; i++) {
+        kamak_header hv[2];
+        kamak_inbound in = KAMAK_INBOUND_INIT;
+        in.http = true;
+        in.headers = hv;
+        if (posts[i].version != NULL) {
+            hv[in.header_count].name = KAMAK_STR("MCP-Protocol-Version");
+            hv[in.header_count++].value = kamak_str_from_cstr(posts[i].version);
+        }
+        if (posts[i].method != NULL) {
+            hv[in.header_count].name = KAMAK_STR("Mcp-Method");
+            hv[in.header_count++].value = kamak_str_from_cstr(posts[i].method);
+        }
+        for (int with_meta = 0; with_meta < 2; with_meta++) {
+            cap_reset(&c);
+            in.message = kamak_str_from_cstr(with_meta ? seen : bare);
+            kamak_sink sink = {cap_send, cap_done, &c};
+            int before = h.runs;
+            ASSERT_EQ(KAMAK_OK, kamak_server_dispatch(srv, &in, &sink));
+            EXPECT_EQ((size_t)1, c.done);
+            EXPECT_EQ(posts[i].error == NULL ? 1 : 0, h.runs - before);
+            if (posts[i].error != NULL) {
+                EXPECT_TRUE(has(&c, "\"code\":-3202"));
+                EXPECT_TRUE((c.flags[0] & KAMAK_SINK_REJECTED) != 0);
+            }
+        }
+    }
+    h.runs = 2;
     /* With an id it is a request, which this method is not. */
     ASSERT_EQ(KAMAK_OK, dispatch(srv, &c, REQ("com.example/seen", META, ",\"n\":7")));
     EXPECT_TRUE(has(&c, "\"code\":-32601"));
@@ -1073,6 +1116,11 @@ UTEST(extension, a_long_stream_does_not_grow_the_call)
                   kamak_call_notify(p.call, KAMAK_STR("com.example/hit"), KAMAK_STR("{\"n\":1}")));
     }
     EXPECT_EQ((size_t)4000, sent);
+    /* Logging text does not either; a value the handler builds is the handler's affair. */
+    for (int i = 0; i < 2000; i++) {
+        ASSERT_EQ(KAMAK_OK, kamak_call_log_text(p.call, KAMAK_LOG_ERROR, KAMAK_STR("l"),
+                                                KAMAK_STR("still searching")));
+    }
     EXPECT_EQ(before, a.live);
     kamak_call_complete(p.call, KAMAK_OK);
     kamak_server_destroy(srv);

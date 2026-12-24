@@ -157,14 +157,15 @@ static bool blank(kamak_str line)
     return true;
 }
 
-static void dispatch_line(kamak_server *srv, stdio_state *s, kamak_conn *conn,
-                          kamak_session *session, kamak_str line)
+/* Fails if the server refuses to take messages at all (it is not started). */
+static kamak_status dispatch_line(kamak_server *srv, stdio_state *s, kamak_conn *conn,
+                                  kamak_session *session, kamak_str line)
 {
     if (line.len != 0 && line.ptr[line.len - 1] == '\r') {
         line.len--; /* tolerate CRLF framing */
     }
     if (blank(line)) {
-        return;
+        return KAMAK_OK;
     }
     kamak__mutex_lock(&s->mu);
     s->outstanding++;
@@ -175,9 +176,18 @@ static void dispatch_line(kamak_server *srv, stdio_state *s, kamak_conn *conn,
     in.session = session;
     kamak_sink sink = {sink_send, sink_done, s};
     kamak_status st = kamak_server_dispatch(srv, &in, &sink);
-    if (st != KAMAK_OK && st != KAMAK_PENDING) {
-        sink_done(s); /* dispatch rejected its arguments: done() will not run */
+    if (st == KAMAK_OK || st == KAMAK_PENDING) {
+        return KAMAK_OK;
     }
+    if (st == KAMAK_ERR_NO_MEMORY) {
+        /* The message was not even read, so the error cannot name it. */
+        static const char msg[] = "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32603,"
+                                  "\"message\":\"Internal error: out of memory\"}}";
+        (void)sink_send(s, (kamak_str){msg, sizeof msg - 1}, KAMAK_SINK_FINAL);
+        st = KAMAK_OK;
+    }
+    sink_done(s); /* dispatch did not take the message: done() will not run */
+    return st;
 }
 
 static void reject_oversized(stdio_state *s)
@@ -241,7 +251,7 @@ kamak_status kamak_stdio_serve(kamak_server *srv, const kamak_stdio_options *opt
         }
         if (got == 0) {
             if (!skipping && buf.len != 0) {
-                dispatch_line(srv, &s, conn, session, (kamak_str){buf.data, buf.len});
+                result = dispatch_line(srv, &s, conn, session, (kamak_str){buf.data, buf.len});
             }
             break;
         }
@@ -249,7 +259,7 @@ kamak_status kamak_stdio_serve(kamak_server *srv, const kamak_stdio_options *opt
         buf.data[buf.len] = '\0';
 
         size_t start = 0;
-        for (size_t i = scanned; i < buf.len; i++) {
+        for (size_t i = scanned; i < buf.len && result == KAMAK_OK; i++) {
             if (buf.data[i] != '\n') {
                 continue;
             }
@@ -258,10 +268,14 @@ kamak_status kamak_stdio_serve(kamak_server *srv, const kamak_stdio_options *opt
             } else if (i - start > s.o.max_line_bytes) {
                 reject_oversized(&s); /* a whole overlong line arrived in one read */
             } else {
-                dispatch_line(srv, &s, conn, session, (kamak_str){buf.data + start, i - start});
+                result =
+                    dispatch_line(srv, &s, conn, session, (kamak_str){buf.data + start, i - start});
             }
             skipping = false;
             start = i + 1;
+        }
+        if (result != KAMAK_OK) {
+            break;
         }
         kamak__buf_consume(&buf, start);
         scanned = buf.len;

@@ -49,6 +49,7 @@ static kamak__sub *detach_subs_locked(kamak_conn *conn, const kamak_json *id)
                 s->cnext->cprev = s->cprev;
             }
             s->in_conn = false;
+            conn->sub_count--;
             kamak__atomic_add(&s->refs, 1);
             s->cprev = NULL;
             s->cnext = chain;
@@ -60,11 +61,11 @@ static kamak__sub *detach_subs_locked(kamak_conn *conn, const kamak_json *id)
 }
 
 /* Under conn->lock: marks a call cancelled; a legacy call joins *legacy (with a
-   reference) so that one waiting for client responses can be ended. */
+   reference) so that one waiting for client responses can be ended. Only its first
+   cancellation takes it there: another thread may be walking its chain. */
 static void mark_cancelled_locked(kamak_call *c, kamak_call **legacy)
 {
-    kamak__atomic_store(&c->cancelled, 1);
-    if (c->session != NULL) {
+    if (kamak__atomic_exchange(&c->cancelled, 1) == 0 && c->session != NULL) {
         kamak__atomic_add(&c->refs, 1);
         c->cchain = *legacy;
         *legacy = c;
@@ -253,21 +254,9 @@ static void ex_done(const exchange *ex)
     }
 }
 
-static void ex_send(const exchange *ex, kamak_json_mut *msg, unsigned flags)
+static void ex_send(const exchange *ex, const kamak_json_mut *msg, unsigned flags)
 {
-    if (msg == NULL || kamak_json_builder_status(ex->b) != KAMAK_OK) {
-        /* Retry with a fresh builder and a fixed message. */
-        kamak_json_builder *fb = NULL;
-        if (kamak_json_builder_create(ex->srv->alloc, &fb) == KAMAK_OK) {
-            kamak__send_and_free(ex->sink, fb,
-                                 kamak__rpc_error(fb, ex->id, KAMAK_RPC_INTERNAL_ERROR,
-                                                  KAMAK_STR("Internal error"), NULL),
-                                 KAMAK_SINK_FINAL, ex->srv->alloc);
-            kamak_json_builder_free(fb);
-        }
-        return;
-    }
-    kamak__send_and_free(ex->sink, ex->b, msg, KAMAK_SINK_FINAL | flags, ex->srv->alloc);
+    kamak__send_response(ex->sink, ex->b, msg, ex->id, flags, ex->srv->alloc);
 }
 
 static void ex_error(const exchange *ex, int64_t code, kamak_str message, kamak_json_mut *data)
@@ -509,6 +498,34 @@ static void initialize_error(const exchange *ex, const kamak_json *params)
     kamak__buf_dispose(&msg);
 }
 
+static bool version_supported(const kamak_server *srv, kamak_str version)
+{
+    for (size_t i = 0; i < srv->version_count; i++) {
+        if (kamak_str_eq(srv->versions[i], version)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Checks a message's protocol version, against the header of an HTTP one if hdr is not NULL. On
+   failure the error is sent and false returned. */
+static bool check_version(const exchange *ex, kamak_str version, const kamak_str *hdr)
+{
+    if (hdr != NULL && !kamak_str_eq(*hdr, version)) {
+        ex_error(ex, KAMAK_RPC_HEADER_MISMATCH,
+                 KAMAK_STR("Header mismatch: MCP-Protocol-Version header does not match "
+                           "_meta." KAMAK_META_PROTOCOL_VERSION),
+                 NULL);
+        return false;
+    }
+    if (!version_supported(ex->srv, version)) {
+        version_error(ex, version);
+        return false;
+    }
+    return true;
+}
+
 /* Validates params._meta. On failure the error is sent and false returned.
    hdr_version: the MCP-Protocol-Version header of an HTTP request, else NULL. */
 static bool validate_meta(const exchange *ex, const kamak_json *params,
@@ -529,19 +546,7 @@ static bool validate_meta(const exchange *ex, const kamak_json *params,
                  NULL);
         return false;
     }
-    if (hdr_version != NULL && !kamak_str_eq(*hdr_version, out->version)) {
-        ex_error(ex, KAMAK_RPC_HEADER_MISMATCH,
-                 KAMAK_STR("Header mismatch: MCP-Protocol-Version header does not match "
-                           "_meta." KAMAK_META_PROTOCOL_VERSION),
-                 NULL);
-        return false;
-    }
-    bool supported = false;
-    for (size_t i = 0; i < ex->srv->version_count; i++) {
-        supported = supported || kamak_str_eq(ex->srv->versions[i], out->version);
-    }
-    if (!supported) {
-        version_error(ex, out->version);
+    if (!check_version(ex, out->version, hdr_version)) {
         return false;
     }
     out->caps = kamak_json_obj_get(meta, KAMAK_STR(KAMAK_META_CLIENT_CAPABILITIES));
@@ -807,7 +812,6 @@ static bool header_matches_value(kamak_str text, const kamak_json *v)
     kamak_str s;
     bool b;
     int64_t i;
-    double d;
     int64_t h;
     switch (kamak_json_type_of(v)) {
     case KAMAK_JSON_STRING:
@@ -819,13 +823,9 @@ static bool header_matches_value(kamak_str text, const kamak_json *v)
         if (!parse_header_int(text, &h)) {
             return false;
         }
-        if (kamak_json_get_int64(v, &i) == KAMAK_OK) {
-            return i == h;
-        }
-        return kamak_json_get_double(v, &d) == KAMAK_OK && d == (double)h &&
-               d >= -9007199254740991.0 && d <= 9007199254740991.0;
+        return (kamak__xhdr_integer(v, &i) || kamak_json_get_int64(v, &i) == KAMAK_OK) && i == h;
     default:
-        return true; /* not a primitive: nothing a header could carry */
+        return false; /* absent, null or not a primitive: nothing a header could stand for */
     }
 }
 
@@ -835,17 +835,13 @@ static bool check_param_headers(const exchange *ex, const kamak_inbound *in,
 {
     for (size_t p = 0; p < tool->hdr_count; p++) {
         const kamak__hdr_param *hp = &tool->hdr_params[p];
-        const kamak_json *v = arguments;
-        for (size_t k = 0; k < hp->depth && v != NULL; k++) {
-            v = kamak_json_type_of(v) == KAMAK_JSON_OBJECT ? kamak_json_obj_get(v, hp->path[k])
-                                                           : NULL;
-        }
-        if (v == NULL || kamak_json_type_of(v) == KAMAK_JSON_NULL) {
-            continue; /* no value: the client omits the header and none is expected */
-        }
+        const kamak_json *v = kamak__xhdr_lookup(arguments, hp);
         kamak_str raw = {NULL, 0};
         size_t n = find_header(in, KAMAK_STR("Mcp-Param-"), hp->header, &raw);
         if (n == 0) {
+            if (!kamak__xhdr_mirrored(v)) {
+                continue; /* the client has nothing to send */
+            }
             ex_error2(ex, KAMAK_RPC_HEADER_MISMATCH,
                       KAMAK_STR("Header mismatch: missing Mcp-Param-"), hp->header);
             return false;
@@ -990,8 +986,10 @@ static void handle_list(const exchange *ex, const kamak_json *params, const kama
     kamak_json_mut *items = kamak_json_mut_array(b);
     kamak_status st = KAMAK_OK;
     for (size_t i = offset; i < end && st == KAMAK_OK; i++) {
-        st = kamak_json_mut_arr_push(
-            b, items, kamak_json_mut_copy(b, kamak_json_doc_root(reg->items[i]->desc)));
+        const kamak__entry *e = reg->items[i];
+        const kamak_json_doc *desc =
+            ex->legacy && e->legacy_desc != NULL ? e->legacy_desc : e->desc;
+        st = kamak_json_mut_arr_push(b, items, kamak_json_mut_copy(b, kamak_json_doc_root(desc)));
     }
     if (st == KAMAK_OK) {
         st = kamak_json_mut_obj_put(b, res, kamak_str_from_cstr(field), items);
@@ -1446,7 +1444,7 @@ static kamak_status run_notification(kamak_call *call)
 
 /* Runs the handler of a custom notification. Whatever goes wrong drops it, since nothing can be
    answered. Returns KAMAK_PENDING if the handler deferred. */
-static kamak_status handle_custom_notification(const exchange *ex, kamak_json_doc **doc,
+static kamak_status handle_custom_notification(exchange *ex, kamak_json_doc **doc,
                                                const kamak__rpc_msg *msg,
                                                const kamak__custom *custom, const kamak_inbound *in)
 {
@@ -1458,9 +1456,18 @@ static kamak_status handle_custom_notification(const exchange *ex, kamak_json_do
     kamak_str v = {NULL, 0};
     bool known = version == NULL && srv->version_count != 0;
     if (version != NULL && kamak_json_get_string(version, &v) == KAMAK_OK) {
-        for (size_t i = 0; i < srv->version_count; i++) {
-            known = known || kamak_str_eq(srv->versions[i], v);
+        known = version_supported(srv, v);
+    }
+    if (in->http) {
+        /* What sits in between may route or filter by the headers: they must be there and agree
+           with the body. */
+        kamak_str hdr = {NULL, 0};
+        if (!check_standard_headers(ex, in, msg->method, &hdr) ||
+            !check_version(ex, v.ptr != NULL ? v : hdr, &hdr)) {
+            ex_done(ex);
+            return KAMAK_OK;
         }
+        v = hdr;
     }
     kamak_call *call = NULL;
     bool ok = false;
@@ -1752,8 +1759,25 @@ static kamak_status handle_request(exchange *ex, kamak_json_doc **doc, const kam
         ex_done(ex);
         return KAMAK_OK;
     }
+    if (srv->version_count == 0) {
+        /* As a server from before the stateless revisions would answer. */
+        ex_error2(ex, KAMAK_RPC_METHOD_NOT_FOUND, KAMAK_STR("Method not found without a session: "),
+                  msg->method);
+        ex_done(ex);
+        return KAMAK_OK;
+    }
     kamak_str hdr_version = {NULL, 0};
     if (in->http && !check_standard_headers(ex, in, msg->method, &hdr_version)) {
+        ex_done(ex);
+        return KAMAK_OK;
+    }
+    /* Before the method: another revision may well have it. */
+    kamak_str version;
+    if (kamak_json_get_string(
+            kamak_json_obj_get(kamak_json_obj_get(msg->params, KAMAK_STR("_meta")),
+                               KAMAK_STR(KAMAK_META_PROTOCOL_VERSION)),
+            &version) == KAMAK_OK &&
+        !check_version(ex, version, in->http ? &hdr_version : NULL)) {
         ex_done(ex);
         return KAMAK_OK;
     }
@@ -1814,6 +1838,8 @@ static kamak_status handle_request(exchange *ex, kamak_json_doc **doc, const kam
                      KAMAK_STR("Invalid params for subscriptions/listen: 'notifications' must be a "
                                "SubscriptionFilter"),
                      NULL);
+        } else if (st == KAMAK_ERR_LIMIT_EXCEEDED) {
+            ex_error(ex, KAMAK_RPC_INVALID_PARAMS, KAMAK_STR("Too many open subscriptions"), NULL);
         } else {
             ex_error(ex, KAMAK_RPC_INTERNAL_ERROR, KAMAK_STR("Internal error"), NULL);
         }
@@ -1990,10 +2016,14 @@ static void batch_message(kamak_server *srv, batch *b, const kamak_json *message
 {
     kamak_sink sink = {batch_send, batch_done, b};
     exchange ex = {srv, NULL, &sink, NULL, NULL, false, false};
+    /* Of the messages that are lost for want of memory, only requests are answered. */
+    kamak__rpc_msg msg;
+    kamak__rpc_classify(message, &msg);
+    bool request = msg.kind == KAMAK__RPC_REQUEST;
     if (kamak_json_builder_create(srv->alloc, &ex.b) != KAMAK_OK) {
-        static const char oom[] = "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32603,"
-                                  "\"message\":\"Internal error\"}}";
-        (void)batch_send(b, (kamak_str){oom, sizeof oom - 1}, KAMAK_SINK_FINAL);
+        if (request) {
+            kamak__send_internal_error(&sink, msg.id, srv->alloc);
+        }
         ex_done(&ex);
         return;
     }
@@ -2010,7 +2040,10 @@ static void batch_message(kamak_server *srv, batch *b, const kamak_json *message
         kamak_free(srv->alloc, text);
     }
     if (st != KAMAK_OK) {
-        parse_error(&ex, st, &jerr);
+        if (request) {
+            ex.id = msg.id;
+            parse_error(&ex, st, &jerr);
+        }
         ex_done(&ex);
     } else {
         (void)handle_message(&ex, &doc, in);
