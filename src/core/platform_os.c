@@ -27,6 +27,10 @@
 #  include <sys/random.h>
 #  include <time.h>
 #endif
+#if !defined(_WIN32) && !defined(__APPLE__)
+#  include <errno.h>
+#  include <signal.h>
+#endif
 
 kamak_status kamak__os_random(void *buf, size_t n)
 {
@@ -90,5 +94,55 @@ uint64_t kamak__os_mono_ms(void)
         return 0;
     }
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+#endif
+}
+
+void kamak__os_sigpipe_block(kamak__sigpipe *s)
+{
+    s->blocked = true;
+    s->pending = true;
+#if !defined(_WIN32) && !defined(__APPLE__)
+    sigset_t set;
+    sigset_t was;
+    sigemptyset(&set);
+    if (sigpending(&set) != 0) {
+        return;
+    }
+    bool pending = sigismember(&set, SIGPIPE) == 1;
+    sigemptyset(&set);
+    sigaddset(&set, SIGPIPE);
+    sigemptyset(&was);
+    if (pthread_sigmask(SIG_BLOCK, &set, &was) == 0) {
+        s->pending = pending;
+        s->blocked = sigismember(&was, SIGPIPE) == 1;
+    }
+#endif
+}
+
+void kamak__os_sigpipe_restore(const kamak__sigpipe *s)
+{
+#if !defined(_WIN32) && !defined(__APPLE__)
+    sigset_t set;
+    sigemptyset(&set);
+    if (!s->pending && sigpending(&set) == 0 && sigismember(&set, SIGPIPE) == 1) {
+        /* Raised meanwhile, by a write of this thread: take it. */
+        sigemptyset(&set);
+        sigaddset(&set, SIGPIPE);
+#  if defined(__OpenBSD__) /* no sigtimedwait() */
+        int sig = 0;
+        (void)sigwait(&set, &sig);
+#  else
+        static const struct timespec now = {0, 0};
+        while (sigtimedwait(&set, NULL, &now) < 0 && errno == EINTR) {
+        }
+#  endif
+    }
+    if (!s->blocked) {
+        sigemptyset(&set);
+        sigaddset(&set, SIGPIPE);
+        (void)pthread_sigmask(SIG_UNBLOCK, &set, NULL);
+    }
+#else
+    (void)s;
 #endif
 }

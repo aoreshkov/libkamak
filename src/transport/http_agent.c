@@ -75,6 +75,7 @@ void kamak_http_agent_destroy(kamak_http_agent *agent)
 #  include "http_agent_internal.h"
 #  include "http_response.h"
 #  include "internal.h"
+#  include "oauth_internal.h"
 #  include "platform.h"
 #  include "xheader.h"
 
@@ -221,13 +222,23 @@ static bool http_url(const char *url)
     return false;
 }
 
+/* Takes r off the multi handle, which closes an unfinished connection. */
+static void remove_easy(kamak_http_agent *a, kamak_http_transfer *r)
+{
+    kamak__sigpipe sp;
+    kamak__os_sigpipe_block(&sp); /* closing TLS writes */
+    curl_multi_remove_handle(a->multi, r->easy);
+    kamak__os_sigpipe_restore(&sp);
+    r->added = false;
+}
+
 static void free_request(kamak_http_agent *a, kamak_http_transfer *r)
 {
     if (r->easy != NULL) {
         if (r->added) {
-            curl_multi_remove_handle(a->multi, r->easy);
+            remove_easy(a, r);
         }
-        curl_easy_cleanup(r->easy);
+        curl_easy_cleanup(r->easy); /* its connections are the multi handle's */
     }
     free_wiped(r->headers);
     kamak__free(a->alloc, r->body);
@@ -244,8 +255,7 @@ static void finish(kamak_http_agent *a, kamak_http_transfer *r, kamak_status st)
     r->done = true;
     r->resp.stopped = true;
     if (r->added) {
-        curl_multi_remove_handle(a->multi, r->easy); /* closes an unfinished connection */
-        r->added = false;
+        remove_easy(a, r);
     }
     a->progress++;
     if (r->resp.cb.on_done != NULL) {
@@ -362,6 +372,11 @@ static kamak_status setup(kamak_http_agent *a, kamak_http_transfer *r,
 #  endif
     if (a->ca_file != NULL) {
         SET(CURLOPT_CAINFO, a->ca_file);
+    }
+    if (eq_ci((kamak_str){o->url, 7}, "http://") && kamak__oauth_url_secure(o->url)) {
+        /* A loopback host: cleartext is fine because it stays on this machine, so the
+           environment's proxy is not used. The configure hook can still set one. */
+        SET(CURLOPT_PROXY, "");
     }
     if (r->idle_ms != 0) {
         SET(CURLOPT_XFERINFOFUNCTION, on_progress);
@@ -481,8 +496,7 @@ void kamak_http_transfer_cancel(kamak_http_transfer *r)
     r->resp.stopped = true;
     kamak_http_agent *a = r->agent;
     if (r->added && !a->in_curl) {
-        curl_multi_remove_handle(a->multi, r->easy); /* closes the connection now */
-        r->added = false;
+        remove_easy(a, r);
     }
 }
 
@@ -581,7 +595,10 @@ static kamak_status step(kamak_http_agent *a)
     tend(a);
     int running = 0;
     a->in_curl = true;
+    kamak__sigpipe sp;
+    kamak__os_sigpipe_block(&sp);
     CURLMcode mc = curl_multi_perform(a->multi, &running);
+    kamak__os_sigpipe_restore(&sp);
     a->in_curl = false;
     reap(a);
     tend(a);
@@ -680,18 +697,18 @@ kamak_status kamak_http_agent_poll_fds(kamak_http_agent *a, kamak_poll_fd *fds, 
     }
     *count = 0;
     *timeout_ms = -1;
-    bool any = false;
+    size_t active = 0;
     for (const kamak_http_transfer *r = a->reqs; r != NULL; r = r->next) {
         if (r->done) {
             continue;
         }
-        any = true;
+        active++;
         if (r->cancelled || !r->added) {
             *timeout_ms = 0; /* poll has work to do at once */
             return KAMAK_OK;
         }
     }
-    if (!any) {
+    if (active == 0) {
         return KAMAK_OK;
     }
     long ct = -1;
@@ -700,7 +717,8 @@ kamak_status kamak_http_agent_poll_fds(kamak_http_agent *a, kamak_poll_fd *fds, 
     }
     int timer = min_wait(idle_wait(a), ct > INT_MAX ? INT_MAX : (int)ct);
     size_t n = 0;
-#  if LIBCURL_VERSION_NUM >= 0x080800 && !defined(KAMAK__CURL_NO_WAITFDS) /* curl_multi_waitfds */
+    /* curl_multi_waitfds() came with 8.8.0, but until 8.11.0 it refused to only count. */
+#  if LIBCURL_VERSION_NUM >= 0x080b00 && !defined(KAMAK__CURL_NO_WAITFDS)
     unsigned int need = 0;
     if (curl_multi_waitfds(a->multi, NULL, 0, &need) != CURLM_OK) {
         return KAMAK_ERR_IO;
@@ -753,8 +771,9 @@ kamak_status kamak_http_agent_poll_fds(kamak_http_agent *a, kamak_poll_fd *fds, 
         }
     }
 #    endif
-    if (n == 0) {
-        /* No socket yet (or one above FD_SETSIZE): libcurl advises polling again soon. */
+    if (n < active) {
+        /* Transfers without a socket yet, or with one that does not fit in an fd_set, which
+           libcurl leaves out without saying so (or that share one): poll again soon. */
         timer = min_wait(timer, 100);
     }
 #  endif
@@ -824,7 +843,10 @@ static void destroy_now(kamak_http_agent *a)
         a->reqs = r->next;
         free_request(a, r);
     }
+    kamak__sigpipe sp;
+    kamak__os_sigpipe_block(&sp);
     curl_multi_cleanup(a->multi);
+    kamak__os_sigpipe_restore(&sp);
     kamak__free(a->alloc, a->ca_file);
     kamak__free(a->alloc, a);
 }

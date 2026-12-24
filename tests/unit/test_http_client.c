@@ -524,7 +524,17 @@ typedef struct fake {
     atomic_int gets;        /* GETs answered */
     char last_event_id[64]; /* the Last-Event-ID of the latest GET; written before gets grows */
     atomic_int armed;       /* the broken tools/call stream was sent */
-    CURLM *other;           /* configure_fail adds the armed easy handle here */
+    /* More behaviors, set between fake_init() and fake_run(). */
+    const char *long_sid; /* the id of the first session, instead of s1 */
+    int polls;            /* tools/call: this many streams with a new event id and no message */
+    bool empty_listen;    /* each GET without Last-Event-ID: a stream that ends at once */
+    int asks;             /* the first GET: a stream with this many pings; POSTs of their
+                             answers get no response */
+    bool keep_open;       /* tools/call: the response on a stream the server leaves open */
+    atomic_int long_ids;  /* requests with long_sid */
+    atomic_int answers;   /* answers to pings received */
+    atomic_int closed;    /* the client closed the stream left open */
+    CURLM *other;         /* configure_fail adds the armed easy handle here */
     int failed_adds;
     char req[16384];
 } fake;
@@ -559,6 +569,17 @@ static bool read_request(tsock s, char *buf, size_t cap)
     }
 }
 
+/* Waits until the client closes the connection. */
+static bool client_closes(tsock s)
+{
+    char b[64];
+    long n = 0;
+    do {
+        n = (long)recv(s, b, (int)sizeof b, 0);
+    } while (n > 0);
+    return n == 0;
+}
+
 /* Copies the value of header @p name ("\r\nName: ") of @p req into @p out ("" if absent). */
 static void header_value(const char *req, const char *name, char *out, size_t cap)
 {
@@ -578,7 +599,7 @@ static void header_value(const char *req, const char *name, char *out, size_t ca
 
 static void reply(tsock s, int status, const char *headers, const char *type, const char *body)
 {
-    char head[512];
+    char head[2048];
     int n = snprintf(head, sizeof head, "HTTP/1.1 %d X\r\n%sContent-Type: %s\r\n", status, headers,
                      type);
     if (strcmp(type, "text/event-stream") != 0) {
@@ -593,8 +614,14 @@ static void reply(tsock s, int status, const char *headers, const char *type, co
 static void serve_fake(void *arg)
 {
     fake *f = arg;
+    static char asked[16384];
     char body[512];
     char id[32];
+    char call_id[32] = "";
+    char initial[1024];
+    tsock held[128];
+    size_t nheld = 0;
+    int polled = 0;
     int streams = 0; /* listen streams sent */
     while (!atomic_load(&f->stop)) {
         tsock s = accept(f->listener, NULL, NULL);
@@ -603,6 +630,15 @@ static void serve_fake(void *arg)
         }
         if (atomic_load(&f->stop) || !read_request(s, f->req, sizeof f->req)) {
             tclose(s);
+            continue;
+        }
+        if (f->long_sid != NULL && strstr(f->req, f->long_sid) != NULL) {
+            atomic_fetch_add(&f->long_ids, 1);
+        }
+        if (f->asks != 0 && strncmp(f->req, "POST ", 5) == 0 &&
+            strstr(f->req, "\"method\"") == NULL && nheld < sizeof held / sizeof held[0]) {
+            held[nheld++] = s; /* an answer to a ping: never acknowledged */
+            atomic_fetch_add(&f->answers, 1);
             continue;
         }
         /* The JSON-RPC id, as written: the server echoes it. */
@@ -621,12 +657,38 @@ static void serve_fake(void *arg)
         bool stale = atomic_load(&f->expired) && strcmp(sid, "s1") == 0;
         if (strncmp(f->req, "GET ", 4) == 0) {
             header_value(f->req, "\r\nLast-Event-ID: ", f->last_event_id, sizeof f->last_event_id);
+            if (f->polls != 0 && f->last_event_id[0] != '\0') {
+                /* The call's stream, continued: no message until the last one. */
+                polled++;
+                if (polled < f->polls) {
+                    (void)snprintf(body, sizeof body, "id: p%d\nretry: 1\ndata:\n\n", polled);
+                } else {
+                    (void)snprintf(
+                        body, sizeof body,
+                        "id: end\ndata: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{}}\n\n",
+                        call_id);
+                }
+                reply(s, 200, "", "text/event-stream", body);
+                tclose(s);
+                continue;
+            }
             /* Counted before the reply, so a test that has its answer sees the count. */
             if (atomic_fetch_add(&f->gets, 1) + 1 == f->bad_get) {
                 if (f->bad_status == 404) {
                     atomic_store(&f->expired, 1);
                 }
                 reply(s, f->bad_status, "", "text/plain", "");
+            } else if (f->empty_listen) {
+                reply(s, 200, "", "text/event-stream", "retry: 1\n\n");
+            } else if (f->asks != 0 && streams == 0) {
+                streams++;
+                asked[0] = '\0';
+                for (int i = 0, n = 0; i < f->asks; i++) {
+                    n += snprintf(asked + n, sizeof asked - (size_t)n,
+                                  "data: {\"jsonrpc\":\"2.0\",\"id\":%d,\"method\":\"ping\"}\n\n",
+                                  1000 + i);
+                }
+                reply(s, 200, "", "text/event-stream", asked);
             } else if (streams < f->listen_streams) {
                 streams++;
                 (void)snprintf(body, sizeof body, "id: abc\nretry: %d\ndata: " NOTE "\n\n",
@@ -643,15 +705,26 @@ static void serve_fake(void *arg)
                            "\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{"
                            "\"name\":\"fake\",\"version\":\"1\"}}}",
                            id);
-            reply(s, 200,
-                  atomic_fetch_add(&f->inits, 1) == 0 ? "Mcp-Session-Id: s1\r\n"
-                                                      : "Mcp-Session-Id: s2\r\n",
-                  "application/json", body);
+            (void)snprintf(initial, sizeof initial, "Mcp-Session-Id: %s\r\n",
+                           atomic_fetch_add(&f->inits, 1) != 0 ? "s2"
+                           : f->long_sid != NULL               ? f->long_sid
+                                                               : "s1");
+            reply(s, 200, initial, "application/json", body);
         } else if (f->strict && (sid[0] == '\0' || stale)) {
             reply(s, stale ? 404 : 400, "", "text/plain", "");
         } else if (f->break_call && strstr(f->req, "\"method\":\"tools/call\"") != NULL) {
             atomic_store(&f->armed, 1);
             reply(s, 200, "", "text/event-stream", "id: e1\nretry: 1\ndata: " NOTE "\n\n");
+        } else if (f->polls != 0 && strstr(f->req, "\"method\":\"tools/call\"") != NULL) {
+            memcpy(call_id, id, sizeof call_id);
+            reply(s, 200, "", "text/event-stream", "id: p0\nretry: 1\ndata:\n\n");
+        } else if (f->keep_open && strstr(f->req, "\"method\":\"tools/call\"") != NULL) {
+            (void)snprintf(body, sizeof body,
+                           "data: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{}}\n\n", id);
+            reply(s, 200, "", "text/event-stream", body);
+            if (client_closes(s)) {
+                atomic_store(&f->closed, 1);
+            }
         } else if (id[0] != '\0') {
             (void)snprintf(body, sizeof body, "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{}}", id);
             reply(s, 200, "", "application/json", body);
@@ -660,20 +733,16 @@ static void serve_fake(void *arg)
         }
         tclose(s);
     }
+    for (size_t i = 0; i < nheld; i++) {
+        tclose(held[i]);
+    }
 }
 
-/* The scripted server with all its settings (see struct fake), set before its thread starts. */
-static fake *fake_start_with(int listen_streams, bool break_call, int bad_get, int bad_status,
-                             int retry_ms, bool strict)
+/* The scripted server, listening; its settings (see struct fake) come before fake_run(). */
+static fake *fake_init(void)
 {
     fake *f = &g_fake;
     memset(f, 0, sizeof *f);
-    f->listen_streams = listen_streams;
-    f->break_call = break_call;
-    f->bad_get = bad_get;
-    f->bad_status = bad_status;
-    f->retry_ms = retry_ms;
-    f->strict = strict;
 #  if defined(_WIN32)
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
@@ -689,14 +758,38 @@ static fake *fake_start_with(int listen_streams, bool break_call, int bad_get, i
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     socklen_t len = sizeof a;
-    if (bind(f->listener, (struct sockaddr *)&a, sizeof a) != 0 || listen(f->listener, 8) != 0 ||
-        getsockname(f->listener, (struct sockaddr *)&a, &len) != 0 ||
-        kamak__thread_create(&f->th, serve_fake, f) != KAMAK_OK) {
+    if (bind(f->listener, (struct sockaddr *)&a, sizeof a) != 0 || listen(f->listener, 128) != 0 ||
+        getsockname(f->listener, (struct sockaddr *)&a, &len) != 0) {
         tclose(f->listener);
         return NULL;
     }
     f->port = ntohs(a.sin_port);
     return f;
+}
+
+static bool fake_run(fake *f)
+{
+    if (kamak__thread_create(&f->th, serve_fake, f) != KAMAK_OK) {
+        tclose(f->listener);
+        return false;
+    }
+    return true;
+}
+
+static fake *fake_start_with(int listen_streams, bool break_call, int bad_get, int bad_status,
+                             int retry_ms, bool strict)
+{
+    fake *f = fake_init();
+    if (f == NULL) {
+        return NULL;
+    }
+    f->listen_streams = listen_streams;
+    f->break_call = break_call;
+    f->bad_get = bad_get;
+    f->bad_status = bad_status;
+    f->retry_ms = retry_ms;
+    f->strict = strict;
+    return fake_run(f) ? f : NULL;
 }
 
 static fake *fake_start(int listen_streams, bool break_call)
@@ -851,6 +944,161 @@ UTEST(http_client, failed_session_stream_is_opened_again)
         EXPECT_EQ(KAMAK_OK, kamak_client_poll(c, 5));
     }
     EXPECT_GE(atomic_load(&f->gets), 2);
+    kamak_client_destroy(c);
+    fake_stop(f);
+}
+
+/* One request that succeeds. */
+static bool ping_ok(kamak_client *c)
+{
+    kamak_client_request *rq = NULL;
+    if (kamak_client_ping(c, NULL, &rq) != KAMAK_OK) {
+        return false;
+    }
+    kamak_status st = kamak_client_wait(rq);
+    kamak_client_request_free(rq);
+    return st == KAMAK_OK;
+}
+
+UTEST(http_client, a_session_stream_that_cannot_start_is_tried_again)
+{
+    fake *f = fake_start_with(2, false, 0, 0, 400, false);
+    ASSERT_TRUE(f != NULL);
+    f->other = curl_multi_init();
+    ASSERT_TRUE(f->other != NULL);
+    kamak_client *c = fake_client(f, 2000, true);
+    ASSERT_TRUE(c != NULL);
+    ASSERT_TRUE(ping_ok(c));
+    for (int i = 0; i < 400 && atomic_load(&f->gets) < 1; i++) {
+        EXPECT_EQ(KAMAK_OK, kamak_client_poll(c, 5));
+    }
+    atomic_store(&f->armed, 1); /* the next transfer is the GET that opens it again */
+    for (int i = 0; i < 1000 && atomic_load(&f->gets) < 2; i++) {
+        EXPECT_EQ(KAMAK_OK, kamak_client_poll(c, 5));
+    }
+    EXPECT_EQ(1, f->failed_adds);
+    EXPECT_EQ(2, atomic_load(&f->gets));
+    kamak_client_destroy(c);
+    fake_stop(f);
+    (void)curl_multi_cleanup(f->other);
+}
+
+UTEST(http_client, an_empty_session_stream_is_not_opened_in_a_loop)
+{
+    fake *f = fake_init();
+    ASSERT_TRUE(f != NULL);
+    f->empty_listen = true;
+    ASSERT_TRUE(fake_run(f));
+    kamak_client *c = fake_client(f, 2000, false);
+    ASSERT_TRUE(c != NULL);
+    ASSERT_TRUE(ping_ok(c));
+    /* The server asks for a reconnection after 1 ms, but its streams end at once and empty. */
+    uint64_t until = kamak__os_mono_ms() + 700;
+    while (kamak__os_mono_ms() < until) {
+        EXPECT_EQ(KAMAK_OK, kamak_client_poll(c, 20));
+    }
+    EXPECT_GE(atomic_load(&f->gets), 1);
+    EXPECT_LE(atomic_load(&f->gets), 2);
+    kamak_client_destroy(c);
+    fake_stop(f);
+}
+
+UTEST(http_client, a_server_may_have_the_client_poll_for_a_response)
+{
+    fake *f = fake_init();
+    ASSERT_TRUE(f != NULL);
+    f->polls = 20; /* more than the resumptions allowed without progress */
+    ASSERT_TRUE(fake_run(f));
+    kamak_client *c = fake_client(f, 2000, false);
+    ASSERT_TRUE(c != NULL);
+    kamak_client_request *rq = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_client_call_tool(c, KAMAK_STR("x"), KAMAK_STR(""), NULL, &rq));
+    EXPECT_EQ(KAMAK_OK, kamak_client_wait(rq));
+    EXPECT_STREQ("p19", f->last_event_id);
+    kamak_client_request_free(rq);
+    kamak_client_destroy(c);
+    fake_stop(f);
+}
+
+UTEST(http_client, a_stream_left_open_after_its_response_is_closed)
+{
+    fake *f = fake_init();
+    ASSERT_TRUE(f != NULL);
+    f->keep_open = true;
+    ASSERT_TRUE(fake_run(f));
+    kamak_client *c = fake_client(f, 2000, false);
+    ASSERT_TRUE(c != NULL);
+    kamak_client_request *rq = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_client_call_tool(c, KAMAK_STR("x"), KAMAK_STR(""), NULL, &rq));
+    EXPECT_EQ(KAMAK_OK, kamak_client_wait(rq));
+    kamak_client_request_free(rq);
+    uint64_t start = kamak__os_mono_ms();
+    while (atomic_load(&f->closed) == 0 && kamak__os_mono_ms() - start < 5000) {
+        EXPECT_EQ(KAMAK_OK, kamak_client_poll(c, 5));
+        sleep_ms(1); /* without a stream, poll has nothing to wait for */
+    }
+    EXPECT_EQ(1, atomic_load(&f->closed));
+    EXPECT_GE(kamak__os_mono_ms() - start, (uint64_t)300); /* it had time to end by itself */
+    kamak_client_destroy(c);
+    fake_stop(f);
+}
+
+UTEST(http_client, unacknowledged_answers_are_bounded)
+{
+    fake *f = fake_init();
+    ASSERT_TRUE(f != NULL);
+    f->asks = 100;
+    ASSERT_TRUE(fake_run(f));
+    kamak_client *c = fake_client(f, 2000, false);
+    ASSERT_TRUE(c != NULL);
+    ASSERT_TRUE(ping_ok(c));
+    for (int i = 0; i < 1000 && atomic_load(&f->answers) < 64; i++) {
+        EXPECT_EQ(KAMAK_OK, kamak_client_poll(c, 5));
+    }
+    for (int i = 0; i < 20; i++) {
+        EXPECT_EQ(KAMAK_OK, kamak_client_poll(c, 5));
+    }
+    EXPECT_EQ(64, atomic_load(&f->answers));
+    EXPECT_TRUE(ping_ok(c)); /* the client still works */
+    kamak_client_destroy(c);
+    fake_stop(f);
+}
+
+UTEST(http_client, a_session_id_of_any_length_is_kept)
+{
+    static char sid[1001];
+    memset(sid, 'x', sizeof sid - 1);
+    fake *f = fake_init();
+    ASSERT_TRUE(f != NULL);
+    f->long_sid = sid;
+    ASSERT_TRUE(fake_run(f));
+    kamak_client *c = fake_client(f, 2000, false);
+    ASSERT_TRUE(c != NULL);
+    ASSERT_TRUE(ping_ok(c));
+    EXPECT_GE(atomic_load(&f->long_ids), 2); /* initialized and ping */
+    kamak_client_destroy(c);
+    fake_stop(f);
+}
+
+UTEST(http_client, a_404_to_a_notification_keeps_the_session_id)
+{
+    fake *f = fake_start_with(0, false, 0, 0, 0, true);
+    ASSERT_TRUE(f != NULL);
+    kamak_client *c = fake_client(f, 2000, false);
+    ASSERT_TRUE(c != NULL);
+    ASSERT_TRUE(ping_ok(c));
+    atomic_store(&f->expired, 1);
+    /* Cancelled at once: the request is dropped, and its notifications/cancelled gets a 404. */
+    kamak_client_request *rq = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_client_ping(c, NULL, &rq));
+    kamak_client_request_cancel(rq);
+    kamak_client_request_free(rq);
+    for (int i = 0; i < 20; i++) {
+        EXPECT_EQ(KAMAK_OK, kamak_client_poll(c, 5));
+    }
+    /* Without the id, the next request would get a 400 rather than the 404 that says why. */
+    EXPECT_TRUE(ping_ok(c));
+    EXPECT_EQ(2, atomic_load(&f->inits));
     kamak_client_destroy(c);
     fake_stop(f);
 }

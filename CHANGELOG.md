@@ -81,6 +81,17 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
 - Stream resumption (`sse_replay_bytes`): a deferred request and the session's GET stream can be
   resumed from the start, resuming a cancelled request ends the response, `end` runs also if
   `start` fails, and the number of disconnected streams is limited.
+- HTTP client: cancelling a request from the `authorize` callback of its own authorization no longer
+  uses freed memory. An `http` URL on a loopback host is reached directly, not through the proxy of
+  the environment (`http_proxy`); `configure` can still set one.
+- HTTP client sessions: a session id of any length is kept, and a late 404 for an earlier session,
+  or for a notification, no longer ends the current one.
+- HTTP client streams: a server may have the client poll for a response as often as it needs, a
+  session stream that ends at once is not reopened in a tight loop, one that cannot be started is
+  tried again, a stream left open after its response is closed, and answers the server does not
+  acknowledge are limited to 64 at once and 30 s.
+- HTTP client and `kamak_http_agent`: a connection closed by the server cannot raise SIGPIPE, and
+  sockets above `FD_SETSIZE` no longer stall an external event loop with libcurl before 8.11.
 
 ## [0.2.0] - 2026-12-15
 

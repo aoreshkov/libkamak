@@ -434,6 +434,7 @@ static void run_server(void *arg)
 static int g_authorizations;
 static char g_last_scope[128];
 static kamak_status g_authorize_result;
+static kamak_client_request *g_drop;  /* set: approve() cancels and frees this request */
 static kamak_oauth_client *g_reenter; /* set: approve() calls back into this client */
 static kamak_status g_reenter_status;
 
@@ -488,6 +489,11 @@ static kamak_status approve(void *user, const char *url, const char *redirect_ur
     }
     if (g_authorize_result != KAMAK_OK) {
         return g_authorize_result;
+    }
+    if (g_drop != NULL) {
+        kamak_client_request_cancel(g_drop);
+        kamak_client_request_free(g_drop);
+        g_drop = NULL;
     }
     if (g_reenter != NULL) {
         kamak_oauth_credentials r = {(uint32_t)sizeof(kamak_oauth_credentials),
@@ -1121,6 +1127,22 @@ UTEST(oauth, authorizes_refreshes_and_steps_up_over_loopback)
     EXPECT_EQ(KAMAK_OK, kamak_oauth_client_authorize(oc, g_resource)); /* frees oc */
     EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, g_reenter_status);
     EXPECT_EQ(6, g_authorizations);
+
+    /* It cancels the very request that waits for the authorization: the request is not sent
+       again, and the token serves the next one. */
+    ASSERT_EQ(KAMAK_OK, kamak_oauth_client_create(&oo, &oc));
+    c = connect_with(g_resource, oc);
+    ASSERT_TRUE(c != NULL);
+    ASSERT_EQ(KAMAK_OK, kamak_client_discover(c, NULL, &g_drop));
+    for (int i = 0; i < 1000 && g_drop != NULL; i++) {
+        EXPECT_EQ(KAMAK_OK, kamak_client_poll(c, 10));
+    }
+    EXPECT_TRUE(g_drop == NULL);
+    EXPECT_EQ(7, g_authorizations);
+    EXPECT_EQ(KAMAK_OK, call(c, "whoami", "alice", NULL));
+    EXPECT_EQ(7, g_authorizations);
+    kamak_client_destroy(c);
+    kamak_oauth_client_destroy(oc);
 
     /* The user declines: the request fails, and the reason is logged. */
     ASSERT_EQ(KAMAK_OK, kamak_oauth_client_create(&oo, &oc));

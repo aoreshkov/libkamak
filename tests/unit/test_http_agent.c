@@ -1410,6 +1410,32 @@ static void configure_proxy_off(void *user, void *easy)
     (void)curl_easy_setopt((CURL *)easy, CURLOPT_NOPROXY, "*");
 }
 
+#  if !defined(_WIN32)
+UTEST(http_agent, a_loopback_url_does_not_use_the_environments_proxy)
+{
+    srv *s = srv_start();
+    ASSERT_TRUE(s != NULL);
+    ASSERT_EQ(0, setenv("http_proxy", "http://127.0.0.1:1", 1)); /* nothing listens there */
+    kamak_http_agent *a = agent();
+    ASSERT_TRUE(a != NULL);
+    rec r;
+    rec_init(&r);
+    ASSERT_EQ(KAMAK_OK, start(a, &r, url(s, "/sse"), true));
+    ASSERT_TRUE(run1(a, &r));
+    EXPECT_EQ(KAMAK_OK, r.st);
+    EXPECT_EQ(200, r.http);
+    /* Any other http URL does. */
+    rec p;
+    rec_init(&p);
+    ASSERT_EQ(KAMAK_OK, start(a, &p, "http://server.invalid/", true));
+    ASSERT_TRUE(run1(a, &p));
+    EXPECT_EQ(KAMAK_ERR_IO, p.st);
+    kamak_http_agent_destroy(a);
+    (void)unsetenv("http_proxy");
+    srv_stop(s);
+}
+#  endif
+
 UTEST(http_agent, options_and_arguments)
 {
     kamak_http_agent *a = NULL;
