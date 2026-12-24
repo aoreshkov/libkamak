@@ -240,6 +240,13 @@ static void conn_close(lb_conn *c)
     c->len = 0;
 }
 
+/* The Host a browser sends for the redirect URI: without the port if that is the default one. */
+static bool host_matches(const kamak_oauth_loopback *lb, kamak_str host)
+{
+    return kamak__http_ieq(host, kamak_str_from_cstr(lb->host)) ||
+           (kamak__http_ieq(host, KAMAK_STR("127.0.0.1")) && strcmp(lb->host, "127.0.0.1:80") == 0);
+}
+
 /*
  * Answers one complete request. Returns true when it ends the wait, with the
  * result in *result: the authorization response (or one too long for @p out).
@@ -257,7 +264,7 @@ static bool serve(const kamak_oauth_loopback *lb, const lb_conn *c,
         return false;
     }
     const kamak_header *host = kamak__http_find(h->headers, h->header_count, KAMAK_STR("Host"));
-    if (host == NULL || !kamak__http_ieq(host->value, kamak_str_from_cstr(lb->host))) {
+    if (host == NULL || !host_matches(lb, host->value)) {
         answer(c->s, 400, "", "Bad request", "This request was not sent to this redirect URI.");
         return false;
     }
@@ -685,21 +692,26 @@ static bool browser_url_valid(const char *url)
 }
 
 #if !defined(_WIN32)
-/* Whether @p name is an executable file, looked up in PATH as `command -v` does. */
-static bool launcher_found(const char *name)
+/*
+ * Finds the executable file @p name in PATH and writes its path to @p file. An
+ * empty entry of PATH, which a shell takes as the current directory, is skipped.
+ */
+static bool launcher_found(const char *name, char *file, size_t cap)
 {
+    size_t nl = strlen(name);
     if (strchr(name, '/') != NULL) {
-        return access(name, X_OK) == 0;
+        if (nl >= cap) {
+            return false;
+        }
+        memcpy(file, name, nl + 1);
+        return access(file, X_OK) == 0;
     }
     const char *path = getenv("PATH");
     path = path != NULL ? path : "/usr/bin:/bin";
-    char file[4096];
-    size_t nl = strlen(name);
     for (const char *p = path;;) {
         const char *end = strchr(p, ':');
         size_t dl = end != NULL ? (size_t)(end - p) : strlen(p);
-        if (dl != 0 && dl + 1 + nl < sizeof file) { /* an empty entry (the current directory)
-                                                        is not searched */
+        if (dl != 0 && dl < cap && nl + 1 < cap - dl) {
             memcpy(file, p, dl);
             file[dl] = '/';
             memcpy(file + dl + 1, name, nl + 1);
@@ -750,13 +762,14 @@ kamak_status kamak_oauth_open_browser(const char *url)
 #  else
     static const char launcher[] = "xdg-open";
 #  endif
-    if (!launcher_found(launcher)) {
+    char file[4096]; /* the shell gets the path found: its own search could differ */
+    if (!launcher_found(launcher, file, sizeof file)) {
         return KAMAK_ERR_UNSUPPORTED; /* known before spawning: exit codes are lost when the
                                        application ignores SIGCHLD */
     }
     static const char script[] = "command -v \"$0\" >/dev/null 2>&1 || exit 127; "
                                  "\"$0\" \"$1\" </dev/null >/dev/null 2>&1 &";
-    const char *args[] = {"sh", "-c", script, launcher, url, NULL};
+    const char *args[] = {"sh", "-c", script, file, url, NULL};
     const char *const *ap = args;
     char *const *argv = NULL;
     memcpy((void *)&argv, (const void *)&ap, sizeof argv); /* posix_spawn does not write it */

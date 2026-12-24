@@ -211,7 +211,9 @@ authorization server in this order:
    authorization servers without metadata document support.
    `no_dynamic_registration` turns it off. A registration is reported through
    `save_registration`; give it back next time with
-   `kamak_oauth_client_set_registration()`, or the client registers again.
+   `kamak_oauth_client_set_registration()`, or the client registers again. It
+   also registers again when the client secret has expired or the authorization
+   server no longer knows the client.
 
 ### Keeping tokens across runs
 

@@ -160,7 +160,9 @@ static bool parse_url(kamak_str u, url_parts *p)
         }
     }
     p->host = (kamak_str){p->authority.ptr, h};
-    return h != 0;
+    kamak_str rest = {p->authority.ptr + h, p->authority.len - h};
+    unsigned port = 0;
+    return h != 0 && (rest.len == 0 || kamak__http_port(rest, &port));
 }
 
 /* https, or http on a loopback host. */
@@ -578,7 +580,10 @@ static void refuse(const kamak__auth_rs *rs, kamak__auth_outcome *out, int statu
     out->challenge = c.b.data;
 }
 
-/* The JSON-RPC method and Mcp-Name subject of a message; empty if absent. */
+/*
+ * The JSON-RPC method of a message, and the tool or prompt name or the resource
+ * URI it is about; empty if absent, and for every other method.
+ */
 static void operation(const kamak_json *message, kamak_str *method, kamak_str *name)
 {
     *name = KAMAK_STR("");
@@ -587,8 +592,15 @@ static void operation(const kamak_json *message, kamak_str *method, kamak_str *n
         *method = KAMAK_STR("");
         return;
     }
-    const char *field =
-        kamak_str_eq(*method, KAMAK_STR(KAMAK_METHOD_RESOURCES_READ)) ? "uri" : "name";
+    const char *field = NULL;
+    if (kamak_str_eq(*method, KAMAK_STR(KAMAK_METHOD_TOOLS_CALL)) ||
+        kamak_str_eq(*method, KAMAK_STR(KAMAK_METHOD_PROMPTS_GET))) {
+        field = "name";
+    } else if (kamak_str_eq(*method, KAMAK_STR(KAMAK_METHOD_RESOURCES_READ))) {
+        field = "uri";
+    } else {
+        return;
+    }
     const kamak_json *params = kamak_json_obj_get(message, KAMAK_STR("params"));
     if (kamak_json_get_string(kamak_json_obj_get(params, kamak_str_from_cstr(field)), name) !=
         KAMAK_OK) {

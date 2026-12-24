@@ -496,8 +496,8 @@ static kamak_status approve(void *user, const char *url, const char *redirect_ur
         g_drop = NULL;
     }
     if (g_reenter != NULL) {
-        kamak_oauth_credentials r = {(uint32_t)sizeof(kamak_oauth_credentials),
-                                     "https://as.example", "id", NULL, NULL};
+        kamak_oauth_credentials r = {
+            (uint32_t)sizeof(kamak_oauth_credentials), "https://as.example", "id", NULL, NULL, 0};
         g_reenter_status = kamak_oauth_client_set_registration(g_reenter, &r);
         kamak_oauth_client_destroy(g_reenter); /* deferred until the flow returns */
         g_reenter = NULL;
@@ -647,8 +647,10 @@ static kamak_oauth_tokens saved_tokens(const char *access, const char *refresh)
 
 static kamak_oauth_credentials saved_registration(void)
 {
-    kamak_oauth_credentials r = {(uint32_t)sizeof r, g_saved.reg_issuer, g_saved.client_id, NULL,
-                                 g_saved.method[0] != '\0' ? g_saved.method : NULL};
+    kamak_oauth_credentials r = KAMAK_OAUTH_CREDENTIALS_INIT;
+    r.issuer = g_saved.reg_issuer;
+    r.client_id = g_saved.client_id;
+    r.token_endpoint_auth_method = g_saved.method[0] != '\0' ? g_saved.method : NULL;
     return r;
 }
 
@@ -771,24 +773,32 @@ UTEST(oauth, options_are_validated)
         }
     }
     o.redirect_uri = "http://127.0.0.1:8765/callback";
-    kamak_oauth_credentials bad = {(uint32_t)sizeof(kamak_oauth_credentials), "https://as.example",
-                                   NULL, NULL, NULL};
+    kamak_oauth_credentials bad = {
+        (uint32_t)sizeof(kamak_oauth_credentials), "https://as.example", NULL, NULL, NULL, 0};
     const kamak_oauth_credentials *bad_list[] = {&bad};
     o.credentials = bad_list;
     o.credential_count = 1;
     EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_oauth_client_create(&o, &oc));
     kamak_oauth_credentials no_secret = {(uint32_t)sizeof(kamak_oauth_credentials),
-                                         "https://as.example", "id", NULL, "client_secret_post"};
+                                         "https://as.example",
+                                         "id",
+                                         NULL,
+                                         "client_secret_post",
+                                         0};
     const kamak_oauth_credentials *no_secret_list[] = {&no_secret};
     o.credentials = no_secret_list;
     EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_oauth_client_create(&o, &oc));
     kamak_oauth_credentials unknown = {(uint32_t)sizeof(kamak_oauth_credentials),
-                                       "https://as.example", "id", "secret", "private_key_jwt"};
+                                       "https://as.example",
+                                       "id",
+                                       "secret",
+                                       "private_key_jwt",
+                                       0};
     const kamak_oauth_credentials *unknown_list[] = {&unknown};
     o.credentials = unknown_list;
     EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_oauth_client_create(&o, &oc));
-    kamak_oauth_credentials good = {(uint32_t)sizeof(kamak_oauth_credentials), "https://as.example",
-                                    "id", "secret", NULL};
+    kamak_oauth_credentials good = {
+        (uint32_t)sizeof(kamak_oauth_credentials), "https://as.example", "id", "secret", NULL, 0};
     const kamak_oauth_credentials *good_list[] = {&good};
     o.credentials = good_list;
     ASSERT_EQ(KAMAK_OK, kamak_oauth_client_create(&o, &oc));
@@ -1244,7 +1254,7 @@ typedef struct world {
     /* Set by the test while no request is in flight. */
     const char *prm, *as, *as_path, *registration, *token;
     const char *redirect; /* after the redirect URI; "$" is the state */
-    int registration_status, token_status;
+    int registration_status, token_status, as_status;
     /* What was received. */
     char url[2048]; /* the authorization request */
     char register_req[4096], token_req[4096];
@@ -1304,6 +1314,7 @@ static void serve_world(void *arg)
             doc = g_w.prm;
         } else if (strcmp(path, g_w.as_path) == 0) {
             doc = g_w.as;
+            status = g_w.as_status;
         } else if (strcmp(path, "/register") == 0) {
             g_w.registrations++;
             (void)snprintf(g_w.register_req, sizeof g_w.register_req, "%s", req);
@@ -1346,8 +1357,12 @@ static kamak_status w_authorize(void *user, const char *url, const char *redirec
     if (!query_param(url, "state", state, sizeof state)) {
         return KAMAK_ERR_PROTOCOL;
     }
+    char origin[64];
+    char with_iss[512];
     char tail[512];
-    expand(tail, sizeof tail, g_w.redirect, '$', state);
+    (void)snprintf(origin, sizeof origin, "http://127.0.0.1:%u", (unsigned)g_w.port);
+    expand(with_iss, sizeof with_iss, g_w.redirect, '@', origin);
+    expand(tail, sizeof tail, with_iss, '$', state);
     int n = snprintf(out, cap, "%s%s", tail[0] == 'h' ? "" : redirect_uri, tail);
     return n > 0 && (size_t)n < cap ? KAMAK_OK : KAMAK_ERR_BUFFER_TOO_SMALL;
 }
@@ -1371,6 +1386,7 @@ static void w_reset(void)
     g_w.registration_status = 201;
     g_w.token = "{\"access_token\":\"tok\",\"token_type\":\"Bearer\"}";
     g_w.token_status = 200;
+    g_w.as_status = 200;
     g_w.redirect = "?code=c&state=$";
     g_w.url[0] = g_w.register_req[0] = g_w.token_req[0] = g_w.log[0] = '\0';
     g_w.registrations = g_w.token_requests = g_w.asked = 0;
@@ -1452,8 +1468,14 @@ UTEST(oauth, broken_servers_are_refused)
         {.log = "has no client_id", .registration = "{\"client_secret\":\"s\"}"},
         {.log = "no supported token endpoint authentication",
          .registration = "{\"client_id\":\"i\",\"client_secret\":\"s\","
-                         "\"token_endpoint_auth_method\":\"private_key_jwt\"}",
-         .asked = 1},
+                         "\"token_endpoint_auth_method\":\"private_key_jwt\"}"},
+        {.log = "no supported token endpoint authentication", /* and no secret for it */
+         .registration = "{\"client_id\":\"i\","
+                         "\"token_endpoint_auth_method\":\"client_secret_basic\"}"},
+        {.log = "client_id or client_secret is malformed",
+         .registration = "{\"client_id\":\"i\\u0000j\"}"},
+        {.log = "client_id or client_secret is malformed",
+         .registration = "{\"client_id\":\"i\",\"client_secret\":\"\\u00e9\"}"},
         {.log = "does not go to", .redirect = "x?code=c&state=$", .asked = 1},
         {.log = "does not go to",
          .redirect = "http://127.0.0.1:8765/other?code=c&state=$",
@@ -1463,7 +1485,11 @@ UTEST(oauth, broken_servers_are_refused)
          .redirect = "?error=access_denied&error_description=not+tod%61y&state=$",
          .asked = 1},
         {.log = "authorization denied: server_error",
-         .redirect = "?error=server_error",
+         .redirect = "?error=server_error&state=$&iss=@",
+         .asked = 1},
+        {.log = "state does not match", .redirect = "?error=server_error", .asked = 1},
+        {.log = "is not the issuer",
+         .redirect = "?error=server_error&state=$&iss=https%3A%2F%2Fas.example",
          .asked = 1},
         {.log = "query is malformed", .redirect = "?code=%6&state=$", .asked = 1},
         {.log = "query is malformed", .redirect = "?code=%zz&state=$", .asked = 1},
@@ -1511,7 +1537,7 @@ UTEST(oauth, client_authentication_methods)
     ASSERT_TRUE(w_start());
     char issuer[64];
     (void)snprintf(issuer, sizeof issuer, "http://127.0.0.1:%u", (unsigned)g_w.port);
-    kamak_oauth_credentials cr = {(uint32_t)sizeof cr, issuer, "my id", "s:e&c", NULL};
+    kamak_oauth_credentials cr = {(uint32_t)sizeof cr, issuer, "my id", "s:e&c", NULL, 0};
     const kamak_oauth_credentials *list[] = {&cr};
     kamak_oauth_client_options o = w_options();
     o.credentials = list;
@@ -1632,6 +1658,150 @@ UTEST(oauth, discovery_paths_scopes_and_metadata_documents)
     EXPECT_FALSE(query_param(g_w.url, "scope", scope, sizeof scope));
     w_stop();
 }
+
+/* Tokens saved by an earlier run are enough where the client is its metadata document. */
+UTEST(oauth, restored_tokens_are_refreshed_without_the_user)
+{
+    ASSERT_TRUE(w_start());
+    char server[64];
+    char issuer[64];
+    (void)snprintf(issuer, sizeof issuer, "http://127.0.0.1:%u", (unsigned)g_w.port);
+    (void)snprintf(server, sizeof server, "http://127.0.0.1:%u/mcp", (unsigned)g_w.port);
+    kamak_oauth_client_options o = w_options();
+    o.client_metadata_url = "https://client.example/metadata.json";
+    g_w.as = W_AS(W_REG ",\"client_id_metadata_document_supported\":true");
+    kamak_oauth_client *oc = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_oauth_client_create(&o, &oc));
+    kamak_oauth_tokens t = KAMAK_OAUTH_TOKENS_INIT;
+    t.server_url = server;
+    t.resource = server;
+    t.issuer = issuer;
+    t.access_token = "old";
+    t.refresh_token = "ref";
+    ASSERT_EQ(KAMAK_OK, kamak_oauth_client_set_tokens(oc, &t));
+    uint64_t gen = 0;
+    ASSERT_TRUE(kamak__oauth_token(oc, server, &gen) != NULL);
+
+    /* The authorization server is down for a moment: no reason to ask the user. */
+    g_w.as_status = 503;
+    EXPECT_EQ(KAMAK_ERR_UNAUTHORIZED,
+              kamak__oauth_challenge(oc, server, 401, KAMAK_STR("Bearer"), gen, 0));
+    EXPECT_EQ(0, g_w.asked);
+    g_w.as_status = 200;
+    EXPECT_EQ(KAMAK_OK, kamak__oauth_challenge(oc, server, 401, KAMAK_STR("Bearer"), gen, 0));
+    EXPECT_STREQ("tok", kamak__oauth_token(oc, server, &gen));
+    EXPECT_EQ(0, g_w.asked);
+    EXPECT_EQ(0, g_w.registrations);
+    EXPECT_TRUE(strstr(g_w.token_req, "refresh_token=ref") != NULL);
+    EXPECT_TRUE(strstr(g_w.token_req, "client_id=https%3A%2F%2Fclient.example") != NULL);
+    kamak_oauth_client_destroy(oc);
+    w_stop();
+}
+
+static int64_t g_secret_expires;
+
+static void w_save_registration(void *user, const kamak_oauth_credentials *r)
+{
+    (void)user;
+    g_secret_expires = r->client_secret_expires_at;
+}
+
+UTEST(oauth, a_dead_registration_is_replaced)
+{
+    ASSERT_TRUE(w_start());
+    char server[64];
+    char issuer[64];
+    (void)snprintf(issuer, sizeof issuer, "http://127.0.0.1:%u", (unsigned)g_w.port);
+    (void)snprintf(server, sizeof server, "http://127.0.0.1:%u/mcp", (unsigned)g_w.port);
+    kamak_oauth_client_options o = w_options();
+    o.save_registration = w_save_registration;
+    kamak_oauth_client *oc = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_oauth_client_create(&o, &oc));
+
+    /* Its secret expired in 1970. */
+    g_w.registration = "{\"client_id\":\"dyn\",\"client_secret\":\"s\","
+                       "\"client_secret_expires_at\":7}";
+    g_secret_expires = 0;
+    EXPECT_EQ(KAMAK_OK, kamak_oauth_client_authorize(oc, server));
+    EXPECT_EQ(1, g_w.registrations);
+    EXPECT_EQ(7, g_secret_expires);
+    g_w.registration = "{\"client_id\":\"dyn2\",\"client_secret\":\"s\","
+                       "\"client_secret_expires_at\":0}";
+    EXPECT_EQ(KAMAK_OK, kamak_oauth_client_authorize(oc, server));
+    EXPECT_EQ(2, g_w.registrations);
+    EXPECT_EQ(0, g_secret_expires);
+    EXPECT_EQ(KAMAK_OK, kamak_oauth_client_authorize(oc, server)); /* kept */
+    EXPECT_EQ(2, g_w.registrations);
+
+    /* The authorization server no longer knows it. */
+    const char *token = g_w.token;
+    g_w.token = "{\"error\":\"invalid_client\"}";
+    g_w.token_status = 401;
+    EXPECT_EQ(KAMAK_ERR_UNAUTHORIZED, kamak_oauth_client_authorize(oc, server));
+    EXPECT_EQ(2, g_w.registrations);
+    g_w.token = token;
+    g_w.token_status = 200;
+    EXPECT_EQ(KAMAK_OK, kamak_oauth_client_authorize(oc, server));
+    EXPECT_EQ(3, g_w.registrations);
+    kamak_oauth_client_destroy(oc);
+
+    /* A client the application configured is not replaced by another. */
+    kamak_oauth_credentials cr = {(uint32_t)sizeof cr, issuer, "mine", NULL, NULL, 0};
+    const kamak_oauth_credentials *list[] = {&cr};
+    o.credentials = list;
+    o.credential_count = 1;
+    ASSERT_EQ(KAMAK_OK, kamak_oauth_client_create(&o, &oc));
+    g_w.token = "{\"error\":\"invalid_client\"}";
+    g_w.token_status = 401;
+    EXPECT_EQ(KAMAK_ERR_UNAUTHORIZED, kamak_oauth_client_authorize(oc, server));
+    EXPECT_EQ(KAMAK_ERR_UNAUTHORIZED, kamak_oauth_client_authorize(oc, server));
+    EXPECT_EQ(3, g_w.registrations);
+    EXPECT_TRUE(strstr(g_w.token_req, "client_id=mine") != NULL);
+    kamak_oauth_client_destroy(oc);
+    w_stop();
+}
+
+/* A server that names a new issuer each time does not make the client keep them all. */
+UTEST(oauth, registrations_are_bounded)
+{
+    ASSERT_TRUE(w_start());
+    char server[64];
+    (void)snprintf(server, sizeof server, "http://127.0.0.1:%u/mcp", (unsigned)g_w.port);
+    kamak_oauth_client_options o = w_options();
+    kamak_oauth_client *oc = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_oauth_client_create(&o, &oc));
+    static char prm[128];
+    static char as[512];
+    static char path[128];
+    for (int i = 0; i < 20; i++) {
+        int k = i < 18 ? i : i == 18 ? 17 : 0; /* then one just used, and the first */
+        (void)snprintf(prm, sizeof prm,
+                       "{\"resource\":\"@/mcp\",\"authorization_servers\":[\"@/i%d\"]}", k);
+        (void)snprintf(as, sizeof as, "{\"issuer\":\"@/i%d\"," W_AS_BASE W_REG "}", k);
+        (void)snprintf(path, sizeof path, "/.well-known/oauth-authorization-server/i%d", k);
+        g_w.prm = prm;
+        g_w.as = as;
+        g_w.as_path = path;
+        EXPECT_EQ(KAMAK_OK, kamak_oauth_client_authorize(oc, server));
+        EXPECT_EQ(i < 18 ? i + 1 : i, g_w.registrations);
+    }
+    kamak_oauth_client_destroy(oc);
+    w_stop();
+}
+
+#  if !defined(_WIN32)
+UTEST(oauth, a_loopback_server_is_reached_without_the_environments_proxy)
+{
+    ASSERT_TRUE(w_start());
+    ASSERT_EQ(0, setenv("http_proxy", "http://127.0.0.1:1", 1)); /* nothing listens there */
+    kamak_oauth_client_options o = w_options();
+    o.timeout_ms = UINT32_MAX; /* must not become negative where long has 32 bits */
+    EXPECT_EQ(KAMAK_OK, w_run(&o));
+    EXPECT_STREQ("", g_w.log);
+    (void)unsetenv("http_proxy");
+    w_stop();
+}
+#  endif
 
 /* kamak__oauth_challenge(): 401 and 403 answers of a server, as the transport reports them. */
 UTEST(oauth, challenges_step_up_and_move)

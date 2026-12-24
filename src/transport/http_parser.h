@@ -59,6 +59,9 @@ KAMAK__HIDDEN bool kamak__http_ieq(kamak_str a, kamak_str b);
 /* A URL host that names loopback: localhost, [::1] or 127.x.y.z. */
 KAMAK__HIDDEN bool kamak__http_host_is_loopback(kamak_str host);
 
+/* Reads ":" and a port from 1 to 65535, what may follow the host in a URL's authority. */
+KAMAK__HIDDEN bool kamak__http_port(kamak_str s, unsigned *port);
+
 /* First header named `name`, or NULL. */
 KAMAK__HIDDEN const kamak_header *kamak__http_find(const kamak_header *headers, size_t count,
                                                    kamak_str name);

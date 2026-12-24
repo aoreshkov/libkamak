@@ -2959,6 +2959,9 @@ static kamak_status op_scopes(void *ctx, kamak_str method, kamak_str name, const
     if (kamak_str_eq(method, KAMAK_STR("prompts/get"))) {
         *scopes = prompts;
         *count = 1;
+    } else if (name.len != 0 && !kamak_str_eq(method, KAMAK_STR("tools/call")) &&
+               !kamak_str_eq(method, KAMAK_STR("resources/read"))) {
+        return KAMAK_ERR_INTERNAL; /* documented to be empty for other methods */
     }
     if (kamak_str_eq(method, KAMAK_STR("tools/call")) && kamak_str_eq(name, KAMAK_STR("text"))) {
         *scopes = tools;
@@ -3358,6 +3361,11 @@ UTEST(http_auth, options_are_validated)
                                                 "https://mcp.example.com/mcp?x=1",
                                                 "https://user@mcp.example.com/",
                                                 "https:///mcp",
+                                                "https://mcp.example.com:/mcp",
+                                                "https://mcp.example.com:0/mcp",
+                                                "https://mcp.example.com:99999/mcp",
+                                                "https://mcp.example.com:8o/mcp",
+                                                "https://[::1]x/mcp",
                                                 ""};
     for (size_t i = 0; i < sizeof bad_resources / sizeof bad_resources[0]; i++) {
         a = auth_options();

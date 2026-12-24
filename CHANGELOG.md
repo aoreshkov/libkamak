@@ -22,6 +22,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
   results that do not match their schema.
 - A vcpkg port and a Conan recipe in `packaging/`, to be used from a clone; see
   [PACKAGING.md](docs/PACKAGING.md#vcpkg-and-conan).
+- `kamak_oauth_credentials.client_secret_expires_at`: when a dynamically registered client secret
+  expires, reported to `save_registration` and given back with it.
 
 ### Changed
 
@@ -90,6 +92,17 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
   session stream that ends at once is not reopened in a tight loop, one that cannot be started is
   tried again, a stream left open after its response is closed, and answers the server does not
   acknowledge are limited to 64 at once and 30 s.
+- OAuth client: a restored refresh token is used also when the client is identified by its metadata
+  document, and a metadata request that fails for a moment no longer asks the user to authorize. A
+  registration whose secret expired, or that the server no longer knows, is replaced; one that is
+  unusable or malformed is refused before the user is asked; and at most 16 of those made for
+  servers no longer in use are kept. An error in the redirect counts only with the right `state`
+  and `iss`, `KAMAK_ERR_NO_MEMORY` is reported as such, and `http` requests to a loopback host do
+  not use the environment's proxy.
+- `kamak_oauth_open_browser()` could run an `xdg-open` in the current directory when `PATH` has an
+  empty entry, and the loopback helper refused every redirect on port 80.
+- Resource servers refuse URLs with an invalid port in their configuration, and `operation_scopes`
+  gets a name only for tools, prompts and resources, as documented.
 - HTTP client and `kamak_http_agent`: a connection closed by the server cannot raise SIGPIPE, and
   sockets above `FD_SETSIZE` no longer stall an external event loop with libcurl before 8.11.
 

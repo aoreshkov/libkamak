@@ -100,6 +100,12 @@ typedef struct kamak_oauth_credentials {
      * `token_endpoint_auth_methods_supported`.
      */
     const char *token_endpoint_auth_method;
+    /**
+     * When `client_secret` expires, in seconds since the Unix epoch. 0: never,
+     * or not known. After that the registration is not used any more, and the
+     * client registers again if it may.
+     */
+    int64_t client_secret_expires_at;
 } kamak_oauth_credentials;
 
 /** Initializes an ::kamak_oauth_credentials with its defaults. */
