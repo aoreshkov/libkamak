@@ -312,9 +312,10 @@ UTEST(json, duplicate_keys_among_many)
     char text[512];
     size_t n = 0;
     text[n++] = '{';
-    for (int i = 0; i < 40; i++) {
+    for (int i = 0; i < 40 && n < sizeof text; i++) {
         n += (size_t)snprintf(text + n, sizeof text - n, "\"k%d\":%d,", (i * 7) % 40, i);
     }
+    ASSERT_LT(n + 9, sizeof text); /* room for what follows */
     memcpy(text + n - 1, "}", 2);
     kamak_json_doc *doc = NULL;
     ASSERT_EQ(KAMAK_OK, parse_lim(text, NULL, &doc));

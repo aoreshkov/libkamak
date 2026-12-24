@@ -358,7 +358,8 @@ static kamak_status resolve_endpoint(hc *t, kamak_str ref, char **endpoint)
         size_t n = strlen(out);
         *endpoint = kamak__malloc_str(t->alloc, n);
         if (*endpoint != NULL) {
-            memcpy(*endpoint, out, n + 1);
+            memcpy(*endpoint, out, n);
+            (*endpoint)[n] = '\0';
         } else {
             st = KAMAK_ERR_NO_MEMORY;
         }

@@ -1427,7 +1427,7 @@ UTEST(http_agent, a_loopback_url_does_not_use_the_environments_proxy)
     /* Any other http URL does. */
     rec p;
     rec_init(&p);
-    ASSERT_EQ(KAMAK_OK, start(a, &p, "http://server.invalid/", true));
+    ASSERT_EQ(KAMAK_OK, start(a, &p, "http://10.255.255.1/", true));
     ASSERT_TRUE(run1(a, &p));
     EXPECT_EQ(KAMAK_ERR_IO, p.st);
     kamak_http_agent_destroy(a);

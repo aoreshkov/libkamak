@@ -373,8 +373,8 @@ static kamak_status setup(kamak_http_agent *a, kamak_http_transfer *r,
     if (a->ca_file != NULL) {
         SET(CURLOPT_CAINFO, a->ca_file);
     }
-    if (eq_ci((kamak_str){o->url, 7}, "http://") && kamak__oauth_url_secure(o->url)) {
-        /* A loopback host: cleartext is fine because it stays on this machine, so the
+    if (kamak__oauth_url_cleartext_loopback(o->url)) {
+        /* Cleartext is fine because it stays on this machine, so the
            environment's proxy is not used. The configure hook can still set one. */
         SET(CURLOPT_PROXY, "");
     }

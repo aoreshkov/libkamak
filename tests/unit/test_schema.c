@@ -1467,7 +1467,12 @@ static char *repeated(const char *head, const char *item, size_t n, const char *
         }
         for (const char *p = item; *p != '\0'; p++) {
             if (*p == '#') {
-                len += (size_t)snprintf(text + len, cap - len, "%zu", i);
+                int k = snprintf(text + len, cap - len, "%zu", i);
+                if (k < 0 || (size_t)k >= cap - len) {
+                    free(text);
+                    return NULL;
+                }
+                len += (size_t)k;
             } else {
                 text[len++] = *p;
             }

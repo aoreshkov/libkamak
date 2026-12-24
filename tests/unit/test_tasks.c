@@ -1901,9 +1901,10 @@ UTEST(tasks, an_update_has_a_sensible_size)
     for (int n = 128; n <= 129; n++) {
         char extra[4096];
         size_t len = (size_t)snprintf(extra, sizeof extra, ",\"inputResponses\":{\"a\":{}");
-        for (int i = 1; i < n; i++) {
+        for (int i = 1; i < n && len < sizeof extra; i++) {
             len += (size_t)snprintf(extra + len, sizeof extra - len, ",\"u%d\":{}", i);
         }
+        ASSERT_LT(len, sizeof extra);
         (void)snprintf(extra + len, sizeof extra - len, "}");
         ASSERT_EQ(KAMAK_OK, task_req(srv, &c, "tasks/update", id, extra, NULL, false));
         EXPECT_TRUE(has(&c, n == 128 ? "\"result\":" : "too many inputResponses"));

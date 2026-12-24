@@ -817,6 +817,11 @@ bool kamak__oauth_url_secure(const char *url)
     return url != NULL && url_secure(kamak_str_from_cstr(url), NULL, true);
 }
 
+bool kamak__oauth_url_cleartext_loopback(const char *url)
+{
+    return kamak__oauth_url_secure(url) && !url_secure(kamak_str_from_cstr(url), NULL, false);
+}
+
 /* "." or "..", with the dots also as %2E, which URL normalization decodes (RFC 3986 §6.2.2). */
 static bool dot_segment(kamak_str s)
 {

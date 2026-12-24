@@ -683,10 +683,11 @@ static void serve_fake(void *arg)
             } else if (f->asks != 0 && streams == 0) {
                 streams++;
                 asked[0] = '\0';
-                for (int i = 0, n = 0; i < f->asks; i++) {
-                    n += snprintf(asked + n, sizeof asked - (size_t)n,
-                                  "data: {\"jsonrpc\":\"2.0\",\"id\":%d,\"method\":\"ping\"}\n\n",
-                                  1000 + i);
+                size_t n = 0;
+                for (int i = 0; i < f->asks && n < sizeof asked; i++) {
+                    n += (size_t)snprintf(
+                        asked + n, sizeof asked - n,
+                        "data: {\"jsonrpc\":\"2.0\",\"id\":%d,\"method\":\"ping\"}\n\n", 1000 + i);
                 }
                 reply(s, 200, "", "text/event-stream", asked);
             } else if (streams < f->listen_streams) {
