@@ -34,8 +34,9 @@ libkamak follows [Semantic Versioning 2.0.0](https://semver.org/).
 The ABI baseline is the latest release: the newest tag `vX.Y.Z` whose version is not above
 `project(VERSION)` in `CMakeLists.txt`. Every pull request compares the shared library's ABI with
 it, using libabigail (`scripts/abi_check.sh --release`, which you can also run locally after
-fetching the tags). The check fails on an incompatible change that keeps the SONAME. Such a
-change raises `project(VERSION)` in the same pull request: to the next minor version before 1.0,
+fetching the tags). The check fails on any change that keeps the SONAME, except new symbols and new
+members at the end of a struct that begins with `struct_size`. Any other change
+raises `project(VERSION)` in the same pull request: to the next minor version before 1.0,
 or the next major version from 1.0. The first baseline is `v0.1.0`.
 
 The same job also reports the ABI changes against the pull request's base branch, for review. A

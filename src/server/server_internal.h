@@ -40,9 +40,10 @@ typedef enum kamak__method {
    shared by the catalogs that contain it. */
 typedef struct kamak__entry {
     kamak__atomic refs;
-    kamak_arena *arena;   /* key, required argument names, header parameter paths */
-    kamak_str key;        /* name, URI or URI template */
-    kamak_json_doc *desc; /* the descriptor sent in list results */
+    kamak_arena *arena;          /* key, required argument names, header parameter paths */
+    kamak_str key;               /* name, URI or URI template */
+    kamak_json_doc *desc;        /* the descriptor sent in list results */
+    kamak_json_doc *legacy_desc; /* the one for session-based revisions if it differs, or NULL */
     kamak_handler_fn fn;
     void *user;
     kamak_cache_hint cache;
@@ -149,6 +150,7 @@ struct kamak_session {
     size_t *uri_lens;
     size_t uri_count;
     size_t uri_cap;
+    size_t uri_bytes;    /* of all uris */
     kamak_session *prev; /* server list, guarded by srv->sessions_lock */
     kamak_session *next;
     bool in_server;
@@ -202,6 +204,7 @@ struct kamak_conn {
     bool closed;      /* guarded by lock */
     kamak_call *head; /* in-flight calls, guarded by lock */
     kamak__sub *subs; /* open subscriptions, guarded by lock */
+    size_t sub_count;
 };
 
 /* A task a subscription follows. */
@@ -393,9 +396,20 @@ static inline void kamak__server_deprecated(kamak_server *srv, kamak_deprecation
 
 KAMAK__HIDDEN kamak_json_mut *kamak__result_meta(kamak_server *srv, kamak_json_builder *b,
                                                  kamak_json_mut *meta);
-KAMAK__HIDDEN void kamak__send_and_free(const kamak_sink *sink, kamak_json_builder *b,
-                                        kamak_json_mut *msg, unsigned flags,
-                                        const kamak_allocator *alloc);
+/* Sends a message that is no response. Fails if it could not be written, or if the sink ran out of
+   memory; a client that is gone is no failure. */
+KAMAK__HIDDEN kamak_status kamak__send_message(const kamak_sink *sink, const kamak_json_builder *b,
+                                               const kamak_json_mut *msg,
+                                               const kamak_allocator *alloc);
+/* Sends the final response msg to request id: an internal error if building it failed (msg NULL,
+   or b's status) or writing it does. flags are added to KAMAK_SINK_FINAL. */
+KAMAK__HIDDEN void kamak__send_response(const kamak_sink *sink, const kamak_json_builder *b,
+                                        const kamak_json_mut *msg, const kamak_json *id,
+                                        unsigned flags, const kamak_allocator *alloc);
+/* Answers request id (NULL: unknown) with an internal error. Needs no memory, except that a very
+   long id is left out if there is none. */
+KAMAK__HIDDEN void kamak__send_internal_error(const kamak_sink *sink, const kamak_json *id,
+                                              const kamak_allocator *alloc);
 
 /* conn (dispatch.c) */
 KAMAK__HIDDEN void kamak__conn_remove(kamak_conn *conn, kamak_call *call);

@@ -82,6 +82,13 @@ static kamak_status tool_add(kamak_call *call, void *user)
         }
         return kamak_call_set_tool_error(call, true);
     }
+    /* The arguments are the client's: a signed overflow would be undefined behaviour. */
+    if (b > 0 ? a > INT64_MAX - b : a < INT64_MIN - b) {
+        if (kamak_call_add_text(call, KAMAK_STR("the sum does not fit in 64 bits")) != KAMAK_OK) {
+            return KAMAK_ERR_NO_MEMORY;
+        }
+        return kamak_call_set_tool_error(call, true);
+    }
     kamak_json_builder *jb = kamak_call_builder(call);
     kamak_json_mut *out = kamak_json_mut_object(jb);
     if (kamak_json_mut_obj_put(jb, out, KAMAK_STR("sum"), kamak_json_mut_int64(jb, a + b)) !=

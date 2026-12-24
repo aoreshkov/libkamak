@@ -53,6 +53,22 @@ bool kamak__http_ieq(kamak_str a, kamak_str b)
     return true;
 }
 
+bool kamak__http_port(kamak_str s, unsigned *port)
+{
+    if (s.len < 2 || s.len > 6 || s.ptr[0] != ':') {
+        return false;
+    }
+    unsigned p = 0;
+    for (size_t i = 1; i < s.len; i++) {
+        if (s.ptr[i] < '0' || s.ptr[i] > '9') {
+            return false;
+        }
+        p = p * 10u + (unsigned)(s.ptr[i] - '0');
+    }
+    *port = p;
+    return p != 0 && p <= 65535u;
+}
+
 bool kamak__http_host_is_loopback(kamak_str host)
 {
     if (kamak__http_ieq(host, KAMAK_STR("localhost")) || kamak_str_eq(host, KAMAK_STR("[::1]"))) {

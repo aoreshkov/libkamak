@@ -14,6 +14,7 @@
 
 #define KAMAK__MAX_SUB_URIS 1024
 #define KAMAK__MAX_SUB_TASKS 1024
+#define KAMAK__MAX_CONN_SUBS 1024 /* open on one connection */
 
 static void sub_unref(kamak__sub *s)
 {
@@ -28,24 +29,27 @@ static void sub_unref(kamak__sub *s)
     kamak__conn_unref(conn);
 }
 
-/* Builds a notification for subscription s; `params` may be NULL. Between sub_begin() and
-   sub_end(). */
-static void sub_send(kamak__sub *s, kamak_json_builder *b, kamak_str method, kamak_json_mut *params,
-                     unsigned flags)
+/* A notification for the subscription with this id; `params` may be NULL. NULL on failure. */
+static kamak_json_mut *sub_message(kamak_json_builder *b, const kamak_json *id, kamak_str method,
+                                   kamak_json_mut *params)
 {
     if (params == NULL) {
         params = kamak_json_mut_object(b);
     }
     kamak_json_mut *meta = kamak_json_mut_object(b);
-    kamak_json_mut *msg = NULL;
     if (kamak_json_mut_obj_put(b, meta, KAMAK_STR(KAMAK_META_SUBSCRIPTION_ID),
-                               kamak_json_mut_copy(b, s->id)) == KAMAK_OK &&
-        kamak_json_mut_obj_put(b, params, KAMAK_STR("_meta"), meta) == KAMAK_OK) {
-        msg = kamak__rpc_notification(b, method, params);
+                               kamak_json_mut_copy(b, id)) != KAMAK_OK ||
+        kamak_json_mut_obj_put(b, params, KAMAK_STR("_meta"), meta) != KAMAK_OK) {
+        return NULL;
     }
-    if (msg != NULL && kamak_json_builder_status(b) == KAMAK_OK) {
-        kamak__send_and_free(&s->sink, b, msg, flags, s->srv->alloc);
-    }
+    return kamak__rpc_notification(b, method, params);
+}
+
+/* Builds and sends a notification. Between sub_begin() and sub_end(). */
+static kamak_status sub_send(const kamak__sub *s, kamak_json_builder *b, kamak_str method,
+                             kamak_json_mut *params)
+{
+    return kamak__send_message(&s->sink, b, sub_message(b, s->id, method, params), s->srv->alloc);
 }
 
 /* The exchange of an ended subscription is over: final response if graceful, done, and the
@@ -54,7 +58,10 @@ static void sub_finish(kamak__sub *s)
 {
     kamak_server *srv = s->srv;
     kamak_json_builder *b = NULL;
-    if (s->graceful && kamak_json_builder_create(srv->alloc, &b) == KAMAK_OK) {
+    if (s->graceful && kamak_json_builder_create(srv->alloc, &b) != KAMAK_OK) {
+        kamak__send_internal_error(&s->sink, s->id, srv->alloc);
+    } else if (s->graceful) {
+        kamak_json_mut *msg = NULL;
         kamak_json_mut *res = kamak_json_mut_object(b);
         kamak_json_mut *meta = kamak_json_mut_object(b);
         if (kamak_json_mut_obj_put(
@@ -65,10 +72,10 @@ static void sub_finish(kamak__sub *s)
             meta = kamak__result_meta(srv, b, meta);
             if (meta != NULL &&
                 kamak_json_mut_obj_put(b, res, KAMAK_STR("_meta"), meta) == KAMAK_OK) {
-                kamak__send_and_free(&s->sink, b, kamak__rpc_result(b, s->id, res),
-                                     KAMAK_SINK_FINAL, srv->alloc);
+                msg = kamak__rpc_result(b, s->id, res);
             }
         }
+        kamak__send_response(&s->sink, b, msg, s->id, 0, srv->alloc);
         kamak_json_builder_free(b);
     }
     if (s->listed) {
@@ -148,6 +155,7 @@ static void sub_terminate(kamak__sub *s, bool graceful)
                 s->cnext->cprev = s->cprev;
             }
             s->in_conn = false;
+            conn->sub_count--;
         }
         kamak__spin_unlock(&conn->lock);
     }
@@ -299,7 +307,8 @@ static void send_task(kamak__sub *s, size_t i)
                     KAMAK_OK &&
                 version > st->version) {
                 st->version = version;
-                sub_send(s, b, KAMAK_STR(KAMAK_NOTIFICATION_TASKS), params, 0);
+                /* Out of memory: the client still learns the state by polling. */
+                (void)sub_send(s, b, KAMAK_STR(KAMAK_NOTIFICATION_TASKS), params);
             }
             kamak_json_builder_free(b);
         }
@@ -336,19 +345,30 @@ kamak_status kamak__sub_open(kamak_server *srv, const kamak_sink *sink, kamak_js
         ack = kamak_json_mut_object(b);
         st = parse_filter(s, kamak_json_obj_get(params, KAMAK_STR("notifications")), in, b, ack);
     }
-    if (st != KAMAK_OK) {
-        kamak_json_builder_free(b);
-        kamak_arena_destroy(s->arena);
-        kamak__free(srv->alloc, s);
-        return st; /* KAMAK_ERR_PARSE: invalid filter, answered by the caller */
+    /* The acknowledgement is ready before anything can go out: without one the client could not
+       tell what it subscribed to. */
+    char *text = NULL;
+    size_t len = 0;
+    if (st == KAMAK_OK) {
+        kamak_json_mut *ack_params = kamak_json_mut_object(b);
+        const kamak_json_mut *msg = NULL;
+        st = kamak_json_mut_obj_put(b, ack_params, KAMAK_STR("notifications"), ack);
+        if (st == KAMAK_OK) {
+            msg = sub_message(b, id, KAMAK_STR(KAMAK_NOTIFICATION_SUBSCRIPTIONS_ACKNOWLEDGED),
+                              ack_params);
+            st = msg != NULL ? kamak_json_mut_write(b, msg, srv->alloc, &text, &len)
+                             : KAMAK_ERR_NO_MEMORY;
+        }
     }
-    s->doc = *doc; /* owns id from here on */
-    *doc = NULL;
-
-    if (conn != NULL) {
+    kamak_json_builder_free(b);
+    bool open = true;
+    if (st == KAMAK_OK && conn != NULL) {
         kamak__spin_lock(&conn->lock);
-        bool open = !conn->closed;
-        if (open) {
+        open = !conn->closed;
+        if (open && conn->sub_count >= KAMAK__MAX_CONN_SUBS) {
+            st = KAMAK_ERR_LIMIT_EXCEEDED;
+        } else if (open) {
+            conn->sub_count++;
             kamak__atomic_add(&conn->refs, 1);
             kamak__atomic_add(&conn->inflight, 1);
             s->conn = conn;
@@ -360,23 +380,28 @@ kamak_status kamak__sub_open(kamak_server *srv, const kamak_sink *sink, kamak_js
             s->in_conn = true;
         }
         kamak__spin_unlock(&conn->lock);
-        if (!open) {
-            /* The connection is going away: the request counts as cancelled. */
-            kamak_json_builder_free(b);
-            if (sink->done != NULL) {
-                sink->done(sink->ctx);
-            }
-            sub_unref(s);
-            return KAMAK_OK;
+    }
+    if (st != KAMAK_OK) {
+        kamak_free(srv->alloc, text);
+        kamak_arena_destroy(s->arena);
+        kamak__free(srv->alloc, s);
+        return st; /* KAMAK_ERR_PARSE: invalid filter; the caller answers */
+    }
+    s->doc = *doc; /* owns id from here on */
+    *doc = NULL;
+    if (!open) {
+        /* The connection is going away: the request counts as cancelled. */
+        kamak_free(srv->alloc, text);
+        if (sink->done != NULL) {
+            sink->done(sink->ctx);
         }
+        sub_unref(s);
+        return KAMAK_OK;
     }
     /* The acknowledgement goes out before the subscription becomes visible to
        notifiers, so nothing can precede it. */
-    kamak_json_mut *ack_params = kamak_json_mut_object(b);
-    if (kamak_json_mut_obj_put(b, ack_params, KAMAK_STR("notifications"), ack) == KAMAK_OK) {
-        sub_send(s, b, KAMAK_STR(KAMAK_NOTIFICATION_SUBSCRIPTIONS_ACKNOWLEDGED), ack_params, 0);
-    }
-    kamak_json_builder_free(b);
+    (void)s->sink.send(s->sink.ctx, (kamak_str){text, len}, 0);
+    kamak_free(srv->alloc, text);
     kamak__spin_lock(&s->lock);
     if (!s->ended) { /* not cancelled meanwhile */
         kamak__spin_lock(&srv->subs_lock);
@@ -475,7 +500,9 @@ kamak_status kamak_server_notify_list_changed(kamak_server *srv, unsigned lists)
             kamak_json_builder *b = NULL;
             if (kamak_json_builder_create(srv->alloc, &b) == KAMAK_OK) {
                 if (sub_begin(v[k])) {
-                    sub_send(v[k], b, kamak_str_from_cstr(kinds[i].method), NULL, 0);
+                    kamak_status sent =
+                        sub_send(v[k], b, kamak_str_from_cstr(kinds[i].method), NULL);
+                    st = sent != KAMAK_OK ? sent : st;
                     sub_end(v[k]);
                 }
                 kamak_json_builder_free(b);
@@ -515,13 +542,13 @@ kamak_status kamak_server_notify_resource_updated(kamak_server *srv, kamak_str u
         kamak_json_builder *b = NULL;
         if (kamak_json_builder_create(srv->alloc, &b) == KAMAK_OK) {
             kamak_json_mut *params = kamak_json_mut_object(b);
-            if (kamak_json_mut_obj_put(b, params, KAMAK_STR("uri"),
-                                       kamak_json_mut_string(b, uri)) == KAMAK_OK) {
-                if (sub_begin(v[k])) {
-                    sub_send(v[k], b, KAMAK_STR(KAMAK_NOTIFICATION_RESOURCES_UPDATED), params, 0);
-                    sub_end(v[k]);
-                }
+            kamak_status sent =
+                kamak_json_mut_obj_put(b, params, KAMAK_STR("uri"), kamak_json_mut_string(b, uri));
+            if (sent == KAMAK_OK && sub_begin(v[k])) {
+                sent = sub_send(v[k], b, KAMAK_STR(KAMAK_NOTIFICATION_RESOURCES_UPDATED), params);
+                sub_end(v[k]);
             }
+            st = sent != KAMAK_OK ? sent : st;
             kamak_json_builder_free(b);
         } else {
             st = KAMAK_ERR_NO_MEMORY;

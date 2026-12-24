@@ -49,11 +49,18 @@ KAMAK__HIDDEN const kamak_json *kamak__xhdr_lookup(const kamak_json *arguments,
  */
 KAMAK__HIDDEN kamak_status kamak__xhdr_encode(kamak_arena *arena, kamak_str value, kamak_str *out);
 
+/* The value of an integer within the JavaScript safe range, however it is written (`42`, `42.0`,
+ * `4.2e1`). False for anything else. */
+KAMAK__HIDDEN bool kamak__xhdr_integer(const kamak_json *value, int64_t *out);
+
+/* Whether a parameter with this value (NULL: absent) is mirrored into its header: client and server
+ * must agree. True for strings, booleans and what kamak__xhdr_integer() accepts. */
+KAMAK__HIDDEN bool kamak__xhdr_mirrored(const kamak_json *value);
+
 /*
  * Renders a JSON value as an `Mcp-Param-*` header value: strings encoded with
  * kamak__xhdr_encode(), integers in decimal, booleans as `true`/`false`. Sets
- * *present to false (and succeeds) for null, objects, arrays and integers
- * outside the JavaScript safe range, which are not mirrored.
+ * *present to false (and succeeds) for values that are not mirrored.
  */
 KAMAK__HIDDEN kamak_status kamak__xhdr_render(kamak_arena *arena, const kamak_json *value,
                                               kamak_str *out, bool *present);

@@ -47,13 +47,9 @@ static kamak_status dispatch(kamak__sse *p, kamak__sse_event_fn fn, void *user)
     memcpy(p->last_id, p->id_buf, p->id_buf_len);
     p->last_id_len = p->id_buf_len;
     if (p->has_data) {
-        size_t n = p->data.len;
-        if (n != 0 && p->data.data[n - 1] == '\n') {
-            n--; /* the LF appended after the last data line */
-        }
         kamak_str event =
             p->event.len != 0 ? (kamak_str){p->event.data, p->event.len} : KAMAK_STR("message");
-        st = fn(user, event, (kamak_str){p->data.data != NULL ? p->data.data : "", n});
+        st = fn(user, event, (kamak_str){p->data.data != NULL ? p->data.data : "", p->data.len});
     }
     kamak__buf_clear(&p->data);
     kamak__buf_clear(&p->event);
@@ -83,9 +79,11 @@ static kamak_status process_line(kamak__sse *p, kamak__sse_event_fn fn, void *us
         }
     }
     if (field_is(field, "data")) {
+        if (p->has_data) { /* an LF joins the lines; none follows the last */
+            KAMAK__TRY(kamak__buf_append_byte(&p->data, '\n'));
+        }
         p->has_data = true;
-        KAMAK__TRY(kamak__buf_append(&p->data, value.ptr, value.len));
-        return kamak__buf_append_byte(&p->data, '\n');
+        return kamak__buf_append(&p->data, value.ptr, value.len);
     }
     if (field_is(field, "event")) {
         kamak__buf_clear(&p->event);

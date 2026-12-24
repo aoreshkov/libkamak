@@ -107,8 +107,10 @@ static void on_violation(void *user, kamak_str where, kamak_str message)
     size_t room = sizeof p->text - p->len;
     int n = snprintf(p->text + p->len, room, "%s%s: %s", p->len > 0 ? "\n" : "",
                      where.len > 0 ? where.ptr : "arguments", message.ptr);
-    if (n > 0) {
-        p->len += (size_t)n < room ? (size_t)n : room - 1; /* the rest is cut */
+    if (n > 0 && (size_t)n < room) {
+        p->len += (size_t)n;
+    } else {
+        p->text[p->len] = '\0'; /* no room: leave the line out, as a cut could split a character */
     }
 }
 
@@ -193,7 +195,8 @@ static kamak_status compile_foreign(const kamak_json *output_schema, kamak_schem
 }
 ```
 
-An ignored keyword never rejects a value. Where `patternProperties` is
+An ignored keyword never rejects a value, not even through `not` or `oneOf`:
+where the outcome depends on it, the value passes. Where `patternProperties` is
 ignored, `additionalProperties` next to it is ignored too, because it depends
 on which members the patterns match.
 
@@ -254,7 +257,9 @@ then an unknown keyword, rejected or ignored as `unknown_keywords` says.
 Numbers compare by their exact value. `1` and `1.0` are equal, for `const`,
 `enum` and `uniqueItems` too, and a number with no fractional part is an
 `integer`. Integers beyond 2^53, which a `double` cannot hold, are compared
-without rounding, and `multipleOf` is exact for whole divisors. String
+without rounding, and `multipleOf` is exact for whole divisors. With a
+fractional divisor it goes by the numbers as they are written, so `0.3` is a
+multiple of `0.1`. String
 lengths count Unicode code points: `"é"` has a `maxLength` of 1, although it
 takes two bytes.
 
@@ -291,8 +296,11 @@ reached:
 - `max_depth`: the deepest nesting of schema applications, counting each
   `$ref` and each level of the value; 256 by default and at most 1024. A
   schema nested deeper than this does not compile.
-- `max_steps`: the most schema applications in one validation; one million
-  by default.
+- `max_steps`: the most steps in one validation; one million by default. Each
+  schema applied is a step, and so is each comparison for `const`, `enum` and
+  `uniqueItems`.
+
+A schema with more than 32768 subschemas does not compile either.
 
 A value that reaches a limit is neither valid nor invalid. A server should
 treat it as an argument it cannot accept, not as a valid one.

@@ -12,43 +12,85 @@
 #include "buf.h"
 #include "client_internal.h"
 
+/*
+ * Pages remembered at most. A server can lead a client that lists the tools
+ * again and again to pages it has not seen, each of which may be as large as a
+ * message: the oldest is then forgotten.
+ */
+#define KAMAK__MAX_TOOL_PAGES 128u
+
 const kamak__ctool *kamak__tools_find(const kamak_client *c, kamak_str name)
 {
-    for (const kamak__ctool *t = c->tools; t != NULL; t = t->next) {
-        if (kamak_str_eq(t->name, name)) {
-            return t;
+    for (const kamak__cpage *p = c->tool_pages; p != NULL; p = p->next) {
+        for (const kamak__ctool *t = p->tools; t != NULL; t = t->next) {
+            if (kamak_str_eq(t->name, name)) {
+                return t;
+            }
         }
     }
     return NULL;
 }
 
-void kamak__tools_forget(kamak_client *c)
+static void drop_page(kamak_client *c, kamak__cpage **at)
 {
-    for (kamak__ctool *t = c->tools; t != NULL; t = t->next) {
+    kamak__cpage *p = *at;
+    *at = p->next;
+    c->tool_page_count--;
+    for (kamak__ctool *t = p->tools; t != NULL; t = t->next) {
         kamak_schema_free(t->output_schema);
     }
-    c->tools = NULL;
-    if (c->tools_arena != NULL) {
-        kamak_arena_reset(c->tools_arena);
+    kamak_arena_destroy(p->arena);
+}
+
+void kamak__tools_forget(kamak_client *c)
+{
+    while (c->tool_pages != NULL) {
+        drop_page(c, &c->tool_pages);
     }
 }
 
-static kamak_status remember(kamak_client *c, kamak_str name, kamak__hdr_param *params,
+/* A new page for @p cursor, instead of the one there was. */
+static kamak_status add_page(kamak_client *c, kamak_str cursor, kamak__cpage **out)
+{
+    for (kamak__cpage **pp = &c->tool_pages; *pp != NULL;) {
+        if (kamak_str_eq((*pp)->cursor, cursor) ||
+            ((*pp)->next == NULL && c->tool_page_count >= KAMAK__MAX_TOOL_PAGES)) {
+            drop_page(c, pp);
+        } else {
+            pp = &(*pp)->next;
+        }
+    }
+    kamak_arena *a = NULL;
+    KAMAK__TRY(kamak_arena_create(c->alloc, 1024, 0, &a));
+    kamak__cpage *p = kamak_arena_alloc(a, sizeof *p, 0);
+    kamak_str copy = kamak_arena_strdup(a, cursor);
+    if (p == NULL || copy.ptr == NULL) {
+        kamak_arena_destroy(a);
+        return KAMAK_ERR_NO_MEMORY;
+    }
+    *p = (kamak__cpage){a, copy, NULL, c->tool_pages};
+    c->tool_pages = p;
+    c->tool_page_count++;
+    *out = p;
+    return KAMAK_OK;
+}
+
+static kamak_status remember(kamak__cpage *page, kamak_str name, kamak__hdr_param *params,
                              size_t count, kamak_schema *output_schema)
 {
-    kamak__ctool *t = kamak_arena_alloc(c->tools_arena, sizeof *t, 0);
+    kamak__ctool *t = kamak_arena_alloc(page->arena, sizeof *t, 0);
     if (t == NULL) {
         return KAMAK_ERR_NO_MEMORY;
     }
-    t->name = kamak_arena_strdup(c->tools_arena, name);
+    t->name = kamak_arena_strdup(page->arena, name);
     if (t->name.ptr == NULL) {
         return KAMAK_ERR_NO_MEMORY;
     }
     t->params = params;
     t->count = count;
     t->output_schema = output_schema;
-    t->next = c->tools;
-    c->tools = t;
+    t->next = page->tools;
+    page->tools = t;
     return KAMAK_OK;
 }
 
@@ -66,7 +108,7 @@ static kamak_status rebuild(kamak_client *c, kamak_client_request *rq, const kam
     (void)kamak_json_obj_iter_init(rq->result, &it);
     while (st == KAMAK_OK && (v = kamak_json_obj_iter_next(&it, &k)) != NULL) {
         if (v != tools) {
-            st = kamak_json_mut_obj_put(b, res, k, kamak_json_mut_copy(b, v));
+            st = kamak__json_mut_obj_add(b, res, k, kamak_json_mut_copy(b, v));
             continue;
         }
         kamak_json_mut *arr = kamak_json_mut_array(b);
@@ -80,7 +122,7 @@ static kamak_status rebuild(kamak_client *c, kamak_client_request *rq, const kam
             }
         }
         if (st == KAMAK_OK) {
-            st = kamak_json_mut_obj_put(b, res, k, arr);
+            st = kamak__json_mut_obj_add(b, res, k, arr);
         }
     }
     char *text = NULL;
@@ -131,13 +173,19 @@ kamak_status kamak__tools_filter(kamak_client *c, kamak_client_request *rq)
     if (kamak_json_type_of(tools) != KAMAK_JSON_ARRAY) {
         return KAMAK_OK;
     }
-    const kamak_json *cursor =
-        kamak_json_obj_get(kamak_json_doc_root(rq->params_doc), KAMAK_STR("cursor"));
-    if (cursor == NULL) {
-        /* A first page starts a new snapshot of the tool list. */
+    kamak_str cursor = {NULL, 0};
+    if (kamak_json_get_string(
+            kamak_json_obj_get(kamak_json_doc_root(rq->params_doc), KAMAK_STR("cursor")),
+            &cursor) != KAMAK_OK) {
+        /* A first page starts a new snapshot of the tool list. Its other pages are fetched
+           again too: one from the cache would not say what its tools need. */
+        cursor = KAMAK_STR("");
         kamak__tools_forget(c);
+        kamak__cache_drop(c, KAMAK_STR(KAMAK_METHOD_TOOLS_LIST), KAMAK_STR(""));
     }
     bool headers = c->http && !rq->legacy;
+    kamak__cpage *page = NULL;
+    KAMAK__TRY(add_page(c, cursor, &page));
     if (count == 0) {
         return KAMAK_OK;
     }
@@ -160,7 +208,7 @@ kamak_status kamak__tools_filter(kamak_client *c, kamak_client_request *rq)
         size_t n = 0;
         const char *reason = NULL;
         if (headers) {
-            st = kamak__xhdr_collect(c->alloc, c->tools_arena,
+            st = kamak__xhdr_collect(c->alloc, page->arena,
                                      kamak_json_obj_get(tool, KAMAK_STR("inputSchema")), &params,
                                      &n, &reason);
         }
@@ -175,7 +223,7 @@ kamak_status kamak__tools_filter(kamak_client *c, kamak_client_request *rq)
                 st = compile_output_schema(c, tool, name, &schema);
             }
             if (st == KAMAK_OK) {
-                st = remember(c, name, params, n, schema);
+                st = remember(page, name, params, n, schema);
             }
             if (st != KAMAK_OK) {
                 kamak_schema_free(schema);

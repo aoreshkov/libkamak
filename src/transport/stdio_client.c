@@ -38,6 +38,7 @@
 #  include <pthread.h>
 #  include <signal.h>
 #  include <spawn.h>
+#  include <stdlib.h>
 #  include <sys/socket.h>
 #  include <sys/types.h>
 #  include <sys/wait.h>
@@ -80,14 +81,16 @@ int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t *fa, const c
  * client check its timeouts.
  */
 #define KAMAK__STDIO_MAX_QUEUE ((size_t)32 * 1024 * 1024)
-enum { MAX_READS_PER_POLL = 16 };
+enum { MAX_READS_PER_POLL = 16, MAX_WRITES_PER_FLUSH = 16 };
 
 typedef struct stdio_tr {
     const kamak_allocator *alloc;
     kamak_client *client;
     kamak__buf in;
-    size_t in_start; /* in's bytes before this are delivered lines */
-    kamak__buf out;  /* queued bytes not yet handed to the pipe */
+    size_t in_start;  /* in's bytes before this are delivered lines */
+    size_t in_scan;   /* ... and up to this, at least in_start, hold no newline */
+    kamak__buf out;   /* queued bytes not yet handed to the pipe */
+    size_t out_start; /* POSIX: out's bytes before this are written */
     size_t max_line;
     bool skipping; /* dropping the rest of an overlong line */
     bool eof;      /* the server's output ended, or cannot be read further */
@@ -101,9 +104,10 @@ typedef struct stdio_tr {
     HANDLE wev;
     OVERLAPPED rov;
     OVERLAPPED wov;
-    bool reading;  /* a ReadFile into chunk is in flight */
-    bool writing;  /* a WriteFile from wr is in flight */
-    kamak__buf wr; /* the bytes of the write in flight; out keeps growing meanwhile */
+    bool reading;    /* a ReadFile into chunk is in flight */
+    bool writing;    /* a WriteFile from wr is in flight */
+    kamak__buf wr;   /* the bytes being written; out keeps growing meanwhile */
+    size_t wr_start; /* wr's bytes before this are written */
     char chunk[65536];
 #else
     pid_t pid; /* 0: no child (descriptor mode) */
@@ -117,6 +121,17 @@ static void t_attach(void *ctx, kamak_client *client)
     ((stdio_tr *)ctx)->client = client;
 }
 
+/* The next newline in what was read, or NULL. Looks at each byte once. */
+static const char *next_newline(stdio_tr *t)
+{
+    if (t->in.len <= t->in_scan) {
+        return NULL;
+    }
+    const char *nl = memchr(t->in.data + t->in_scan, '\n', t->in.len - t->in_scan);
+    t->in_scan = nl != NULL ? (size_t)(nl - t->in.data) : t->in.len;
+    return nl;
+}
+
 /*
  * Delivers every complete line. Each line is claimed (in_start moves past it)
  * before it is delivered, so a callback that polls again goes on with the next
@@ -127,12 +142,7 @@ static kamak_status deliver_lines(stdio_tr *t)
 {
     for (;;) {
         size_t start = t->in_start;
-        const char *from = NULL;
-        const char *nl = NULL;
-        if (t->in.len > start) {
-            from = t->in.data + start;
-            nl = memchr(from, '\n', t->in.len - start);
-        }
+        const char *nl = next_newline(t);
         if (nl == NULL) {
             if (start != 0) {
                 kamak__buf_consume(&t->in, start);
@@ -142,11 +152,13 @@ static kamak_status deliver_lines(stdio_tr *t)
                 kamak__buf_clear(&t->in); /* an overlong line: drop it */
                 t->skipping = true;
             }
+            t->in_scan = t->in.len;
             return KAMAK_OK;
         }
+        const char *from = t->in.data + start;
         size_t len = (size_t)(nl - from);
         if (t->skipping) {
-            t->in_start = start + len + 1;
+            t->in_start = t->in_scan = start + len + 1;
             t->skipping = false;
             continue;
         }
@@ -162,7 +174,7 @@ static kamak_status deliver_lines(stdio_tr *t)
             }
             memcpy(line, from, body);
         }
-        t->in_start = start + len + 1;
+        t->in_start = t->in_scan = start + len + 1;
         if (line != NULL) {
             kamak_status st = kamak_client_deliver(t->client, 0, (kamak_str){line, body});
             kamak__free(t->alloc, line);
@@ -193,16 +205,18 @@ static void close_write(stdio_tr *t)
     cancel_io(t->wpipe, &t->wov, &t->writing);
     close_handle(&t->wpipe);
     kamak__buf_clear(&t->wr);
+    t->wr_start = 0;
     kamak__buf_clear(&t->out);
 }
 
 /*
  * Completes the write in flight if it is done and starts the next one, until
- * a write is pending or nothing is left. A failed write closes the write side.
+ * a write is pending or nothing is left, or MAX_WRITES_PER_FLUSH writes. A
+ * failed write closes the write side.
  */
 static kamak_status flush_out(stdio_tr *t)
 {
-    for (;;) {
+    for (int writes = 0;;) {
         if (t->writing) {
             DWORD n = 0;
             if (!GetOverlappedResult(t->wpipe, &t->wov, &n, FALSE)) {
@@ -214,7 +228,11 @@ static kamak_status flush_out(stdio_tr *t)
                 return KAMAK_ERR_IO;
             }
             t->writing = false;
-            kamak__buf_consume(&t->wr, n < t->wr.len ? (size_t)n : t->wr.len);
+            t->wr_start += n;
+            if (t->wr_start >= t->wr.len) {
+                kamak__buf_clear(&t->wr);
+                t->wr_start = 0;
+            }
         }
         if (t->wr.len == 0) {
             if (t->out.len == 0) {
@@ -230,13 +248,17 @@ static kamak_status flush_out(stdio_tr *t)
         }
         memset(&t->wov, 0, sizeof t->wov);
         t->wov.hEvent = t->wev;
-        DWORD len = t->wr.len > (size_t)MAX_WRITE ? (DWORD)MAX_WRITE : (DWORD)t->wr.len;
-        if (!WriteFile(t->wpipe, t->wr.data, len, NULL, &t->wov) &&
+        size_t left = t->wr.len - t->wr_start;
+        DWORD len = left > (size_t)MAX_WRITE ? (DWORD)MAX_WRITE : (DWORD)left;
+        if (!WriteFile(t->wpipe, t->wr.data + t->wr_start, len, NULL, &t->wov) &&
             GetLastError() != ERROR_IO_PENDING) {
             close_write(t);
             return KAMAK_ERR_IO;
         }
         t->writing = true;
+        if (++writes == MAX_WRITES_PER_FLUSH) {
+            return KAMAK_OK; /* with a write in flight: its event wakes the next poll */
+        }
     }
 }
 
@@ -266,16 +288,21 @@ static kamak_status pump_read(stdio_tr *t, bool *got)
                     return KAMAK_ERR_NO_MEMORY;
                 }
                 KAMAK__TRY(deliver_lines(t));
+                if (t->eof) {
+                    return KAMAK_ERR_IO; /* found by a callback that polled */
+                }
             }
         }
-        memset(&t->rov, 0, sizeof t->rov);
-        t->rov.hEvent = t->rev;
-        if (!ReadFile(t->rpipe, t->chunk, (DWORD)sizeof t->chunk, NULL, &t->rov) &&
-            GetLastError() != ERROR_IO_PENDING) {
-            t->eof = true;
-            return KAMAK_ERR_IO;
+        if (!t->reading) { /* else a callback that polled left its read in flight */
+            memset(&t->rov, 0, sizeof t->rov);
+            t->rov.hEvent = t->rev;
+            if (!ReadFile(t->rpipe, t->chunk, (DWORD)sizeof t->chunk, NULL, &t->rov) &&
+                GetLastError() != ERROR_IO_PENDING) {
+                t->eof = true;
+                return KAMAK_ERR_IO;
+            }
+            t->reading = true;
         }
-        t->reading = true;
         if (++reads == MAX_READS_PER_POLL) {
             return KAMAK_OK; /* with a read in flight, as on every other return */
         }
@@ -285,6 +312,9 @@ static kamak_status pump_read(stdio_tr *t, bool *got)
 static kamak_status t_poll(void *ctx, int timeout_ms)
 {
     stdio_tr *t = ctx;
+    if (next_newline(t) != NULL) {
+        return deliver_lines(t); /* read already, by the poll whose callback is polling now */
+    }
     if (t->eof) {
         return KAMAK_ERR_IO;
     }
@@ -313,8 +343,9 @@ static kamak_status t_fds(void *ctx, kamak_poll_fd *fds, size_t cap, size_t *cou
     stdio_tr *t = ctx;
     *count = 0;
     *timeout_ms = -1;
-    if (t->eof || !t->reading || (!t->writing && t->out.len != 0)) {
-        *timeout_ms = 0; /* poll has to report the end, start a read or start a write */
+    if (t->eof || next_newline(t) != NULL || !t->reading || (!t->writing && t->out.len != 0)) {
+        /* poll has to report the end, deliver a line, start a read or start a write */
+        *timeout_ms = 0;
         return KAMAK_OK;
     }
     kamak_poll_fd want[2];
@@ -843,9 +874,13 @@ static kamak_status spawn(stdio_tr *t, const kamak_stdio_client_options *o)
     }
     st = st != KAMAK_OK ? st : resolve_program(a, wname, wcwd, &app);
     if (st == KAMAK_OK) {
-        /* cmd.exe would reparse a batch file's arguments: refuse rather than risk injection. */
+        /*
+         * cmd.exe would reparse a batch file's arguments: refuse rather than risk injection.
+         * Windows ignores dots and spaces at the end of a name, so they could hide one.
+         */
         const wchar_t *ext = extension(app);
-        if (ext_is(ext, L".bat") || ext_is(ext, L".cmd")) {
+        wchar_t last = app[wcslen(app) - 1];
+        if (ext_is(ext, L".bat") || ext_is(ext, L".cmd") || last == L'.' || last == L' ') {
             st = KAMAK_ERR_UNSUPPORTED;
         }
     }
@@ -944,7 +979,7 @@ static bool set_flags(int fd, bool nonblock)
 static void no_sigpipe(int fd)
 {
 #  if defined(F_SETNOSIGPIPE)
-    (void)fcntl(fd, F_SETNOSIGPIPE, 1); /* on failure write_nosigpipe() still tries */
+    (void)fcntl(fd, F_SETNOSIGPIPE, 1);
 #  else
     (void)fd;
 #  endif
@@ -952,30 +987,16 @@ static void no_sigpipe(int fd)
 
 /*
  * Writes without letting SIGPIPE kill the process if the server is gone:
- * SIGPIPE is blocked for the write and a signal it raised is consumed. That
- * is enough where the signal goes to the writing thread; where it goes to the
- * process (macOS), another thread could take it, so no_sigpipe() is used too.
+ * where no_sigpipe() cannot turn the signal off, it is blocked for the write
+ * and one it raised is consumed.
  */
 static ssize_t write_nosigpipe(int fd, const void *buf, size_t len)
 {
-    sigset_t pipe_set;
-    sigset_t old;
-    sigset_t pending;
-    sigemptyset(&pipe_set);
-    sigaddset(&pipe_set, SIGPIPE);
-    sigpending(&pending);
-    bool was_pending = sigismember(&pending, SIGPIPE) == 1;
-    pthread_sigmask(SIG_BLOCK, &pipe_set, &old);
+    kamak__sigpipe sp;
+    kamak__os_sigpipe_block(&sp);
     ssize_t n = write(fd, buf, len);
     int saved = errno;
-    if (n < 0 && saved == EPIPE && !was_pending) {
-        sigpending(&pending);
-        if (sigismember(&pending, SIGPIPE) == 1) {
-            int sig = 0;
-            sigwait(&pipe_set, &sig);
-        }
-    }
-    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    kamak__os_sigpipe_restore(&sp);
     errno = saved;
     return n;
 }
@@ -996,16 +1017,20 @@ static void close_write(stdio_tr *t)
         t->wfd = -1;
     }
     kamak__buf_clear(&t->out);
+    t->out_start = 0;
 }
 
-/* Writes what the pipe takes now. A failed write closes the write side. */
+/*
+ * Writes what the pipe takes now, in at most MAX_WRITES_PER_FLUSH writes. A
+ * failed write closes the write side.
+ */
 static kamak_status flush_out(stdio_tr *t)
 {
-    while (t->out.len != 0) {
+    for (int writes = 0; t->out.len != 0 && writes < MAX_WRITES_PER_FLUSH; writes++) {
         if (t->wfd < 0) {
             return KAMAK_ERR_IO;
         }
-        ssize_t n = write_nosigpipe(t->wfd, t->out.data, t->out.len);
+        ssize_t n = write_nosigpipe(t->wfd, t->out.data + t->out_start, t->out.len - t->out_start);
         if (n < 0) {
             if (errno == EINTR) {
                 continue;
@@ -1020,7 +1045,12 @@ static kamak_status flush_out(stdio_tr *t)
             close_write(t); /* EPIPE: the server stopped reading, but may still be writing */
             return KAMAK_ERR_IO;
         }
-        kamak__buf_consume(&t->out, (size_t)n);
+        t->out_start += (size_t)n;
+        if (t->out_start >= t->out.len - t->out_start) {
+            /* Not after every write: that would move a long queue again and again. */
+            kamak__buf_consume(&t->out, t->out_start);
+            t->out_start = 0;
+        }
     }
     return KAMAK_OK;
 }
@@ -1066,6 +1096,9 @@ static kamak_status read_some(stdio_tr *t)
 static kamak_status t_poll(void *ctx, int timeout_ms)
 {
     stdio_tr *t = ctx;
+    if (next_newline(t) != NULL) {
+        return deliver_lines(t); /* read already, by the poll whose callback is polling now */
+    }
     if (t->eof) {
         return KAMAK_ERR_IO;
     }
@@ -1094,8 +1127,8 @@ static kamak_status t_fds(void *ctx, kamak_poll_fd *fds, size_t cap, size_t *cou
     stdio_tr *t = ctx;
     *count = 0;
     *timeout_ms = -1;
-    if (t->eof) {
-        *timeout_ms = 0; /* poll reports the end */
+    if (t->eof || next_newline(t) != NULL) {
+        *timeout_ms = 0; /* poll reports the end or delivers a line */
         return KAMAK_OK;
     }
     kamak_poll_fd want[2];
@@ -1160,6 +1193,40 @@ static void t_destroy(void *ctx)
     kamak__free(t->alloc, t);
 }
 
+#  if defined(__APPLE__)
+/*
+ * With a chdir action and a program path relative to it, posix_spawnp() of
+ * macOS starts the program and still reports ENOENT. An absolute path avoids
+ * that. NULL in *out: argv[0] will do.
+ */
+static kamak_status program_path(const kamak_allocator *a, const kamak_stdio_client_options *o,
+                                 char **out)
+{
+    *out = NULL;
+    const char *name = o->argv[0];
+    char dir[PATH_MAX];
+    if (o->cwd == NULL || name[0] == '/' || strchr(name, '/') == NULL ||
+        realpath(o->cwd, dir) == NULL) {
+        return KAMAK_OK;
+    }
+    size_t dlen = strlen(dir);
+    size_t nlen = strlen(name);
+    size_t size;
+    if (kamak__add_overflow(dlen, nlen, &size) || kamak__add_overflow(size, 2, &size)) {
+        return KAMAK_ERR_NO_MEMORY;
+    }
+    char *p = kamak__malloc(a, size);
+    if (p == NULL) {
+        return KAMAK_ERR_NO_MEMORY;
+    }
+    memcpy(p, dir, dlen);
+    p[dlen] = '/';
+    memcpy(p + dlen + 1, name, nlen + 1);
+    *out = p;
+    return KAMAK_OK;
+}
+#  endif
+
 static kamak_status spawn(stdio_tr *t, const kamak_stdio_client_options *o)
 {
     int in[2] = {-1, -1};
@@ -1220,7 +1287,14 @@ static kamak_status spawn(stdio_tr *t, const kamak_stdio_client_options *o)
         if (o->envp != NULL) {
             memcpy((void *)&envp, (const void *)&o->envp, sizeof envp);
         }
-        int e = posix_spawnp(&t->pid, o->argv[0], &fa, &attr, argv, envp);
+        char *path = NULL;
+#  if defined(__APPLE__)
+        st = program_path(t->alloc, o, &path);
+#  endif
+        int e = st == KAMAK_OK ? posix_spawnp(&t->pid, path != NULL ? path : o->argv[0], &fa, &attr,
+                                              argv, envp)
+                               : 0;
+        kamak__free(t->alloc, path);
         if (e != 0) {
             t->pid = 0;
             st = e == ENOENT ? KAMAK_ERR_NOT_FOUND : KAMAK_ERR_IO;
@@ -1279,9 +1353,9 @@ static kamak_status t_send(void *ctx, const kamak_client_message *msg)
         return KAMAK_ERR_IO;
     }
     /* A server that does not read its stdin cannot make the queue grow without bound. */
-    size_t queued = t->out.len;
+    size_t queued = t->out.len - t->out_start;
 #if defined(_WIN32)
-    queued += t->wr.len;
+    queued += t->wr.len - t->wr_start;
 #endif
     if (queued != 0 &&
         (queued >= KAMAK__STDIO_MAX_QUEUE || msg->body.len >= KAMAK__STDIO_MAX_QUEUE - queued)) {

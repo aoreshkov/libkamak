@@ -111,8 +111,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     if (b == KAMAK_OK) {
         b = feed_chunks(p, s, n, chunk, &parts);
     }
-    if (a == KAMAK_OK && b == KAMAK_OK) {
+    if (a != KAMAK_ERR_NO_MEMORY && b != KAMAK_ERR_NO_MEMORY) {
+        /* Also when an event is too large: where the chunks end makes no difference. */
+        CHECK(a == b);
         CHECK(log_eq(&whole, &parts));
+    }
+    if (a == KAMAK_OK && b == KAMAK_OK) {
         kamak_str id = kamak_sse_last_event_id(p);
         CHECK(id.len == in.last_id_len && memcmp(id.ptr, in.last_id, id.len) == 0);
         CHECK(kamak_sse_retry_ms(p) == in.retry_ms);

@@ -221,6 +221,42 @@ UTEST(subscriptions, connection_close_ends_without_final_message)
     kamak_server_destroy(srv);
 }
 
+UTEST(subscriptions, a_connection_can_have_only_so_many)
+{
+    kamak_server *srv = server(KAMAK_LIST_TOOLS, false);
+    ASSERT_TRUE(srv != NULL);
+    kamak_conn *conn = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_conn_create(srv, &conn));
+    cap c = {0};
+    char msg[512];
+    for (int i = 0; i < 1024; i++) {
+        (void)snprintf(msg, sizeof msg,
+                       "{\"jsonrpc\":\"2.0\",\"id\":%d,\"method\":\"subscriptions/listen\","
+                       "\"params\":{" META ",\"notifications\":{}}}",
+                       i);
+        ASSERT_EQ(KAMAK_PENDING, send_msg(srv, conn, &c, msg, NULL, 0));
+        ASSERT_TRUE(has(cap_last(&c), "acknowledged"));
+        cap_reset(&c);
+    }
+    ASSERT_EQ(KAMAK_OK, send_msg(srv, conn, &c, LISTEN("{}"), NULL, 0));
+    EXPECT_TRUE(has(cap_last(&c), "Too many open subscriptions"));
+    EXPECT_TRUE(has(cap_last(&c), "\"id\":\"s1\""));
+    /* One that ends makes room; other connections are not affected. */
+    ASSERT_EQ(KAMAK_OK, send_msg(srv, conn, &c,
+                                 "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\","
+                                 "\"params\":{\"requestId\":7}}",
+                                 NULL, 0));
+    cap_reset(&c);
+    ASSERT_EQ(KAMAK_PENDING, send_msg(srv, conn, &c, LISTEN("{}"), NULL, 0));
+    ASSERT_EQ(KAMAK_PENDING, send_msg(srv, NULL, &c, LISTEN("{}"), NULL, 0));
+    EXPECT_EQ((size_t)1025, kamak_server_subscription_count(srv));
+    kamak_conn_destroy(conn);
+    EXPECT_EQ((size_t)1, kamak_server_subscription_count(srv));
+    kamak_server_end_subscriptions(srv);
+    cap_reset(&c);
+    kamak_server_destroy(srv);
+}
+
 UTEST(subscriptions, rejected_filters_and_availability)
 {
     kamak_server *srv = server(KAMAK_LIST_TOOLS, false);
@@ -337,6 +373,15 @@ UTEST(http_headers, standard_headers)
     EXPECT_TRUE(has(http_call(srv, &c, old_body, &old), "-32022"));
     EXPECT_EQ((unsigned)(KAMAK_SINK_FINAL | KAMAK_SINK_REJECTED), c.flags[0]);
 
+    /* The version comes first, also for a method the server does not know. */
+    hdrs newer = std_headers("things/new", NULL);
+    EXPECT_TRUE(has(http_call(srv, &c,
+                              "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"things/new\",\"params\":{"
+                              "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":"
+                              "\"2099-01-01\"}}}",
+                              &newer),
+                    "-32020"));
+
     /* Unknown method: 404. */
     hdrs ping = std_headers("ping", NULL);
     EXPECT_TRUE(
@@ -400,8 +445,26 @@ UTEST(http_headers, name_and_param_headers)
     wrong.h[5].value = KAMAK_STR("TRUE");
     EXPECT_TRUE(has(http_call(srv, &c, args, &wrong), "-32020"));
 
-    /* Absent or null body values: no header expected. */
+    /* Absent or null body values: no header expected, and none accepted. */
     EXPECT_TRUE(has(http_call(srv, &c, CALL("{\"region\":null}"), &ok), "\"text\":\"ok\""));
+    hdrs extra = std_headers("tools/call", "echo");
+    hdr(&extra, "Mcp-Param-Region", "eu-west");
+    static const char *const not_there[] = {CALL("{}"), CALL("{\"region\":null}"),
+                                            CALL("{\"region\":[\"eu-west\"]}"),
+                                            CALL("{\"region\":{\"eu-west\":1}}")};
+    for (size_t i = 0; i < sizeof not_there / sizeof not_there[0]; i++) {
+        EXPECT_TRUE_MSG(has(http_call(srv, &c, not_there[i], &extra), "-32020"), not_there[i]);
+    }
+
+    /* A header is missing only if a client has something to put there. */
+    EXPECT_TRUE(has(http_call(srv, &c, CALL("{\"count\":42.0}"), &ok), "missing Mcp-Param-Count"));
+    static const char *const unmirrored[] = {CALL("{\"count\":9007199254740993}"),
+                                             CALL("{\"count\":1e300}"), CALL("{\"count\":1.5}"),
+                                             CALL("{\"region\":[]}"), CALL("{\"region\":{}}")};
+    for (size_t i = 0; i < sizeof unmirrored / sizeof unmirrored[0]; i++) {
+        EXPECT_TRUE_MSG(has(http_call(srv, &c, unmirrored[i], &ok), "\"text\":\"ok\""),
+                        unmirrored[i]);
+    }
     cap_reset(&c);
     kamak_server_destroy(srv);
 }

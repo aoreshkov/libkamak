@@ -48,6 +48,8 @@ typedef struct hdr_walk {
     kamak__hdr_param params[KAMAK__MAX_HDR_PARAMS];
     size_t count;
     kamak_str path[KAMAK__HDR_MAX_DEPTH];
+    kamak_str copied[KAMAK__HDR_MAX_DEPTH]; /* path in arena, shared by the parameters below it;
+                                               ptr NULL: not needed so far */
     size_t depth;
     const char *reason; /* NULL while valid */
     bool oom;
@@ -131,11 +133,14 @@ static void record_header(hdr_walk *w, const kamak_json *schema, const kamak_jso
         return;
     }
     for (size_t i = 0; i < w->depth; i++) {
-        copy[i] = kamak_arena_strdup(w->arena, w->path[i]);
-        if (copy[i].ptr == NULL) {
-            w->oom = true;
-            return;
+        if (w->copied[i].ptr == NULL) {
+            w->copied[i] = kamak_arena_strdup(w->arena, w->path[i]);
+            if (w->copied[i].ptr == NULL) {
+                w->oom = true;
+                return;
+            }
         }
+        copy[i] = w->copied[i];
     }
     hp->path = copy;
     hp->header = hcopy;
@@ -152,6 +157,7 @@ static void walk_properties(hdr_walk *w, const kamak_json *props, bool reachable
     }
     while (walking(w) && (prop = kamak_json_obj_iter_next(&pit, &name)) != NULL) {
         if (reachable && w->depth < KAMAK__HDR_MAX_DEPTH) {
+            w->copied[w->depth] = (kamak_str){NULL, 0};
             w->path[w->depth++] = name;
             walk_schema(w, prop, true, false);
             w->depth--;
@@ -310,6 +316,40 @@ kamak_status kamak__xhdr_encode(kamak_arena *arena, kamak_str value, kamak_str *
     return KAMAK_OK;
 }
 
+bool kamak__xhdr_integer(const kamak_json *value, int64_t *out)
+{
+    const int64_t safe = ((int64_t)1 << 53) - 1;
+    int64_t i = 0;
+    double d = 0;
+    if (kamak_json_type_of(value) != KAMAK_JSON_NUMBER) {
+        return false;
+    }
+    if (kamak_json_is_integer(value)) {
+        if (kamak_json_get_int64(value, &i) != KAMAK_OK) {
+            return false;
+        }
+    } else {
+        /* 42.0 and 1e2 are integers to JSON Schema. */
+        if (kamak_json_get_double(value, &d) != KAMAK_OK || !(d >= (double)-safe) ||
+            !(d <= (double)safe)) {
+            return false;
+        }
+        i = (int64_t)d;
+        if ((double)i != d) {
+            return false;
+        }
+    }
+    *out = i;
+    return i <= safe && i >= -safe;
+}
+
+bool kamak__xhdr_mirrored(const kamak_json *value)
+{
+    int64_t i;
+    kamak_json_type t = kamak_json_type_of(value);
+    return t == KAMAK_JSON_STRING || t == KAMAK_JSON_BOOL || kamak__xhdr_integer(value, &i);
+}
+
 kamak_status kamak__xhdr_render(kamak_arena *arena, const kamak_json *value, kamak_str *out,
                                 bool *present)
 {
@@ -331,9 +371,7 @@ kamak_status kamak__xhdr_render(kamak_arena *arena, const kamak_json *value, kam
     }
     case KAMAK_JSON_NUMBER: {
         int64_t i = 0;
-        const int64_t safe = ((int64_t)1 << 53) - 1;
-        if (!kamak_json_is_integer(value) || kamak_json_get_int64(value, &i) != KAMAK_OK ||
-            i > safe || i < -safe) {
+        if (!kamak__xhdr_integer(value, &i)) {
             return KAMAK_OK; /* not an integer header value */
         }
         size_t at = sizeof num;

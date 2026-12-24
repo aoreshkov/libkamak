@@ -63,7 +63,11 @@ typedef struct kamak_schema kamak_schema; /**< A compiled schema. */
 typedef enum kamak_schema_unknown {
     /** Compiling fails with #KAMAK_ERR_UNSUPPORTED, so nothing goes unchecked. The default. */
     KAMAK_SCHEMA_UNKNOWN_REJECT = 0,
-    /** The keyword is ignored like an annotation: for schemas written by others. */
+    /**
+     * The keyword is ignored, for schemas written by others. Ignoring one never makes a value
+     * invalid: where the outcome under `not`, `oneOf`, `if` or `contains` depends on an ignored
+     * `pattern`, `patternProperties` or format, the value passes.
+     */
     KAMAK_SCHEMA_UNKNOWN_IGNORE = 1
 } kamak_schema_unknown;
 
@@ -86,9 +90,11 @@ typedef struct kamak_schema_options {
      */
     uint32_t max_depth;
     /**
-     * The most schema applications in one kamak_schema_validate() call. 0:
-     * 1000000. Bounds the time a schema with nested alternatives can take,
-     * which can otherwise grow exponentially with the value's depth.
+     * The most steps in one kamak_schema_validate() call. 0: 1000000. A step
+     * is one application of a schema, or one comparison of two values for
+     * `const`, `enum` or `uniqueItems`; long strings and searches in large
+     * objects take more. Bounds the time that nested alternatives (which can
+     * grow exponentially with the value's depth) or long lists can take.
      */
     uint32_t max_steps;
 } kamak_schema_options;
@@ -119,7 +125,8 @@ typedef void (*kamak_schema_report_fn)(void *user, kamak_str instance_pointer, k
  * @param alloc   NULL for the default allocator. Must outlive the schema.
  * @param out     Receives the schema, to free with kamak_schema_free(); NULL on failure.
  * @param err     Optional; filled on failure. Its `message` names the problem and
- *                where it is in the schema, as a JSON Pointer; its `offset` is 0.
+ *                where it is in the schema, as a JSON Pointer, cut if it does not fit;
+ *                its `offset` is 0.
  * @return
  * - #KAMAK_OK;
  * - #KAMAK_ERR_PARSE: the schema is malformed, such as `"minLength": -1`;
@@ -127,7 +134,8 @@ typedef void (*kamak_schema_report_fn)(void *user, kamak_str instance_pointer, k
  *   or an unsupported feature (see the file description);
  * - #KAMAK_ERR_NOT_FOUND: a `$ref` to a place or `$anchor` the schema does not have;
  * - #KAMAK_ERR_DUPLICATE_KEY: an object in @p schema has a member name twice;
- * - #KAMAK_ERR_LIMIT_EXCEEDED: the schema is nested deeper than `max_depth`;
+ * - #KAMAK_ERR_LIMIT_EXCEEDED: the schema is nested deeper than `max_depth`, or
+ *   has more than 32768 subschemas;
  * - #KAMAK_ERR_NO_MEMORY;
  * - #KAMAK_ERR_INVALID_ARGUMENT (#KAMAK_ERR_UNSUPPORTED for a newer `struct_size`).
  */

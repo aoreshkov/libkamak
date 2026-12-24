@@ -14,6 +14,7 @@
 #   cmake -DBUILD_DIR=... -DWORK_DIR=... -DCONFIG=... -DLIBDIR=... -DINCLUDEDIR=...
 #         -DBINDIR=... -DSHARED=ON|OFF -DGENERATOR=... -DC_COMPILER=... -DGNU_LIKE=ON|OFF
 #         -DCONSUMER_DIR=... [-DPREFIX_PATH=...]
+#         [-DGENERATOR_PLATFORM=...] [-DGENERATOR_TOOLSET=...]
 #         -P check_install.cmake
 cmake_minimum_required(VERSION 3.25)
 
@@ -124,7 +125,14 @@ if(PREFIX_PATH)
   cmake_path(CONVERT "${paths}" TO_NATIVE_PATH_LIST paths)
   set(ENV{CMAKE_PREFIX_PATH} "${paths}")
 endif()
-run("${CMAKE_COMMAND}" -S "${CONSUMER_DIR}" -B "${cbuild}" -G "${GENERATOR}"
+set(generator_args -G "${GENERATOR}")
+if(GENERATOR_PLATFORM)
+  list(APPEND generator_args -A "${GENERATOR_PLATFORM}")
+endif()
+if(GENERATOR_TOOLSET)
+  list(APPEND generator_args -T "${GENERATOR_TOOLSET}")
+endif()
+run("${CMAKE_COMMAND}" -S "${CONSUMER_DIR}" -B "${cbuild}" ${generator_args}
   "-DCMAKE_C_COMPILER=${C_COMPILER}" "-DCMAKE_BUILD_TYPE=${CONFIG}" "-DCMAKE_PREFIX_PATH=${prefix}")
 run("${CMAKE_COMMAND}" --build "${cbuild}" ${config_args})
 find_program(exe kamak_consumer PATHS "${cbuild}" "${cbuild}/${CONFIG}" NO_DEFAULT_PATH)

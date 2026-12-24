@@ -53,6 +53,10 @@ static kamak_status config_saved(kamak_server *srv)
 The notifications are sent from the thread that calls these functions,
 straight to every subscription that asked for them.
 
+One connection can have 1024 subscriptions open at a time. Over HTTP each
+subscription is a connection of its own, so there the limit is that of the
+HTTP server.
+
 ### Who may watch what
 
 By default any client may watch any URI, including URIs of resources that
@@ -150,6 +154,6 @@ resource with `resources/subscribe`. libkamak covers both sides:
 
 - The server sends list changes and resource updates to every session that
   asked for them, from the same notify calls; nothing changes for the
-  application.
+  application. The URIs one session watches may take up to 1 MiB.
 - The client subscribes with `kamak_client_subscribe_resource()`, and the
   notifications go to the client's `on_notification`.

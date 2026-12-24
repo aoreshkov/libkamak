@@ -175,17 +175,24 @@ int main(int argc, char **argv)
 {
     unsigned port = 8080;
     const char *issuer = NULL;
-    for (int i = 1; i + 1 < argc; i += 2) {
-        if (strcmp(argv[i], "--port") == 0) {
-            port = (unsigned)strtoul(argv[i + 1], NULL, 10);
+    bool usage = false;
+    for (int i = 1; i < argc; i += 2) {
+        const char *value = i + 1 < argc ? argv[i + 1] : "";
+        if (value[0] == '\0') {
+            usage = true; /* `--token $TOKEN` without a TOKEN must not start an open server */
+        } else if (strcmp(argv[i], "--port") == 0) {
+            port = (unsigned)strtoul(value, NULL, 10);
         } else if (strcmp(argv[i], "--token") == 0) {
-            g_token = argv[i + 1];
+            g_token = value;
         } else if (strcmp(argv[i], "--issuer") == 0) {
-            issuer = argv[i + 1];
+            issuer = value;
+        } else {
+            usage = true;
         }
     }
     /* The resource URI below is set before the port is bound, so --port 0 would make it wrong. */
-    if (port > 65535 || (g_token != NULL && (issuer == NULL || port == 0))) {
+    if (usage || port > 65535 || (g_token == NULL) != (issuer == NULL) ||
+        (g_token != NULL && port == 0)) {
         fprintf(stderr,
                 "usage: %s [--port N] [--token T --issuer URL] (--token: not with port 0)\n",
                 argv[0]);

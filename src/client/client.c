@@ -168,6 +168,13 @@ static kamak_status build_caps(kamak_client *c, kamak_json_builder *b, kamak_jso
     c->tasks_declared =
         kamak_json_mut_obj_get(kamak_json_mut_obj_get(caps, KAMAK_STR("extensions")),
                                KAMAK_STR(KAMAK_EXTENSION_TASKS)) != NULL;
+    kamak_json_mut *elicitation = kamak_json_mut_obj_get(caps, KAMAK_STR("elicitation"));
+    c->elicit_url = kamak_json_mut_obj_get(elicitation, KAMAK_STR("url")) != NULL;
+    /* An empty object means form mode, the only one there was before 2025-11-25. */
+    c->elicit_form = kamak_json_mut_obj_get(elicitation, KAMAK_STR("form")) != NULL ||
+                     (elicitation != NULL && !c->elicit_url);
+    c->sampling_tools = kamak_json_mut_obj_get(kamak_json_mut_obj_get(caps, KAMAK_STR("sampling")),
+                                               KAMAK_STR("tools")) != NULL;
     *out = caps;
     return kamak_json_builder_status(b);
 }
@@ -183,12 +190,19 @@ static kamak_status write_arena(kamak_client *c, kamak_json_builder *b, const ka
     return out->ptr != NULL ? KAMAK_OK : KAMAK_ERR_NO_MEMORY;
 }
 
-/* An `icons` array: JSON array text whose elements are objects with a string `src`. */
-static bool icons_ok(const kamak_allocator *alloc, kamak_str text)
+/*
+ * Checks an `icons` array: JSON array text whose elements are objects with a
+ * string `src`. Empty text is fine. Else KAMAK_ERR_INVALID_ARGUMENT, or KAMAK_ERR_NO_MEMORY.
+ */
+static kamak_status check_icons(const kamak_allocator *alloc, kamak_str text)
 {
+    if (text.len == 0) {
+        return KAMAK_OK;
+    }
     kamak_json_doc *doc = NULL;
-    if (kamak_json_parse(text.ptr, text.len, NULL, alloc, &doc, NULL) != KAMAK_OK) {
-        return false;
+    kamak_status st = kamak_json_parse(text.ptr, text.len, NULL, alloc, &doc, NULL);
+    if (st != KAMAK_OK) {
+        return st == KAMAK_ERR_NO_MEMORY ? st : KAMAK_ERR_INVALID_ARGUMENT;
     }
     kamak_json_iter it;
     bool ok = kamak_json_arr_iter_init(kamak_json_doc_root(doc), &it);
@@ -198,13 +212,12 @@ static bool icons_ok(const kamak_allocator *alloc, kamak_str text)
         ok = kamak_json_get_string(kamak_json_obj_get(icon, KAMAK_STR("src")), &src) == KAMAK_OK;
     }
     kamak_json_doc_free(doc);
-    return ok;
+    return ok ? KAMAK_OK : KAMAK_ERR_INVALID_ARGUMENT;
 }
 
 static kamak_status client_init(kamak_client *c)
 {
     KAMAK__TRY(kamak_arena_create(c->alloc, 1024, 0, &c->arena));
-    KAMAK__TRY(kamak_arena_create(c->alloc, 1024, 0, &c->tools_arena));
     if (c->o.validate_structured_content) {
         /* Output schemas come from the server: by default, unknown keywords are ignored. */
         kamak_schema_options so = KAMAK_SCHEMA_OPTIONS_INIT;
@@ -235,10 +248,10 @@ static kamak_status client_init(kamak_client *c)
     const kamak_implementation *in = &c->o.info;
     if (in->name.len == 0 || in->version.len == 0 || !kamak_utf8_valid(in->name) ||
         !kamak_utf8_valid(in->version) || !kamak_utf8_valid(in->title) ||
-        !kamak_utf8_valid(in->website_url) || !kamak_utf8_valid(in->description) ||
-        (in->icons.len != 0 && !icons_ok(c->alloc, in->icons))) {
+        !kamak_utf8_valid(in->website_url) || !kamak_utf8_valid(in->description)) {
         return KAMAK_ERR_INVALID_ARGUMENT;
     }
+    KAMAK__TRY(check_icons(c->alloc, in->icons));
     c->o.info.name = kamak_arena_strdup(c->arena, in->name);
     c->o.info.version = kamak_arena_strdup(c->arena, in->version);
     c->o.info.title = kamak_arena_strdup(c->arena, in->title);
@@ -607,7 +620,11 @@ static void finish(kamak_client_request *rq, kamak_status st)
     kamak_client *c = rq->c;
     if (st == KAMAK_OK && rq->kind == KAMAK__RQ_USER && c->o.validate_structured_content &&
         str_is(rq->method, KAMAK_METHOD_TOOLS_CALL)) {
-        st = kamak__tools_check_result(c, rq);
+        rq_enter(rq);
+        st = kamak__tools_check_result(c, rq); /* may call on_warning */
+        if (!rq_leave(rq) || rq->state == KAMAK__RQ_DONE) {
+            return; /* freed or cancelled there */
+        }
     }
     rq->state = KAMAK__RQ_DONE;
     rq->status = st;
@@ -798,7 +815,6 @@ static void client_free(kamak_client *c)
     kamak__cache_dispose(c);
     kamak__free(c->alloc, c->auth);
     kamak__tools_forget(c);
-    kamak_arena_destroy(c->tools_arena);
     kamak_arena_destroy(c->arena);
     kamak__free(c->alloc, c);
 }
@@ -1376,6 +1392,11 @@ static void start_internal(kamak_client *c, kamak__rq_kind kind, kamak_str metho
 static void start_initialize(kamak_client *c)
 {
     c->era = KAMAK__ERA_INITIALIZING;
+    /* The ids of the server's requests start again: an answer to one of the old session could
+       pass for the answer to another one in the new. */
+    for (kamak_client_input *in = c->server_inputs; in != NULL; in = in->next) {
+        in->cancelled = true;
+    }
     kamak_json_builder *b = NULL;
     kamak_status st = kamak_json_builder_create(c->alloc, &b);
     char *text = NULL;
@@ -1439,6 +1460,12 @@ static void probe_done(kamak_client_request *rq)
     } else if (st == KAMAK_ERR_RPC && rq->error_code == KAMAK_RPC_UNSUPPORTED_PROTOCOL_VERSION) {
         supported = kamak_json_obj_get(kamak_json_obj_get(rq->error, KAMAK_STR("data")),
                                        KAMAK_STR("supported"));
+    } else if (st == KAMAK_ERR_RPC && (rq->error_code == KAMAK_RPC_HEADER_MISMATCH ||
+                                       rq->error_code == KAMAK_RPC_MISSING_CLIENT_CAPABILITY)) {
+        /* Only modern servers have these: no reason to fall back to initialize. */
+        c->era = KAMAK__ERA_MODERN;
+        release_queued(c, KAMAK_OK);
+        return;
     }
     bool discovered = st == KAMAK_OK && kamak_json_type_of(supported) == KAMAK_JSON_ARRAY;
     kamak_str chosen;
@@ -1553,6 +1580,23 @@ static kamak_status start_built(kamak_client *c, const char *method, kamak_json_
     return st;
 }
 
+/* A starter's error for a bad argument: no request. */
+static kamak_status bad_argument(kamak_client_request **out)
+{
+    if (out != NULL) {
+        *out = NULL;
+    }
+    return KAMAK_ERR_INVALID_ARGUMENT;
+}
+
+/* The status for JSON text from the caller that is not an object (@p v, as parsed into @p b). */
+static kamak_status not_an_object(const kamak_json_builder *b, const kamak_json_mut *v)
+{
+    return v == NULL && kamak_json_builder_status(b) == KAMAK_ERR_NO_MEMORY
+               ? KAMAK_ERR_NO_MEMORY
+               : KAMAK_ERR_INVALID_ARGUMENT;
+}
+
 /* {key: value} plus an optional JSON object member. */
 static kamak_status start_simple(kamak_client *c, const char *method, const char *key,
                                  kamak_str value, const char *obj_key, kamak_str obj_text,
@@ -1577,7 +1621,7 @@ static kamak_status start_simple(kamak_client *c, const char *method, const char
         kamak_json_mut *v = kamak_json_mut_parse(b, obj_text);
         st = kamak_json_mut_type_of(v) == KAMAK_JSON_OBJECT
                  ? kamak_json_mut_obj_put(b, params, kamak_str_from_cstr(obj_key), v)
-                 : KAMAK_ERR_INVALID_ARGUMENT;
+                 : not_an_object(b, v);
     }
     if (st != KAMAK_OK) {
         kamak_json_builder_free(b);
@@ -1605,7 +1649,7 @@ kamak_status kamak_client_call_tool(kamak_client *c, kamak_str name, kamak_str a
                                     kamak_client_request **out)
 {
     if (name.len == 0) {
-        return KAMAK_ERR_INVALID_ARGUMENT;
+        return bad_argument(out);
     }
     return start_simple(c, KAMAK_METHOD_TOOLS_CALL, "name", name, "arguments",
                         arguments.len != 0 ? arguments : KAMAK_STR("{}"), o, out);
@@ -1616,7 +1660,7 @@ kamak_status kamak_client_get_task(kamak_client *c, kamak_str task_id,
                                    kamak_client_request **out)
 {
     if (task_id.len == 0) {
-        return KAMAK_ERR_INVALID_ARGUMENT;
+        return bad_argument(out);
     }
     return start_simple(c, KAMAK_METHOD_TASKS_GET, "taskId", task_id, NULL, KAMAK_STR(""), o, out);
 }
@@ -1626,7 +1670,7 @@ kamak_status kamak_client_update_task(kamak_client *c, kamak_str task_id, kamak_
                                       kamak_client_request **out)
 {
     if (task_id.len == 0 || input_responses.len == 0) {
-        return KAMAK_ERR_INVALID_ARGUMENT;
+        return bad_argument(out);
     }
     return start_simple(c, KAMAK_METHOD_TASKS_UPDATE, "taskId", task_id, "inputResponses",
                         input_responses, o, out);
@@ -1637,7 +1681,7 @@ kamak_status kamak_client_cancel_task(kamak_client *c, kamak_str task_id,
                                       kamak_client_request **out)
 {
     if (task_id.len == 0) {
-        return KAMAK_ERR_INVALID_ARGUMENT;
+        return bad_argument(out);
     }
     return start_simple(c, KAMAK_METHOD_TASKS_CANCEL, "taskId", task_id, NULL, KAMAK_STR(""), o,
                         out);
@@ -1664,7 +1708,7 @@ kamak_status kamak_client_read_resource(kamak_client *c, kamak_str uri,
                                         kamak_client_request **out)
 {
     if (uri.len == 0) {
-        return KAMAK_ERR_INVALID_ARGUMENT;
+        return bad_argument(out);
     }
     return start_simple(c, KAMAK_METHOD_RESOURCES_READ, "uri", uri, NULL, KAMAK_STR(""), o, out);
 }
@@ -1682,7 +1726,7 @@ kamak_status kamak_client_get_prompt(kamak_client *c, kamak_str name, kamak_str 
                                      kamak_client_request **out)
 {
     if (name.len == 0) {
-        return KAMAK_ERR_INVALID_ARGUMENT;
+        return bad_argument(out);
     }
     return start_simple(c, KAMAK_METHOD_PROMPTS_GET, "name", name, "arguments", arguments, o, out);
 }
@@ -1730,7 +1774,7 @@ kamak_status kamak_client_complete(kamak_client *c, bool prompt, kamak_str ref, 
         kamak_json_mut *ctx = kamak_json_mut_object(b);
         st = kamak_json_mut_type_of(args) == KAMAK_JSON_OBJECT
                  ? kamak_json_mut_obj_put(b, ctx, KAMAK_STR("arguments"), args)
-                 : KAMAK_ERR_INVALID_ARGUMENT;
+                 : not_an_object(b, args);
         if (st == KAMAK_OK) {
             st = kamak_json_mut_obj_put(b, params, KAMAK_STR("context"), ctx);
         }
@@ -1774,7 +1818,7 @@ kamak_status kamak_client_subscribe_resource(kamak_client *c, kamak_str uri,
                                              kamak_client_request **out)
 {
     if (uri.len == 0) {
-        return KAMAK_ERR_INVALID_ARGUMENT;
+        return bad_argument(out);
     }
     return start_simple(c, KAMAK_METHOD_RESOURCES_SUBSCRIBE, "uri", uri, NULL, KAMAK_STR(""), o,
                         out);
@@ -1785,7 +1829,7 @@ kamak_status kamak_client_unsubscribe_resource(kamak_client *c, kamak_str uri,
                                                kamak_client_request **out)
 {
     if (uri.len == 0) {
-        return KAMAK_ERR_INVALID_ARGUMENT;
+        return bad_argument(out);
     }
     return start_simple(c, KAMAK_METHOD_RESOURCES_UNSUBSCRIBE, "uri", uri, NULL, KAMAK_STR(""), o,
                         out);
@@ -1862,8 +1906,8 @@ static kamak_client_request *find_sent(kamak_client *c, const kamak_json *id, ui
 {
     int64_t want = 0;
     bool by_id = json_int(id, &want);
-    if (!by_id && exchange == 0) {
-        return NULL;
+    if (!by_id && (exchange == 0 || (id != NULL && kamak_json_type_of(id) != KAMAK_JSON_NULL))) {
+        return NULL; /* the client's ids are integers: any other answers nothing */
     }
     for (kamak_client_request *rq = c->live; rq != NULL; rq = rq->next) {
         if (rq->state != KAMAK__RQ_SENT) {
@@ -1943,6 +1987,26 @@ static kamak_client_input_fn input_handler(const kamak_client *c, kamak_str meth
     return NULL;
 }
 
+/*
+ * Whether the client declared what the input request needs (elicitation.form
+ * or .url, sampling.tools): the application's callback need not expect more.
+ */
+static bool input_declared(const kamak_client *c, kamak_str method, const kamak_json *params)
+{
+    if (str_is(method, KAMAK_METHOD_ELICITATION_CREATE)) {
+        const kamak_json *mode = kamak_json_obj_get(params, KAMAK_STR("mode"));
+        if (mode == NULL || str_is(json_str(mode), "form")) {
+            return c->elicit_form;
+        }
+        return str_is(json_str(mode), "url") && c->elicit_url;
+    }
+    if (str_is(method, KAMAK_METHOD_SAMPLING_CREATE_MESSAGE)) {
+        return c->sampling_tools || (kamak_json_obj_get(params, KAMAK_STR("tools")) == NULL &&
+                                     kamak_json_obj_get(params, KAMAK_STR("toolChoice")) == NULL);
+    }
+    return true;
+}
+
 /* An input_required result: ask the application, then retry. Takes doc. */
 static void handle_input(kamak_client_request *rq, kamak_json_doc *doc, const kamak_json *result)
 {
@@ -1986,15 +2050,60 @@ static void handle_input(kamak_client_request *rq, kamak_json_doc *doc, const ka
     ask_inputs(rq, doc, reqs);
 }
 
+/* The key of an input request of a task that the application was asked for. */
+typedef struct kamak__asked {
+    kamak_str key;
+    struct kamak__asked *next;
+} kamak__asked;
+
+static bool was_asked(const kamak_client_request *rq, kamak_str key)
+{
+    for (const kamak__asked *a = rq->asked; a != NULL; a = a->next) {
+        if (kamak_str_eq(a->key, key)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool note_asked(kamak_client_request *rq, kamak_str key)
+{
+    kamak__asked *a = kamak_arena_alloc(rq->arena, sizeof *a, 0);
+    kamak_str copy = kamak_arena_strdup(rq->arena, key);
+    if (a == NULL || copy.ptr == NULL) {
+        return false;
+    }
+    *a = (kamak__asked){copy, rq->asked};
+    rq->asked = a;
+    return true;
+}
+
+/* How many of @p reqs the application was not asked for yet. */
+static size_t count_new(const kamak_client_request *rq, const kamak_json *reqs)
+{
+    size_t n = 0;
+    kamak_json_iter it;
+    kamak_str key;
+    if (kamak_json_obj_iter_init(reqs, &it)) {
+        while (kamak_json_obj_iter_next(&it, &key) != NULL) {
+            n += !was_asked(rq, key);
+        }
+    }
+    return n;
+}
+
 /*
  * Asks the application for each of @p reqs (an object of input requests in
- * doc, not empty) and completes the round once all are answered. Takes doc.
+ * doc, not empty) and completes the round once all are answered. For a task,
+ * whose server may still list what was answered, only for the new ones, of
+ * which there is at least one. Takes doc.
  */
 static void ask_inputs(kamak_client_request *rq, kamak_json_doc *doc, const kamak_json *reqs)
 {
     kamak_client *c = rq->c;
     kamak_status st = KAMAK_OK;
-    size_t count = kamak_json_size(reqs);
+    bool task = rq->task_id.len != 0;
+    size_t count = task ? count_new(rq, reqs) : kamak_json_size(reqs);
     rq->state = KAMAK__RQ_INPUT;
     if (count > c->o.max_input_requests) {
         kamak_json_doc_free(doc);
@@ -2012,20 +2121,23 @@ static void ask_inputs(kamak_client_request *rq, kamak_json_doc *doc, const kama
     const kamak_json *v;
     kamak_str key;
     (void)kamak_json_obj_iter_init(reqs, &it);
-    for (size_t i = 0; i < count && (v = kamak_json_obj_iter_next(&it, &key)) != NULL; i++) {
+    while (rq->input_count < count && (v = kamak_json_obj_iter_next(&it, &key)) != NULL) {
+        if (task && was_asked(rq, key)) {
+            continue;
+        }
         /* Each on its own: a held handle outlives the round (see release_inputs). */
         kamak_client_input *in = kamak__calloc(c->alloc, 1, sizeof *in);
-        if (in == NULL) {
+        if (in == NULL || (task && !note_asked(rq, key))) {
+            kamak__free(c->alloc, in);
             finish(rq, KAMAK_ERR_NO_MEMORY);
             return;
         }
-        rq->inputs[i] = in;
+        rq->inputs[rq->input_count++] = in;
         in->c = c;
         in->rq = rq;
         in->key = key;
         in->method = json_str(kamak_json_obj_get(v, KAMAK_STR("method")));
         in->params = kamak_json_obj_get(v, KAMAK_STR("params"));
-        rq->input_count++;
     }
     rq->inputs_pending = rq->input_count;
     rq_enter(rq);
@@ -2033,8 +2145,10 @@ static void ask_inputs(kamak_client_request *rq, kamak_json_doc *doc, const kama
     for (size_t i = 0; st == KAMAK_OK && i < rq->input_count && rq->state == KAMAK__RQ_INPUT; i++) {
         kamak_client_input *in = rq->inputs[i];
         kamak_client_input_fn fn = input_handler(c, in->method);
-        if (fn == NULL) {
-            kamak__client_warn(c, "cannot answer the input request", in->method, NULL);
+        if (fn == NULL || !input_declared(c, in->method, in->params)) {
+            kamak__client_warn(c, "cannot answer the input request", in->method,
+                               fn != NULL ? "it needs a capability the client did not declare"
+                                          : NULL);
             st = KAMAK_ERR_UNSUPPORTED;
             break;
         }
@@ -2066,6 +2180,7 @@ static void ask_inputs(kamak_client_request *rq, kamak_json_doc *doc, const kama
 /* ------------------------------------------------------------------------- */
 
 #define KAMAK__POLL_DEFAULT_MS 1000u
+#define KAMAK__POLL_MIN_MS 100u
 #define KAMAK__POLL_MAX_MS 3600000u
 /* While the server notifies, polls only guard against a lost notification. */
 #define KAMAK__POLL_NOTIFIED_MS 30000u
@@ -2112,6 +2227,8 @@ static kamak_status start_task_rq(kamak_client_request *owner, const char *metho
         owner->sub = r;
         owner->state = KAMAK__RQ_TASK;
         owner->poll_at = 0;
+    } else {
+        bound_deadline(r); /* nobody else ends it if the server does not answer */
     }
     rq_enter(r);
     send_round(r);
@@ -2341,7 +2458,9 @@ static void apply_task(kamak_client_request *rq, kamak_json_doc *doc, const kama
     int64_t interval = 0;
     if (json_int(kamak_json_obj_get(task, KAMAK_STR("pollIntervalMs")), &interval) &&
         interval > 0) {
-        rq->poll_ms = interval > KAMAK__POLL_MAX_MS ? KAMAK__POLL_MAX_MS : (uint32_t)interval;
+        rq->poll_ms = interval > KAMAK__POLL_MAX_MS   ? KAMAK__POLL_MAX_MS
+                      : interval < KAMAK__POLL_MIN_MS ? KAMAK__POLL_MIN_MS
+                                                      : (uint32_t)interval;
     }
     if (status != KAMAK_TASK_WORKING && status != KAMAK_TASK_INPUT_REQUIRED) {
         rq->task_open = false; /* terminal: nothing to cancel */
@@ -2371,8 +2490,8 @@ static void apply_task(kamak_client_request *rq, kamak_json_doc *doc, const kama
         if (kamak_json_type_of(reqs) != KAMAK_JSON_OBJECT) {
             kamak_json_doc_free(doc);
             finish(rq, KAMAK_ERR_PROTOCOL);
-        } else if (kamak_json_size(reqs) == 0) {
-            kamak_json_doc_free(doc); /* answered meanwhile: look again later */
+        } else if (count_new(rq, reqs) == 0) {
+            kamak_json_doc_free(doc); /* all answered: look again later */
             schedule_poll(rq);
         } else if (rq->rounds >= c->o.max_input_rounds) {
             kamak_json_doc_free(doc);
@@ -2550,7 +2669,7 @@ static void refresh_done(kamak_client_request *refresh)
     (void)rq_leave(owner);
 }
 
-/* A response to the request's current round. Takes doc. */
+/* A response to the request's current round. Takes doc. The caller keeps rq (rq_enter()). */
 static void handle_response(kamak_client_request *rq, kamak_json_doc *doc, const kamak__rpc_msg *m)
 {
     kamak_client *c = rq->c;
@@ -2622,7 +2741,10 @@ static void handle_response(kamak_client_request *rq, kamak_json_doc *doc, const
     kamak_status st = KAMAK_OK;
     if (((c->http && !rq->legacy) || c->o.validate_structured_content) &&
         str_is(rq->method, KAMAK_METHOD_TOOLS_LIST)) {
-        st = kamak__tools_filter(c, rq);
+        st = kamak__tools_filter(c, rq); /* may call on_warning */
+        if (rq->state == KAMAK__RQ_DONE) {
+            return; /* cancelled there */
+        }
     }
     if (!rq->legacy && !rq->probe && str_is(rq->method, KAMAK_METHOD_SERVER_DISCOVER)) {
         store_server(c, rq->result, true);
@@ -2840,6 +2962,15 @@ static kamak_status answer_before_init(kamak_client *c, kamak_json_doc *doc,
 }
 
 /* Takes doc. */
+static kamak_status refuse_server_request(kamak_client *c, kamak_json_doc *doc,
+                                          const kamak__rpc_msg *m, int64_t code, kamak_str message)
+{
+    kamak_status st = reply_to_server(c, m->id, (kamak_str){NULL, 0}, code, message);
+    kamak_json_doc_free(doc);
+    return st == KAMAK_ERR_NO_MEMORY ? st : KAMAK_OK;
+}
+
+/* Takes doc. */
 static kamak_status handle_server_request(kamak_client *c, uint64_t exchange, kamak_json_doc *doc,
                                           const kamak__rpc_msg *m)
 {
@@ -2855,11 +2986,25 @@ static kamak_status handle_server_request(kamak_client *c, uint64_t exchange, ka
     kamak_client_input_fn fn = input_handler(c, m->method);
     if (fn == NULL) {
         kamak__client_warn(c, "cannot answer the request from the server", m->method, NULL);
-        kamak_status st =
-            reply_to_server(c, m->id, (kamak_str){NULL, 0}, KAMAK_RPC_METHOD_NOT_FOUND,
-                            KAMAK_STR("Method not found"));
-        kamak_json_doc_free(doc);
-        return st == KAMAK_ERR_NO_MEMORY ? st : KAMAK_OK;
+        return refuse_server_request(c, doc, m, KAMAK_RPC_METHOD_NOT_FOUND,
+                                     KAMAK_STR("Method not found"));
+    }
+    if (!input_declared(c, m->method, m->params)) {
+        kamak__client_warn(c, "cannot answer the request from the server", m->method,
+                           "it needs a capability the client did not declare");
+        return refuse_server_request(c, doc, m, KAMAK_RPC_INVALID_PARAMS,
+                                     KAMAK_STR("The client did not declare this capability"));
+    }
+    size_t held = 0;
+    for (const kamak_client_input *i = c->server_inputs; i != NULL; i = i->next) {
+        held++;
+    }
+    if (held >= c->o.max_input_requests) {
+        /* Each keeps its message until the application answers. */
+        kamak__client_warn(c, "refused a request from the server", m->method,
+                           "too many are waiting for their answer");
+        return refuse_server_request(c, doc, m, KAMAK_RPC_INTERNAL_ERROR,
+                                     KAMAK_STR("Too many requests are waiting for an answer"));
     }
     kamak_client_input *in = kamak__calloc(c->alloc, 1, sizeof *in);
     if (in == NULL) {
@@ -2921,7 +3066,9 @@ static kamak_status deliver_one(kamak_client *c, uint64_t exchange, kamak_json_d
             kamak_json_doc_free(doc);
             return KAMAK_OK; /* late or unknown: the request is gone */
         }
+        rq_enter(rq);
         handle_response(rq, doc, &m);
+        (void)rq_leave(rq);
         return KAMAK_OK;
     }
     case KAMAK__RPC_NOTIFICATION:
@@ -3299,16 +3446,21 @@ const kamak_json *kamak_client_input_params(const kamak_client_input *in)
 kamak_client_request *kamak_client_input_request(const kamak_client_input *in)
 {
     /* Not one the engine took over when the application freed it. */
-    return in != NULL && in->rq != NULL && in->rq->kind == KAMAK__RQ_USER ? in->rq : NULL;
+    return in != NULL && in->rq != NULL && in->rq->kind == KAMAK__RQ_USER &&
+                   in->rq->state != KAMAK__RQ_DONE
+               ? in->rq
+               : NULL;
 }
 
 static kamak_status respond(kamak_client_input *in, kamak_str result)
 {
     if (in->legacy) {
+        if (result.len == 0) {
+            return KAMAK_ERR_INVALID_ARGUMENT; /* the caller may try again */
+        }
         kamak_status st = KAMAK_OK;
         if (!in->cancelled) {
-            st = reply_to_server(in->c, in->id, result.len != 0 ? result : KAMAK_STR("{}"), 0,
-                                 KAMAK_STR(""));
+            st = reply_to_server(in->c, in->id, result, 0, KAMAK_STR(""));
             if (st == KAMAK_ERR_INVALID_ARGUMENT) {
                 return st; /* not an object: the caller may try again */
             }

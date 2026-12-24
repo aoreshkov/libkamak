@@ -108,13 +108,14 @@ static int request(uint16_t port, const char *req, char *resp, size_t cap)
 /* ---- A scripted browser ---------------------------------------------------------------- */
 
 enum browser_mode {
-    BROWSER_NONE,     /* the user never comes back */
-    BROWSER_STRAYS,   /* stray requests first, then the redirect */
-    BROWSER_REDIRECT, /* only the redirect */
-    BROWSER_CANCEL,   /* the application gives up */
-    BROWSER_FLOOD,    /* another local process holds every slot and the backlog first */
-    BROWSER_BROKEN,   /* requests that are too large, incomplete or misencoded come first */
-    BROWSER_HALF      /* the redirect, then a half-close before the answer */
+    BROWSER_NONE,         /* the user never comes back */
+    BROWSER_STRAYS,       /* stray requests first, then the redirect */
+    BROWSER_REDIRECT,     /* only the redirect */
+    BROWSER_DEFAULT_PORT, /* the same, with a Host without a port */
+    BROWSER_CANCEL,       /* the application gives up */
+    BROWSER_FLOOD,        /* another local process holds every slot and the backlog first */
+    BROWSER_BROKEN,       /* requests that are too large, incomplete or misencoded come first */
+    BROWSER_HALF          /* the redirect, then a half-close before the answer */
 };
 
 #define FLOOD_CONNS 24 /* the 8 slots, and a full listen backlog */
@@ -207,8 +208,12 @@ static void browse(void *arg)
         b->status[4] =
             request(b->port, "GET /callback HTTP/1.1\r\nHost\r\n\r\n", resp, sizeof resp);
     }
-    (void)snprintf(req, sizeof req, "GET /callback?%s HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n\r\n",
-                   b->query, (unsigned)b->port);
+    char host[32] = "127.0.0.1";
+    if (b->mode != BROWSER_DEFAULT_PORT) {
+        (void)snprintf(host, sizeof host, "127.0.0.1:%u", (unsigned)b->port);
+    }
+    (void)snprintf(req, sizeof req, "GET /callback?%s HTTP/1.1\r\nHost: %s\r\n\r\n", b->query,
+                   host);
     b->status[5] = request(b->port, req, b->page, sizeof b->page);
     if (idle != TBAD) {
         tclose(idle);
@@ -321,6 +326,32 @@ UTEST(oauth_loopback, options_are_validated)
     EXPECT_TRUE(kamak_oauth_loopback_redirect_uri(NULL) == NULL);
     kamak_oauth_loopback_cancel(NULL);
     kamak_oauth_loopback_destroy(NULL);
+}
+
+/* A browser leaves the default port out of Host. Port 80 is often not ours to bind. */
+UTEST(oauth_loopback, the_default_port_is_not_in_the_host)
+{
+    kamak_oauth_loopback_options o = KAMAK_OAUTH_LOOPBACK_OPTIONS_INIT;
+    o.port = 80;
+    o.timeout_ms = 10000;
+    o.open_url = open_url;
+    o.user = &g_br;
+    memset(&g_br, 0, sizeof g_br);
+    kamak_oauth_loopback *lb = NULL;
+    if (kamak_oauth_loopback_create(&o, &lb) != KAMAK_OK) {
+        UTEST_SKIP("port 80 cannot be bound");
+    }
+    g_br.lb = lb;
+    g_br.port = 80;
+    g_br.mode = BROWSER_DEFAULT_PORT;
+    g_br.query = "code=abc&state=s";
+    char out[256];
+    EXPECT_EQ(KAMAK_OK, kamak_oauth_loopback_authorize(lb, "https://as.example/authorize?state=s",
+                                                       kamak_oauth_loopback_redirect_uri(lb), out,
+                                                       sizeof out));
+    browser_join(&g_br);
+    EXPECT_STREQ("http://127.0.0.1:80/callback?code=abc&state=s", out);
+    kamak_oauth_loopback_destroy(lb);
 }
 
 UTEST(oauth_loopback, captures_the_redirect)
@@ -577,6 +608,37 @@ UTEST(oauth_loopback, launches_xdg_open)
         }
     }
     EXPECT_STREQ(url, got);
+
+    /* An empty entry of PATH is not the current directory, whatever xdg-open is there. */
+    char here[] = "/tmp/mcp-cwd-XXXXXX";
+    ASSERT_TRUE(mkdtemp(here) != NULL);
+    char planted[64];
+    char wrong[64];
+    (void)snprintf(planted, sizeof planted, "%s/xdg-open", here);
+    (void)snprintf(wrong, sizeof wrong, "%s/ran", here);
+    fd = open(planted, O_WRONLY | O_CREAT | O_EXCL, 0700);
+    ASSERT_GE(fd, 0);
+    f = fdopen(fd, "w");
+    ASSERT_TRUE(f != NULL);
+    (void)fprintf(f, "#!/bin/sh\n: > '%s'\n", wrong);
+    (void)fclose(f);
+    int cwd = open(".", O_RDONLY);
+    ASSERT_GE(cwd, 0);
+    ASSERT_EQ(0, chdir(here));
+    (void)unlink(opened);
+    (void)snprintf(path, sizeof path, ":%s:/usr/bin:/bin", dir);
+    ASSERT_EQ(0, setenv("PATH", path, 1));
+    EXPECT_EQ(KAMAK_OK, kamak_oauth_open_browser(url));
+    for (int i = 0; i < 500 && access(opened, F_OK) != 0 && access(wrong, F_OK) != 0; i++) {
+        sleep_ms(10);
+    }
+    EXPECT_EQ(0, access(opened, F_OK));
+    EXPECT_NE(0, access(wrong, F_OK));
+    EXPECT_EQ(0, fchdir(cwd));
+    (void)close(cwd);
+    (void)unlink(wrong);
+    (void)unlink(planted);
+    (void)rmdir(here);
 
     /* No xdg-open on PATH, also when the application ignores SIGCHLD (no exit status). */
     (void)snprintf(path, sizeof path, "%s/none", dir);

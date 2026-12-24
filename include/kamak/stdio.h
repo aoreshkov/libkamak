@@ -39,7 +39,10 @@ typedef struct kamak_stdio_options {
 
 /**
  * Serves @p srv (already started) until end of input. @p options may be NULL.
- * Returns #KAMAK_OK at end of input, #KAMAK_ERR_IO if reading or writing failed.
+ * Returns #KAMAK_OK at end of input, #KAMAK_ERR_IO if reading or writing failed,
+ * and #KAMAK_ERR_INVALID_ARGUMENT if the server has not been started. A message
+ * for which there is no memory is answered with an error, without its id if
+ * that could not be read, and serving goes on.
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_stdio_serve(kamak_server *srv,
                                                          const kamak_stdio_options *options);
@@ -60,8 +63,9 @@ typedef struct kamak_stdio_client_options {
      * Windows: ".exe" is tried first when argv[0] has no extension, and the
      * current directory is not searched. The arguments are quoted for the
      * Microsoft C runtime's parser, which most programs use. Batch files
-     * (.bat, .cmd) are refused with #KAMAK_ERR_UNSUPPORTED, because cmd.exe
-     * would parse their arguments again; launch a wrapper such as
+     * (.bat, .cmd), and names that end in a dot or a space, which Windows
+     * ignores, are refused with #KAMAK_ERR_UNSUPPORTED, because cmd.exe
+     * would parse a batch file's arguments again; launch a wrapper such as
      * `npx.cmd` through its interpreter (for example `node` with the
      * script's path) instead.
      */

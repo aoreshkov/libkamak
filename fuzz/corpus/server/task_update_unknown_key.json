@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":10,"method":"tasks/update","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{},"extensions":{"io.modelcontextprotocol/tasks":{}}}},"taskId":"@TASK@","inputResponses":{"z":{"action":"cancel"}}}}

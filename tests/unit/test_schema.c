@@ -596,7 +596,8 @@ UTEST(schema, numbers)
     s = compile("{\"multipleOf\":0.1}");
     ASSERT_TRUE(s != NULL);
     EXPECT_TRUE(valid(s, "0.5"));
-    EXPECT_TRUE(fails_with(s, "1e308", "not a multiple")); /* the quotient overflows */
+    EXPECT_TRUE(valid(s, "1e308")); /* as decimals; the quotient of the doubles overflows */
+    EXPECT_TRUE(fails_with(s, "0.25", "not a multiple"));
     kamak_schema_free(s);
 }
 
@@ -992,7 +993,7 @@ UTEST(schema, refuses_bad_schemas)
     EXPECT_TRUE(s == NULL);
     EXPECT_EQ((size_t)0, err.offset);
     EXPECT_TRUE(memchr(err.message, '\0', sizeof err.message) != NULL);
-    const char *cut = "unknown keyword \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb...\" at /";
+    const char *cut = "unknown keyword at /properties/aaaaaaaaaaaaaaaaaaaa"; /* the place wins */
     EXPECT_TRUE_MSG(strncmp(err.message, cut, strlen(cut)) == 0, err.message);
     kamak_json_doc_free(doc);
 
@@ -1356,4 +1357,275 @@ UTEST(schema, agrees_on_the_mcp_schemas)
     EXPECT_GT(invalid, 100);
     schema_check_free(sc);
     kamak_json_doc_free(spec);
+}
+
+/* ---- fractional multiples, ignored keywords, and the cost of large schemas and values ---- */
+
+UTEST(schema, multiple_of_goes_by_the_decimal_text)
+{
+    static const struct {
+        const char *divisor;
+        const char *value;
+        bool multiple;
+    } cases[] = {
+        {"0.1", "0.3", true},
+        {"0.1", "0.7", true},
+        {"0.1", "0.35", false},
+        {"0.1", "-0.3", true},
+        {"0.1", "0", true},
+        {"0.1", "0.0", true},
+        {"0.1", "12", true},
+        {"0.1", "1e300", true},
+        {"0.01", "19.99", true},
+        {"0.01", "4.35", true},
+        {"0.01", "4.355", false},
+        {"0.5", "1234567890123456.75", false}, /* one ulp from a multiple */
+        {"0.5", "1234567890123456.5", true},
+        {"1e-7", "3e-7", true},
+        {"1e-7", "3.5e-7", false},
+        {"0.3", "1", false},
+        {"2.5e20", "1e21", true},
+        {"2.5e20", "1.1e21", false},
+        {"0.123456789", "1e308", false},
+        {"0.0001", "18446744073709551615", true},
+        {"5e-324", "1.7976931348623157e308", true},
+        {"1.7976931348623157e308", "5e-324", false},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char text[64];
+        (void)snprintf(text, sizeof text, "{\"multipleOf\":%s}", cases[i].divisor);
+        kamak_schema *s = compile(text);
+        ASSERT_TRUE(s != NULL);
+        kamak_status want = cases[i].multiple ? KAMAK_OK : KAMAK_ERR_SCHEMA_VIOLATION;
+        EXPECT_EQ_MSG(want, validate(s, cases[i].value, NULL), cases[i].value);
+        kamak_schema_free(s);
+    }
+}
+
+/* What an ignoring schema says about a value: 1 valid, 0 not, -1 anything else. */
+static int ignoring(const char *schema, const char *value)
+{
+    kamak_schema_options o = KAMAK_SCHEMA_OPTIONS_INIT;
+    o.unknown_keywords = KAMAK_SCHEMA_UNKNOWN_IGNORE;
+    o.assert_formats = true;
+    kamak_schema *s = compile_opts(schema, &o);
+    kamak_status st = s != NULL ? validate(s, value, NULL) : KAMAK_ERR_INTERNAL;
+    kamak_schema_free(s);
+    return st == KAMAK_OK ? 1 : (st == KAMAK_ERR_SCHEMA_VIOLATION ? 0 : -1);
+}
+
+UTEST(schema, ignored_keywords_never_reject)
+{
+    /* The outcome depends on what was ignored: the value passes. */
+    EXPECT_EQ(1, ignoring("{\"not\":{\"pattern\":\"^x\"}}", "\"a\""));
+    EXPECT_EQ(1, ignoring("{\"oneOf\":[{\"pattern\":\"^a\"},{\"pattern\":\"^b\"}]}", "\"a\""));
+    EXPECT_EQ(1, ignoring("{\"not\":{\"patternProperties\":{\"^x\":false}}}", "{\"a\":1}"));
+    EXPECT_EQ(1, ignoring("{\"not\":{\"format\":\"unheard-of\"}}", "\"a\""));
+    EXPECT_EQ(1, ignoring("{\"if\":{\"pattern\":\"^x\"},\"then\":{\"maxLength\":1}}", "\"abc\""));
+    EXPECT_EQ(1, ignoring("{\"if\":{\"pattern\":\"^x\"},\"then\":{\"maxLength\":1},"
+                          "\"else\":{\"minLength\":2}}",
+                          "\"abc\""));
+    EXPECT_EQ(1,
+              ignoring("{\"contains\":{\"pattern\":\"^x\"},\"maxContains\":1}", "[\"a\",\"b\"]"));
+    EXPECT_EQ(1, ignoring("{\"not\":{\"contains\":{\"pattern\":\"^x\"}}}", "[\"a\"]"));
+    EXPECT_EQ(
+        1, ignoring("{\"not\":{\"anyOf\":[{\"pattern\":\"^x\"},{\"type\":\"null\"}]}}", "\"a\""));
+    EXPECT_EQ(1, ignoring("{\"not\":{\"not\":{\"pattern\":\"^x\"}}}", "\"a\""));
+    /* Annotations of every branch that may match count. */
+    EXPECT_EQ(1, ignoring("{\"oneOf\":[{\"properties\":{\"a\":{\"pattern\":\"^x\"}}},"
+                          "{\"properties\":{\"b\":{\"pattern\":\"^y\"}}}],"
+                          "\"unevaluatedProperties\":false}",
+                          "{\"a\":\"1\",\"b\":\"2\"}"));
+
+    /* It does not depend on it: the value is refused as before. */
+    EXPECT_EQ(0, ignoring("{\"not\":{\"pattern\":\"^x\"}}", "7")); /* applies to strings only */
+    EXPECT_EQ(0, ignoring("{\"not\":{\"patternProperties\":{\"^x\":false}}}", "{}"));
+    EXPECT_EQ(
+        0, ignoring("{\"not\":{\"anyOf\":[{\"pattern\":\"^x\"},{\"type\":\"string\"}]}}", "\"a\""));
+    EXPECT_EQ(0, ignoring("{\"oneOf\":[{\"pattern\":\"^a\"},{\"minLength\":1},{\"maxLength\":9}]}",
+                          "\"a\""));
+    EXPECT_EQ(0, ignoring("{\"oneOf\":[{\"pattern\":\"^a\",\"type\":\"null\"}]}", "\"a\""));
+    EXPECT_EQ(0, ignoring("{\"if\":{\"pattern\":\"^x\"},\"then\":{\"maxLength\":1},"
+                          "\"else\":{\"minLength\":9}}",
+                          "\"abc\""));
+    EXPECT_EQ(0, ignoring("{\"contains\":{\"pattern\":\"^x\"}}", "[]"));
+    EXPECT_EQ(0, ignoring("{\"contains\":{\"pattern\":\"^x\"},\"maxContains\":1}", "[1,2]"));
+}
+
+/* Repeats @p item, with "%d" replaced by the index, between @p head and @p tail. */
+static char *repeated(const char *head, const char *item, size_t n, const char *tail)
+{
+    size_t cap = strlen(head) + n * (strlen(item) + 24) + strlen(tail) + 1;
+    char *text = malloc(cap);
+    if (text == NULL) {
+        return NULL;
+    }
+    size_t len = (size_t)snprintf(text, cap, "%s", head);
+    for (size_t i = 0; i < n; i++) {
+        if (i > 0) {
+            text[len++] = ',';
+        }
+        for (const char *p = item; *p != '\0'; p++) {
+            if (*p == '#') {
+                int k = snprintf(text + len, cap - len, "%zu", i);
+                if (k < 0 || (size_t)k >= cap - len) {
+                    free(text);
+                    return NULL;
+                }
+                len += (size_t)k;
+            } else {
+                text[len++] = *p;
+            }
+        }
+    }
+    memcpy(text + len, tail, strlen(tail) + 1);
+    return text;
+}
+
+UTEST(schema, comparisons_count_as_steps)
+{
+    char *schema = repeated("{\"items\":{\"enum\":[", "#", 20000, "]}}");
+    char *value = repeated("[", "-1", 20000, "]");
+    ASSERT_TRUE(schema != NULL && value != NULL);
+    kamak_schema *s = compile(schema);
+    ASSERT_TRUE(s != NULL);
+    reports r;
+    memset(&r, 0, sizeof r);
+    EXPECT_EQ(KAMAK_ERR_LIMIT_EXCEEDED, validate(s, value, &r)); /* not 4 * 10^8 comparisons */
+    kamak_schema_free(s);
+    free(schema);
+    free(value);
+
+    /* Objects compare in either member order, and a large one costs more. */
+    s = compile("{\"const\":{\"a\":1,\"b\":[2,{}]}}");
+    ASSERT_TRUE(s != NULL);
+    EXPECT_TRUE(valid(s, "{\"b\":[2.0,{}],\"a\":1.0}"));
+    EXPECT_EQ(KAMAK_ERR_SCHEMA_VIOLATION, validate(s, "{\"b\":[2,{}],\"c\":1}", NULL));
+    kamak_schema_free(s);
+}
+
+UTEST(schema, unique_items_with_large_integers)
+{
+    /* 2^64 - 2048 and up share one double. They do not share a hash. */
+    enum { N = 2000 };
+    char *value = malloc(N * 24);
+    ASSERT_TRUE(value != NULL);
+    size_t len = 0;
+    for (unsigned i = 0; i < N; i++) {
+        len += (size_t)snprintf(value + len, 24, "%c%llu", i == 0 ? '[' : ',',
+                                18446744073709549600ULL + i);
+    }
+    memcpy(value + len, "]", 2);
+    kamak_schema_options o = KAMAK_SCHEMA_OPTIONS_INIT;
+    o.max_steps = 3 * N;
+    kamak_schema *s = compile_opts("{\"uniqueItems\":true}", &o);
+    ASSERT_TRUE(s != NULL);
+    EXPECT_EQ(KAMAK_OK, validate(s, value, NULL));
+    free(value);
+    /* Equal values in different forms still collide, in a list long enough to be hashed. */
+    EXPECT_EQ(KAMAK_ERR_SCHEMA_VIOLATION,
+              validate(s, "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,-7,-7.0]", NULL));
+    EXPECT_EQ(KAMAK_ERR_SCHEMA_VIOLATION,
+              validate(s, "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,0,-0.0]", NULL));
+    EXPECT_EQ(KAMAK_ERR_SCHEMA_VIOLATION,
+              validate(s, "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,1.5,1.5]", NULL));
+    EXPECT_EQ(KAMAK_OK, validate(s, "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,-1,1e30]", NULL));
+    kamak_schema_free(s);
+}
+
+UTEST(schema, quoted_values_match_the_writer)
+{
+    static const char *const values[] = {
+        "[]",
+        "{}",
+        "[1,-2,3.5,1e300,true,false,null]",
+        "{\"a\":{\"b\":[{}]},\"c\":\"d\"}",
+        "\"\\\"\\\\\\/\\b\\f\\n\\r\\t\\u0001\\u001f\\u007f\"",
+        "\"\xc3\xa9\"",
+    };
+    for (size_t i = 0; i < sizeof values / sizeof values[0]; i++) {
+        kamak_schema *s = compile("{\"enum\":[\"other\"]}");
+        ASSERT_TRUE(s != NULL);
+        kamak_json_doc *doc = parse(values[i]);
+        char *text = NULL;
+        ASSERT_EQ(KAMAK_OK, kamak_json_write(kamak_json_doc_root(doc), NULL, &text, NULL));
+        EXPECT_TRUE_MSG(fails_with(s, values[i], text), text);
+        kamak_free(NULL, text);
+        kamak_json_doc_free(doc);
+        kamak_schema_free(s);
+    }
+}
+
+/* The time to report 2000 values that differ from a constant of n numbers. */
+static void report_time(int *utest_result, size_t n, int64_t *took)
+{
+    char *schema = repeated("{\"items\":{\"const\":[", "#", n, "]}}");
+    char *value = repeated("[", "0", 2000, "]");
+    kamak_schema *s = schema != NULL ? compile(schema) : NULL;
+    kamak_json_doc *doc = value != NULL ? parse(value) : NULL;
+    int count = 0;
+    int64_t start = utest_ns();
+    EXPECT_EQ(KAMAK_ERR_SCHEMA_VIOLATION,
+              kamak_schema_validate(s, kamak_json_doc_root(doc), count_only, &count));
+    *took = utest_ns() - start;
+    EXPECT_EQ(2000, count);
+    kamak_json_doc_free(doc);
+    kamak_schema_free(s);
+    free(schema);
+    free(value);
+}
+
+UTEST(schema, a_report_does_not_write_the_whole_value)
+{
+    /* Compared with each other: a sanitizer makes both many times slower. */
+    int64_t small = 0;
+    int64_t big = 0;
+    report_time(utest_result, 100, &small);
+    report_time(utest_result, 100000, &big);
+    EXPECT_LT(big, small * 10 + (int64_t)200000000);
+}
+
+static kamak_status compile_status(const char *schema, kamak_json_error *err)
+{
+    kamak_json_doc *doc = parse(schema);
+    kamak_schema *s = NULL;
+    kamak_status st = kamak_schema_compile(kamak_json_doc_root(doc), NULL, NULL, &s, err);
+    kamak_schema_free(s);
+    kamak_json_doc_free(doc);
+    return st;
+}
+
+UTEST(schema, large_schemas)
+{
+    kamak_json_error err;
+    char *many =
+        repeated("{\"$ref\":\"#a9999\",\"$defs\":{", "\"d#\":{\"$anchor\":\"a#\"}", 10000, "}}");
+    ASSERT_TRUE(many != NULL);
+    EXPECT_EQ(KAMAK_OK, compile_status(many, &err));
+    free(many);
+    many = repeated("{\"allOf\":[", "true", 40000, "]}");
+    ASSERT_TRUE(many != NULL);
+    EXPECT_EQ(KAMAK_ERR_LIMIT_EXCEEDED, compile_status(many, &err));
+    EXPECT_TRUE(strstr(err.message, "too many subschemas at /allOf/") != NULL);
+    free(many);
+}
+
+UTEST(schema, compile_errors_keep_the_place)
+{
+    kamak_json_error err;
+    EXPECT_EQ(KAMAK_ERR_UNSUPPORTED,
+              compile_status(
+                  "{\"properties\":{\"address\":{\"$ref\":\"https://example.com/schemas/a/very/"
+                  "long/path/to/address.json\"}}}",
+                  &err));
+    EXPECT_TRUE_MSG(strstr(err.message, " at /properties/address/$ref") != NULL, err.message);
+    EXPECT_EQ(KAMAK_ERR_UNSUPPORTED,
+              compile_status(
+                  "{\"properties\":{\"a\":{\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                  "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\":1}}}",
+                  &err));
+    EXPECT_TRUE_MSG(strstr(err.message, " at /properties/a/bbbbbbbb") != NULL, err.message);
+    /* An index no array has, which is 0 modulo 2^32. */
+    EXPECT_EQ(KAMAK_ERR_NOT_FOUND,
+              compile_status("{\"$ref\":\"#/allOf/4294967296\",\"allOf\":[true]}", &err));
 }

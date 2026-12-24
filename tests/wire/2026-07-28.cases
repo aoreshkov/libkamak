@@ -366,13 +366,50 @@ expect CallToolResultResponse
 }
 
 case no log level, no log messages
-send {"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"wire-test","version":"1.0.0"},"io.modelcontextprotocol/logLevel":"error"},"name":"slow"}}
+send {"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"wire-test","version":"1.0.0"}},"name":"slow"}}
 expect CallToolResultResponse
 {
   "jsonrpc": "2.0",
   "id": 27,
   "result": {
     "content": [{"type": "text", "text": "done"}],
+    "resultType": "complete",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "hello-stdio-server",
+        "version": "0.1.0"
+      }
+    }
+  }
+}
+
+case log messages below the level are not sent
+send {"jsonrpc":"2.0","id":28,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"wire-test","version":"1.0.0"},"io.modelcontextprotocol/logLevel":"error"},"name":"slow"}}
+expect CallToolResultResponse
+{
+  "jsonrpc": "2.0",
+  "id": 28,
+  "result": {
+    "content": [{"type": "text", "text": "done"}],
+    "resultType": "complete",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "hello-stdio-server",
+        "version": "0.1.0"
+      }
+    }
+  }
+}
+
+case a sum that does not fit is a tool error
+send {"jsonrpc":"2.0","id":29,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"wire-test","version":"1.0.0"}},"name":"add","arguments":{"a":9223372036854775807,"b":1}}}
+expect CallToolResultResponse result:CallToolResult
+{
+  "jsonrpc": "2.0",
+  "id": 29,
+  "result": {
+    "content": [{"type": "text", "text": "the sum does not fit in 64 bits"}],
+    "isError": true,
     "resultType": "complete",
     "_meta": {
       "io.modelcontextprotocol/serverInfo": {

@@ -289,12 +289,16 @@ static bool watches_locked(const kamak_session *s, kamak_str uri, size_t *index)
 }
 
 #define KAMAK__SESSION_MAX_URIS 1024
+#define KAMAK__SESSION_MAX_URI_BYTES ((size_t)1024 * 1024) /* all of a session's together */
 
 kamak_status kamak__session_subscribe(kamak_session *s, kamak_str uri, bool on)
 {
     const kamak_allocator *alloc = s->srv->alloc;
     char *copy = NULL;
     if (on) {
+        if (uri.len > KAMAK__SESSION_MAX_URI_BYTES) {
+            return KAMAK_ERR_LIMIT_EXCEEDED;
+        }
         copy = kamak__malloc(alloc, uri.len + 1);
         if (copy == NULL) {
             return KAMAK_ERR_NO_MEMORY;
@@ -309,11 +313,14 @@ kamak_status kamak__session_subscribe(kamak_session *s, kamak_str uri, bool on)
     bool present = watches_locked(s, uri, &at);
     if (!on && present) {
         drop = s->uris[at];
+        s->uri_bytes -= s->uri_lens[at];
         s->uris[at] = s->uris[s->uri_count - 1];
         s->uri_lens[at] = s->uri_lens[s->uri_count - 1];
         s->uri_count--;
     } else if (on && !present) {
-        if (s->uri_count == s->uri_cap) {
+        if (uri.len > KAMAK__SESSION_MAX_URI_BYTES - s->uri_bytes) {
+            st = KAMAK_ERR_LIMIT_EXCEEDED;
+        } else if (s->uri_count == s->uri_cap) {
             size_t cap = s->uri_cap != 0 ? s->uri_cap * 2 : 4;
             if (cap > KAMAK__SESSION_MAX_URIS) {
                 cap = KAMAK__SESSION_MAX_URIS;
@@ -338,6 +345,7 @@ kamak_status kamak__session_subscribe(kamak_session *s, kamak_str uri, bool on)
         if (st == KAMAK_OK) {
             s->uris[s->uri_count] = copy;
             s->uri_lens[s->uri_count] = uri.len;
+            s->uri_bytes += uri.len;
             s->uri_count++;
             drop = NULL;
         }

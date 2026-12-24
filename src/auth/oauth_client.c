@@ -187,20 +187,9 @@ static bool url_parse(kamak_str s, oc_url *u)
     }
     u->port = https ? 443u : 80u;
     if (h1 < a1) {
-        if (s.ptr[h1] != ':' || h1 + 1 == a1 || a1 - h1 - 1 > 5) {
+        if (!kamak__http_port((kamak_str){s.ptr + h1, a1 - h1}, &u->port)) {
             return false;
         }
-        unsigned p = 0;
-        for (size_t k = h1 + 1; k < a1; k++) {
-            if (s.ptr[k] < '0' || s.ptr[k] > '9') {
-                return false;
-            }
-            p = p * 10u + (unsigned)(s.ptr[k] - '0');
-        }
-        if (p == 0 || p > 65535u) {
-            return false;
-        }
-        u->port = p;
     }
     u->origin = (kamak_str){s.ptr, a1};
     size_t p1 = a1;
@@ -339,6 +328,8 @@ kamak_status kamak__oauth_take_metadata(kamak_oauth_client *oc, const char *serv
 #  define OC_MAX_CALLBACK 8192          /* the redirect URL */
 #  define OC_MAX_LIST 1024              /* entries read from a metadata array */
 #  define OC_DEFAULT_TIMEOUT_MS 30000u
+#  define OC_MAX_CREDENTIAL 4096 /* a client_id or client_secret from a registration */
+#  define OC_MAX_OWN_REGS 16     /* registrations this client made and keeps */
 
 /* ---- A wiping allocator ------------------------------------------------------------ */
 
@@ -391,12 +382,20 @@ static void *w_realloc(void *ctx, void *p, size_t old_size, size_t n)
 
 /* ---- State ------------------------------------------------------------------------- */
 
+typedef enum oc_origin {
+    OC_REG_CONFIGURED, /* kamak_oauth_client_options.credentials */
+    OC_REG_RESTORED,   /* kamak_oauth_client_set_registration() */
+    OC_REG_OWN,        /* registered dynamically, or the metadata document's URL */
+} oc_origin;
+
 typedef struct oc_reg { /* this client's identity at one issuer */
     struct oc_reg *next;
+    oc_origin origin;
     char *issuer;
     char *client_id;
     char *client_secret; /* NULL: a public client */
     char *method;        /* token_endpoint_auth_method registered; NULL: choose */
+    int64_t expires;     /* the secret's expiry in Unix seconds; 0: none */
 } oc_reg;
 
 typedef struct oc_as { /* authorization server metadata */
@@ -560,6 +559,48 @@ static oc_reg *find_reg(oc *c, const char *issuer)
     return NULL;
 }
 
+static void drop_reg(oc *c, const oc_reg *r)
+{
+    for (oc_reg **pp = &c->regs; *pp != NULL; pp = &(*pp)->next) {
+        if (*pp == r) {
+            oc_reg *gone = *pp;
+            *pp = gone->next;
+            reg_free(c, gone);
+            return;
+        }
+    }
+}
+
+/* Whether a server this client knows has @p issuer as its authorization server. */
+static bool issuer_in_use(const oc *c, const char *issuer)
+{
+    for (const oc_bind *b = c->binds; b != NULL; b = b->next) {
+        if (b->issuer != NULL && strcmp(b->issuer, issuer) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/*
+ * A server can name a new issuer in each challenge: past OC_MAX_OWN_REGS, drops
+ * the oldest registration this client made that no server uses any more.
+ */
+static void trim_regs(oc *c)
+{
+    size_t n = 0;
+    const oc_reg *oldest = NULL; /* new ones go to the front of the list */
+    for (const oc_reg *r = c->regs; r != NULL; r = r->next) {
+        if (r->origin == OC_REG_OWN) {
+            n++;
+            oldest = issuer_in_use(c, r->issuer) ? oldest : r;
+        }
+    }
+    if (n > OC_MAX_OWN_REGS && oldest != NULL) {
+        drop_reg(c, oldest);
+    }
+}
+
 /* Reports the tokens held for @p b to the application's store, if it has one. */
 static void persist(oc *c, const oc_bind *b)
 {
@@ -609,7 +650,7 @@ static kamak_status credentials_read(const kamak_oauth_credentials *in,
     const kamak_oauth_credentials *k = out;
     const char *m = k->token_endpoint_auth_method;
     if (k->issuer == NULL || k->issuer[0] == '\0' || k->client_id == NULL ||
-        k->client_id[0] == '\0') {
+        k->client_id[0] == '\0' || k->client_secret_expires_at < 0) {
         return KAMAK_ERR_INVALID_ARGUMENT;
     }
     if (m == NULL || strcmp(m, "none") == 0) {
@@ -657,8 +698,8 @@ static bool param(kamak__buf *b, const char *name, kamak_str value)
            kamak__buf_append_byte(b, '=') == KAMAK_OK && pct(b, value);
 }
 
-/* Decodes a query component ('+' is a space). False on a malformed escape. */
-static bool unpct(kamak__buf *b, kamak_str s)
+/* Decodes a query component ('+' is a space). KAMAK_ERR_PROTOCOL on a malformed escape. */
+static kamak_status unpct(kamak__buf *b, kamak_str s)
 {
     for (size_t i = 0; i < s.len; i++) {
         unsigned char ch = (unsigned char)s.ptr[i];
@@ -675,7 +716,7 @@ static bool unpct(kamak__buf *b, kamak_str s)
                     d = (unsigned)h - 'A' + 10u;
                 }
                 if (d > 15u) {
-                    return false;
+                    return KAMAK_ERR_PROTOCOL;
                 }
                 v = v * 16u + d;
             }
@@ -684,11 +725,9 @@ static bool unpct(kamak__buf *b, kamak_str s)
         } else if (ch == '+') {
             ch = ' ';
         }
-        if (kamak__buf_append(b, &ch, 1) != KAMAK_OK) {
-            return false;
-        }
+        KAMAK__TRY(kamak__buf_append(b, &ch, 1));
     }
-    return true;
+    return KAMAK_OK;
 }
 
 static kamak_str buf_str(const kamak__buf *b)
@@ -778,6 +817,11 @@ bool kamak__oauth_url_secure(const char *url)
     return url != NULL && url_secure(kamak_str_from_cstr(url), NULL, true);
 }
 
+bool kamak__oauth_url_cleartext_loopback(const char *url)
+{
+    return kamak__oauth_url_secure(url) && !url_secure(kamak_str_from_cstr(url), NULL, false);
+}
+
 /* "." or "..", with the dots also as %2E, which URL normalization decodes (RFC 3986 §6.2.2). */
 static bool dot_segment(kamak_str s)
 {
@@ -849,12 +893,15 @@ static bool url_local(const char *s)
 typedef struct oc_resp {
     long status;
     kamak__buf body;
+    bool no_memory; /* for the body */
 } oc_resp;
 
 static size_t on_body(char *data, size_t size, size_t n, void *user)
 {
     oc_resp *r = user;
-    return kamak__buf_append(&r->body, data, size * n) == KAMAK_OK ? size * n : 0;
+    kamak_status st = kamak__buf_append(&r->body, data, size * n);
+    r->no_memory = st == KAMAK_ERR_NO_MEMORY;
+    return st == KAMAK_OK ? size * n : 0;
 }
 
 static bool header(struct curl_slist **list, const char *line)
@@ -883,6 +930,7 @@ static kamak_status fetch(oc *c, const char *url, const char *body, const char *
                           const char *auth, oc_resp *r)
 {
     r->status = 0;
+    r->no_memory = false;
     kamak__buf_init(&r->body, c->alloc, OC_MAX_BODY);
     CURL *e = curl_easy_init();
     if (e == NULL) {
@@ -906,6 +954,7 @@ static kamak_status fetch(oc *c, const char *url, const char *body, const char *
         return KAMAK_ERR_NO_MEMORY;
     }
     uint32_t timeout = c->o.timeout_ms != 0 ? c->o.timeout_ms : OC_DEFAULT_TIMEOUT_MS;
+    timeout = timeout < (uint32_t)INT32_MAX ? timeout : (uint32_t)INT32_MAX; /* 32-bit long */
     CURLcode res = CURLE_OK;
 #  define SET(opt, val)                                                                            \
       do {                                                                                         \
@@ -935,10 +984,18 @@ static kamak_status fetch(oc *c, const char *url, const char *body, const char *
     if (c->ca_file != NULL) {
         SET(CURLOPT_CAINFO, c->ca_file);
     }
+    oc_url u;
+    if (url_parse(kamak_str_from_cstr(url), &u) && ci_eq(u.scheme, KAMAK_STR("http"))) {
+        /* A loopback host, or it would not be used: cleartext is fine because it stays on this
+           machine, so not through the environment's proxy. The configure hook can set one. */
+        SET(CURLOPT_PROXY, "");
+    }
 #  undef SET
     if (res == CURLE_OK && c->o.configure != NULL) {
         c->o.configure(c->o.user, e);
     }
+    kamak__sigpipe sp;
+    kamak__os_sigpipe_block(&sp);
     if (res == CURLE_OK) {
         res = curl_easy_perform(e);
     }
@@ -946,32 +1003,46 @@ static kamak_status fetch(oc *c, const char *url, const char *body, const char *
         curl_easy_getinfo(e, CURLINFO_RESPONSE_CODE, &r->status);
     }
     curl_easy_cleanup(e);
+    kamak__os_sigpipe_restore(&sp);
     free_headers(h);
     if (res != CURLE_OK) {
         say(c, "%s %s: %s", body != NULL ? "POST" : "GET", url, curl_easy_strerror(res));
-        return res == CURLE_OUT_OF_MEMORY ? KAMAK_ERR_NO_MEMORY : KAMAK_ERR_IO;
+        return res == CURLE_OUT_OF_MEMORY || r->no_memory ? KAMAK_ERR_NO_MEMORY : KAMAK_ERR_IO;
     }
     return KAMAK_OK;
 }
 
-/* fetch() and parse a 2xx JSON object; *doc is NULL for any other answer. */
+static kamak_str jstr(const kamak_json *obj, const char *key);
+
+/*
+ * fetch() and parse a 2xx JSON object; *doc is NULL for any other answer.
+ * *invalid_client, if not NULL, tells whether it is that RFC 6749 §5.2 error.
+ */
 static kamak_status fetch_json(oc *c, const char *url, const char *body, const char *type,
-                               const char *auth, long *status, kamak_json_doc **doc)
+                               const char *auth, long *status, bool *invalid_client,
+                               kamak_json_doc **doc)
 {
     *doc = NULL;
     oc_resp r;
     kamak_status st = fetch(c, url, body, type, auth, &r);
     *status = r.status;
-    if (st == KAMAK_OK && r.status >= 200 && r.status < 300) {
+    bool good = r.status >= 200 && r.status < 300;
+    if (st == KAMAK_OK && (good || invalid_client != NULL)) {
         kamak_json_doc *d = NULL;
-        if (kamak_json_parse(buf_str(&r.body).ptr, r.body.len, NULL, c->alloc, &d, NULL) ==
-                KAMAK_OK &&
-            kamak_json_type_of(kamak_json_doc_root(d)) == KAMAK_JSON_OBJECT) {
+        kamak_status parsed =
+            kamak_json_parse(buf_str(&r.body).ptr, r.body.len, NULL, c->alloc, &d, NULL);
+        const kamak_json *root = parsed == KAMAK_OK ? kamak_json_doc_root(d) : NULL;
+        if (parsed == KAMAK_ERR_NO_MEMORY) {
+            st = parsed;
+        } else if (!good) {
+            *invalid_client = kamak_str_eq(jstr(root, "error"), KAMAK_STR("invalid_client"));
+        } else if (kamak_json_type_of(root) == KAMAK_JSON_OBJECT) {
             *doc = d;
+            d = NULL;
         } else {
-            kamak_json_doc_free(d);
             say(c, "%s: the response is not a JSON object", url);
         }
+        kamak_json_doc_free(d);
     }
     kamak__buf_dispose(&r.body);
     return st;
@@ -1142,7 +1213,7 @@ static kamak_status discover_prm(oc *c, oc_bind *b, kamak_str hint)
     for (size_t i = 0; ok && !found && i < n; i++) {
         long status = 0;
         kamak_json_doc *doc = NULL;
-        kamak_status f = fetch_json(c, urls[i].data, NULL, NULL, NULL, &status, &doc);
+        kamak_status f = fetch_json(c, urls[i].data, NULL, NULL, NULL, &status, NULL, &doc);
         if (f == KAMAK_ERR_NO_MEMORY) {
             st = f;
             break;
@@ -1219,7 +1290,8 @@ static kamak_status take_as(oc *c, oc_bind *b, const char *url, const kamak_json
 /*
  * Authorization server metadata (RFC 8414 §3, OpenID Connect Discovery §4):
  * with a path, RFC 8414 and OIDC path insertion, then OIDC appending; without,
- * the two root documents.
+ * the two root documents. KAMAK_ERR_IO: none found, but a request failed in a
+ * way that may pass.
  */
 static kamak_status discover_as(oc *c, oc_bind *b)
 {
@@ -1247,14 +1319,16 @@ static kamak_status discover_as(oc *c, oc_bind *b)
     }
     kamak_status st = ok ? KAMAK_ERR_UNAUTHORIZED : KAMAK_ERR_NO_MEMORY;
     bool found = false;
+    bool later = false; /* worth another try */
     for (size_t i = 0; ok && !found && i < n; i++) {
         long status = 0;
         kamak_json_doc *doc = NULL;
-        kamak_status f = fetch_json(c, urls[i].data, NULL, NULL, NULL, &status, &doc);
+        kamak_status f = fetch_json(c, urls[i].data, NULL, NULL, NULL, &status, NULL, &doc);
         if (f == KAMAK_ERR_NO_MEMORY) {
             st = f;
             break;
         }
+        later = later || f != KAMAK_OK || status >= 500;
         if (doc != NULL) {
             found = true; /* a mismatched issuer is fatal, not a reason to look further */
             st = take_as(c, b, urls[i].data, kamak_json_doc_root(doc));
@@ -1263,6 +1337,7 @@ static kamak_status discover_as(oc *c, oc_bind *b)
     }
     if (ok && !found && st != KAMAK_ERR_NO_MEMORY) {
         say(c, "%s: no authorization server metadata", b->issuer);
+        st = later ? KAMAK_ERR_IO : st;
     }
     for (size_t i = 0; i < 3; i++) {
         kamak__buf_dispose(&urls[i]);
@@ -1308,13 +1383,15 @@ static const char *token_auth(const oc_reg *r, const oc_as *as)
     return listed(as->methods, "none") ? "none" : NULL;
 }
 
-static kamak_status add_reg(oc *c, const char *issuer, kamak_str id, kamak_str secret,
-                            const char *method, oc_reg **out)
+static kamak_status add_reg(oc *c, oc_origin origin, const char *issuer, kamak_str id,
+                            kamak_str secret, const char *method, int64_t expires, oc_reg **out)
 {
     oc_reg *r = kamak__calloc(c->alloc, 1, sizeof *r);
     if (r == NULL) {
         return KAMAK_ERR_NO_MEMORY;
     }
+    r->origin = origin;
+    r->expires = expires;
     r->issuer = dup_c(c, issuer);
     r->client_id = dup_str(c, id);
     r->client_secret = secret.ptr != NULL ? dup_str(c, secret) : NULL;
@@ -1328,6 +1405,32 @@ static kamak_status add_reg(oc *c, const char *issuer, kamak_str id, kamak_str s
     c->regs = r;
     *out = r;
     return KAMAK_OK;
+}
+
+/* A client_id or client_secret: *VSCHAR (RFC 6749 Appendix A.1, A.2), of a sensible length. */
+static bool credential_valid(kamak_str s)
+{
+    bool ok = s.len <= OC_MAX_CREDENTIAL;
+    for (size_t i = 0; ok && i < s.len; i++) {
+        ok = (unsigned char)s.ptr[i] >= 0x20 && (unsigned char)s.ptr[i] <= 0x7E;
+    }
+    return ok;
+}
+
+/*
+ * The token endpoint authentication a registration gives (@p asked unless it
+ * says), or NULL if this client does not support it or has no secret for it.
+ */
+static const char *granted_method(kamak_str given, const char *asked, bool secret)
+{
+    static const char *const known[] = {"none", "client_secret_basic", "client_secret_post"};
+    given = given.len != 0 ? given : kamak_str_from_cstr(asked);
+    for (size_t i = 0; i < sizeof known / sizeof known[0]; i++) {
+        if (kamak_str_eq(given, kamak_str_from_cstr(known[i]))) {
+            return i == 0 || secret ? known[i] : NULL;
+        }
+    }
+    return NULL;
 }
 
 /* Dynamic Client Registration (RFC 7591) as a native application (SEP-837). */
@@ -1383,7 +1486,7 @@ static kamak_status register_client(oc *c, oc_bind *b, oc_reg **out)
     }
     long status = 0;
     kamak_json_doc *doc = NULL;
-    st = fetch_json(c, b->as.register_ep, body, "application/json", NULL, &status, &doc);
+    st = fetch_json(c, b->as.register_ep, body, "application/json", NULL, &status, NULL, &doc);
     kamak__free(c->alloc, body);
     if (st == KAMAK_OK && doc == NULL) {
         say(c, "%s: registration failed (HTTP %ld)", b->as.register_ep, status);
@@ -1393,20 +1496,28 @@ static kamak_status register_client(oc *c, oc_bind *b, oc_reg **out)
         const kamak_json *root = kamak_json_doc_root(doc);
         kamak_str id = jstr(root, "client_id");
         kamak_str secret = jstr(root, "client_secret");
-        kamak_str m = jstr(root, "token_endpoint_auth_method");
-        char mbuf[32];
-        if (m.len != 0 && m.len < sizeof mbuf) {
-            memcpy(mbuf, m.ptr, m.len);
-            mbuf[m.len] = '\0';
-        } else {
-            memcpy(mbuf, method, strlen(method) + 1);
+        const char *m =
+            granted_method(jstr(root, "token_endpoint_auth_method"), method, secret.len != 0);
+        int64_t expires = 0; /* 0 also in the response: the secret does not expire */
+        if (kamak_json_get_int64(kamak_json_obj_get(root, KAMAK_STR("client_secret_expires_at")),
+                                 &expires) != KAMAK_OK ||
+            expires < 0 || secret.len == 0) {
+            expires = 0;
         }
         if (id.len == 0) {
             say(c, "%s: the registration has no client_id", b->as.register_ep);
             st = KAMAK_ERR_UNAUTHORIZED;
+        } else if (!credential_valid(id) || !credential_valid(secret)) {
+            say(c, "%s: the registration's client_id or client_secret is malformed",
+                b->as.register_ep);
+            st = KAMAK_ERR_UNAUTHORIZED;
+        } else if (m == NULL) {
+            say(c, "%s: no supported token endpoint authentication in the registration",
+                b->as.register_ep);
+            st = KAMAK_ERR_UNAUTHORIZED;
         } else {
-            st = add_reg(c, b->as.issuer, id, secret.len != 0 ? secret : (kamak_str){NULL, 0}, mbuf,
-                         out);
+            st = add_reg(c, OC_REG_OWN, b->as.issuer, id,
+                         secret.len != 0 ? secret : (kamak_str){NULL, 0}, m, expires, out);
         }
         if (st == KAMAK_OK && c->o.save_registration != NULL) {
             const oc_reg *r = *out;
@@ -1415,6 +1526,7 @@ static kamak_status register_client(oc *c, oc_bind *b, oc_reg **out)
             saved.client_id = r->client_id;
             saved.client_secret = r->client_secret;
             saved.token_endpoint_auth_method = r->method;
+            saved.client_secret_expires_at = r->expires;
             c->o.save_registration(c->o.user, &saved);
         }
     }
@@ -1422,23 +1534,43 @@ static kamak_status register_client(oc *c, oc_bind *b, oc_reg **out)
     return st;
 }
 
+/*
+ * The identity to use at @p b's issuer without registering: a registration
+ * that has not expired, or a Client ID Metadata Document. *out NULL: none.
+ */
+static kamak_status known_client(oc *c, oc_bind *b, oc_reg **out)
+{
+    *out = find_reg(c, b->as.issuer);
+    if (*out != NULL && (*out)->expires != 0 && (*out)->expires <= (int64_t)time(NULL)) {
+        say(c, "%s: the client secret registered there has expired", b->as.issuer);
+        drop_reg(c, *out);
+        *out = NULL;
+    }
+    if (*out != NULL || !b->as.cimd_supported || c->client_metadata_url == NULL) {
+        return KAMAK_OK;
+    }
+    kamak_status st =
+        add_reg(c, OC_REG_OWN, b->as.issuer, kamak_str_from_cstr(c->client_metadata_url),
+                (kamak_str){NULL, 0}, "none", 0, out);
+    trim_regs(c);
+    return st;
+}
+
 /* Pre-registration, then a Client ID Metadata Document, then registration. */
 static kamak_status client_for(oc *c, oc_bind *b, oc_reg **out)
 {
-    *out = find_reg(c, b->as.issuer);
+    KAMAK__TRY(known_client(c, b, out));
     if (*out != NULL) {
         return KAMAK_OK;
-    }
-    if (b->as.cimd_supported && c->client_metadata_url != NULL) {
-        return add_reg(c, b->as.issuer, kamak_str_from_cstr(c->client_metadata_url),
-                       (kamak_str){NULL, 0}, "none", out);
     }
     if (!c->o.no_dynamic_registration && b->as.register_ep != NULL) {
         kamak__deprecated(c->o.on_deprecation, c->o.user, &c->deprecations,
                           KAMAK_DEPRECATION_DYNAMIC_CLIENT_REGISTRATION,
                           "registering dynamically: no Client ID Metadata Document to use with "
                           "this authorization server (client_metadata_url)");
-        return register_client(c, b, out);
+        kamak_status st = register_client(c, b, out);
+        trim_regs(c);
+        return st;
     }
     say(c,
         "%s: no client credentials for this authorization server, and it offers no way to "
@@ -1474,6 +1606,8 @@ static int64_t expiry(const kamak_json *root)
  * Sends the token request in @p form, with the client's authentication, and
  * keeps the token. KAMAK_ERR_UNAUTHORIZED: refused (an RFC 6749 §5.2 error
  * response, or no usable token); KAMAK_ERR_IO: no answer, or an unusable one.
+ * @p r may be gone afterwards: a registration the server no longer knows is
+ * dropped if the client can register again.
  */
 static kamak_status token_request(oc *c, oc_bind *b, const oc_reg *r, kamak__buf *form,
                                   bool new_grant)
@@ -1514,16 +1648,22 @@ static kamak_status token_request(oc *c, oc_bind *b, const oc_reg *r, kamak__buf
         return KAMAK_ERR_NO_MEMORY;
     }
     long status = 0;
+    bool invalid_client = false;
     kamak_json_doc *doc = NULL;
     kamak_status st =
         fetch_json(c, b->as.token, buf_str(form).ptr, "application/x-www-form-urlencoded",
-                   basic.len != 0 ? basic.data : NULL, &status, &doc);
+                   basic.len != 0 ? basic.data : NULL, &status, &invalid_client, &doc);
     kamak__buf_dispose(&basic);
     if (st != KAMAK_OK) {
         return st == KAMAK_ERR_NO_MEMORY ? st : KAMAK_ERR_IO; /* fetch() said why */
     }
     if (doc == NULL) {
         say(c, "%s: token request refused (HTTP %ld)", b->as.token, status);
+        if (invalid_client && r->origin != OC_REG_CONFIGURED && b->as.register_ep != NULL &&
+            !c->o.no_dynamic_registration) {
+            say(c, "%s: the client registration is no longer valid", b->as.issuer);
+            drop_reg(c, r);
+        }
         return status == 400 || status == 401 ? KAMAK_ERR_UNAUTHORIZED : KAMAK_ERR_IO;
     }
     const kamak_json *root = kamak_json_doc_root(doc);
@@ -1572,7 +1712,8 @@ static kamak_status refresh(oc *c, oc_bind *b)
     if (st != KAMAK_OK) {
         return st;
     }
-    oc_reg *r = find_reg(c, b->issuer);
+    oc_reg *r = NULL;
+    KAMAK__TRY(known_client(c, b, &r));
     if (r == NULL) {
         say(c, "%s: no registration to refresh the token with", b->issuer);
         return KAMAK_ERR_UNAUTHORIZED;
@@ -1610,8 +1751,8 @@ static kamak_status check_redirect(oc *c, const oc_bind *b, const char *url, con
     kamak__buf_init(&error, c->alloc, 0);
     kamak__buf_init(&desc, c->alloc, 0);
     unsigned n_code = 0, n_state = 0, n_iss = 0, n_error = 0;
-    bool ok = true;
-    while (ok && q.len != 0) {
+    kamak_status decoded = KAMAK_OK;
+    while (decoded == KAMAK_OK && q.len != 0) {
         size_t amp = 0;
         while (amp < q.len && q.ptr[amp] != '&') {
             amp++;
@@ -1646,15 +1787,14 @@ static kamak_status check_redirect(oc *c, const oc_bind *b, const char *url, con
         }
         if (dst != &ignored) {
             kamak__buf_clear(dst);
-            ok = unpct(dst, value);
+            decoded = unpct(dst, value);
         }
     }
     kamak_status st = KAMAK_ERR_UNAUTHORIZED;
-    if (!ok) {
+    if (decoded == KAMAK_ERR_NO_MEMORY) {
+        st = decoded;
+    } else if (decoded != KAMAK_OK) {
         say(c, "the redirect's query is malformed");
-    } else if (n_error != 0) {
-        say(c, "authorization denied: %s%s%s", buf_str(&error).ptr, desc.len != 0 ? ": " : "",
-            buf_str(&desc).ptr);
     } else if (n_code > 1 || n_state > 1 || n_iss > 1) {
         say(c, "the redirect repeats a parameter");
     } else if (n_state != 1 || strcmp(buf_str(&got_state).ptr, state) != 0) {
@@ -1663,6 +1803,9 @@ static kamak_status check_redirect(oc *c, const oc_bind *b, const char *url, con
         say(c, "the redirect's iss %s is not the issuer %s", buf_str(&iss).ptr, b->as.issuer);
     } else if (n_iss == 0 && b->as.iss_supported) {
         say(c, "the redirect has no iss, which %s promised", b->as.issuer);
+    } else if (n_error != 0) { /* from this authorization server: its state and iss match */
+        say(c, "authorization denied: %s%s%s", buf_str(&error).ptr, desc.len != 0 ? ": " : "",
+            buf_str(&desc).ptr);
     } else if (n_code != 1 || code->len == 0) {
         say(c, "the redirect has no code");
     } else {
@@ -2002,10 +2145,10 @@ kamak_status kamak_oauth_client_set_registration(kamak_oauth_client *c,
     KAMAK__TRY(credentials_read(registration, &k));
     const kamak_oauth_credentials *r = &k;
     oc_reg *added = NULL;
-    kamak_status st = add_reg(c, r->issuer, kamak_str_from_cstr(r->client_id),
+    kamak_status st = add_reg(c, OC_REG_RESTORED, r->issuer, kamak_str_from_cstr(r->client_id),
                               r->client_secret != NULL ? kamak_str_from_cstr(r->client_secret)
                                                        : (kamak_str){NULL, 0},
-                              r->token_endpoint_auth_method, &added);
+                              r->token_endpoint_auth_method, r->client_secret_expires_at, &added);
     if (st != KAMAK_OK) {
         return st;
     }
@@ -2106,10 +2249,10 @@ kamak_status kamak_oauth_client_create(const kamak_oauth_client_options *options
         (void)credentials_read(o.credentials[i], &copy); /* checked above */
         const kamak_oauth_credentials *k = &copy;
         oc_reg *r = NULL;
-        st = add_reg(c, k->issuer, kamak_str_from_cstr(k->client_id),
+        st = add_reg(c, OC_REG_CONFIGURED, k->issuer, kamak_str_from_cstr(k->client_id),
                      k->client_secret != NULL ? kamak_str_from_cstr(k->client_secret)
                                               : (kamak_str){NULL, 0},
-                     k->token_endpoint_auth_method, &r);
+                     k->token_endpoint_auth_method, k->client_secret_expires_at, &r);
     }
     if (st != KAMAK_OK) {
         kamak_oauth_client_destroy(c);

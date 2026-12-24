@@ -580,6 +580,9 @@ kamak_status kamak_json_partial_append(kamak_json_partial *p, const char *bytes,
     }
     if (st != KAMAK_OK) {
         p->failed = st == KAMAK_ERR_LIMIT_EXCEEDED ? st : KAMAK_ERR_NO_MEMORY;
+        if (p->text.data != NULL) { /* the text stays NUL-terminated, a new buffer too */
+            p->text.data[p->text.len] = '\0';
+        }
         return p->failed;
     }
     size_t base = p->text.len;

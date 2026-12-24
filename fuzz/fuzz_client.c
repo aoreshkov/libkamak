@@ -10,7 +10,8 @@
  *   s        start a tools/call with header parameters
  * The first byte selects HTTP (bit 0) or stdio behaviour, a legacy-only
  * client (bit 1, straight to initialize) or the default dual-era one (which
- * probes with server/discover), and structuredContent validation (bit 2).
+ * probes with server/discover), structuredContent validation (bit 2), and
+ * following tasks (bit 3: polls, input requests and the listen stream).
  * Three requests start before the script runs: tools/list, tools/call and
  * subscriptions/listen.
  * Invariants: a finished request has a result exactly when it succeeded or
@@ -136,6 +137,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     }
     g_validating = (data[0] & 4) != 0;
     o.validate_structured_content = g_validating;
+    o.tasks = (data[0] & 8) != 0;
     kamak_client *c = NULL;
     if (kamak_client_create(&o, &tr, &c) != KAMAK_OK) {
         return 0;

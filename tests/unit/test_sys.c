@@ -26,13 +26,49 @@ UTEST(sys, timed_wait_times_out)
     uint64_t start = kamak__mono_ms();
     uint64_t now = start;
     /* Spurious wake-ups are allowed: wait until 50 ms have passed. */
+    int waits = 0;
     while (now - start < 50) {
+        waits++;
         kamak__cond_timedwait(&cv, &mu, (uint32_t)(50 - (now - start)));
         now = kamak__mono_ms();
     }
     kamak__mutex_unlock(&mu);
     EXPECT_GE(now - start, (uint64_t)50);
     EXPECT_LT(now - start, (uint64_t)5000);
+    EXPECT_LE(waits, 20); /* it waits, rather than return at once */
     kamak__cond_dispose(&cv);
     kamak__mutex_dispose(&mu);
 }
+
+#if !defined(_WIN32) && !defined(__APPLE__)
+#  include <pthread.h>
+#  include <signal.h>
+
+UTEST(sys, a_sigpipe_between_block_and_restore_is_taken)
+{
+    kamak__sigpipe sp;
+    kamak__os_sigpipe_block(&sp);
+    EXPECT_FALSE(sp.blocked);
+    EXPECT_EQ(0, pthread_kill(pthread_self(), SIGPIPE)); /* as a write to a closed socket does */
+    kamak__os_sigpipe_restore(&sp);                      /* would end the process otherwise */
+    sigset_t set;
+    ASSERT_EQ(0, pthread_sigmask(SIG_BLOCK, NULL, &set));
+    EXPECT_EQ(0, sigismember(&set, SIGPIPE));
+
+    /* An application that blocks it, with one pending: both stay as they were. */
+    sigset_t one;
+    sigemptyset(&one);
+    sigaddset(&one, SIGPIPE);
+    ASSERT_EQ(0, pthread_sigmask(SIG_BLOCK, &one, &set));
+    EXPECT_EQ(0, pthread_kill(pthread_self(), SIGPIPE));
+    kamak__os_sigpipe_block(&sp);
+    EXPECT_TRUE(sp.blocked && sp.pending);
+    kamak__os_sigpipe_restore(&sp);
+    sigset_t pending;
+    ASSERT_EQ(0, sigpending(&pending));
+    EXPECT_EQ(1, sigismember(&pending, SIGPIPE));
+    int sig = 0;
+    EXPECT_EQ(0, sigwait(&one, &sig));
+    ASSERT_EQ(0, pthread_sigmask(SIG_SETMASK, &set, NULL));
+}
+#endif

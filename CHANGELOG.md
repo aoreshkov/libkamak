@@ -22,6 +22,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
   results that do not match their schema.
 - A vcpkg port and a Conan recipe in `packaging/`, to be used from a clone; see
   [PACKAGING.md](docs/PACKAGING.md#vcpkg-and-conan).
+- `kamak_oauth_credentials.client_secret_expires_at`: when a dynamically registered client secret
+  expires, reported to `save_registration` and given back with it.
 
 ### Changed
 
@@ -35,7 +37,101 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
 - A malformed response (such as a `result` that is not an object) now ends the client request it
   answers with `KAMAK_ERR_PROTOCOL`, as documented. The request stayed in flight until its timeout,
   or forever without one.
-- `kamak_call_progress()` no longer keeps the memory of each message until the call ends.
+- `kamak_call_progress()`, `kamak_call_log()` and `kamak_call_log_text()` no longer keep the memory
+  of each message until the call ends, and a value passed to `kamak_call_log()` stays usable.
+- URI templates: `{.var}` matches values that contain dots, a non-ASCII literal matches the
+  percent-encoded form that RFC 6570 expansion produces, the prefix modifier counts characters
+  rather than percent-encoded bytes and applies to `{?var:n}` and `{&var:n}` too, and the matching
+  budget covers the search for query names.
+- JSON: attaching a builder value that is already part of a tree now fails with
+  `KAMAK_ERR_INVALID_ARGUMENT` instead of corrupting the tree, `kamak_json_error.offset` is set for
+  invalid UTF-8, duplicate keys and limits, and the search for duplicate keys no longer depends on
+  the platform's `qsort()`.
+- JSON Schema: `multipleOf` goes by the decimal values (`0.3` is a multiple of `0.1`), and keywords
+  that were ignored on request no longer make `not`, `oneOf`, `if` or `contains` reject a value.
+  `max_steps` counts comparisons with `enum` and `const` and the work for `uniqueItems`, a report no
+  longer serializes the whole value, a schema may have at most 32768 subschemas, and compiling many
+  anchors is no longer quadratic. Compile errors keep the place when the quoted name is long.
+- `kamak_arena_create()` with a cap at or below the block size made an arena that refused every
+  allocation.
+- An SSE event with exactly the maximum size is accepted.
+- Servers answer every request when memory runs out, with its id wherever the id could be read, and
+  `kamak_stdio_serve()` reports a server that was not started instead of ignoring the input.
+- Cancelling the same request of a session from two threads at once could end it twice.
+- Over HTTP, custom notifications need the same matching headers as requests. A `Mcp-Param-*`
+  header without a value in the body is refused, and one is required for an integer written as
+  `42.0` but not for an integer beyond 2^53, which clients cannot mirror.
+- The protocol version of a request is checked before its method, a server with only session-based
+  revisions answers stateless requests with `-32601`, and a batch gets no answer for what is not a
+  request.
+- Sessions of earlier revisions no longer see an `outputSchema` or `structuredContent` that is not
+  an object, which those revisions do not allow.
+- A handler that went on without a capability after `kamak_call_require()` failed had its result
+  replaced by the error.
+- Subscriptions are limited to 1024 for each connection, and the URIs a session watches to 1 MiB.
+  A subscription whose acknowledgement could not be sent for lack of memory gets an error, and
+  `kamak_server_notify_list_changed()` and `kamak_server_notify_resource_updated()` report
+  `KAMAK_ERR_NO_MEMORY`.
+- Tasks: `tasks/update` with more `inputResponses` than the server can have asked for is refused,
+  answers are copied and `now_ms_fn` is called without a lock held, and keys with a NUL character
+  are told apart.
+- HTTP server: responses to HEAD have no body and those with status 204 no `Content-Length`,
+  several `Accept` lines count as one list, the answer to a request that cannot be parsed is no
+  longer lost to a connection reset, and pipelined requests are not copied over and over.
+- HTTP sessions: a session or a disconnected stream could be ended too early by a race with its
+  use, and a resume could in theory be given the stream of another principal.
+- Stream resumption (`sse_replay_bytes`): a deferred request and the session's GET stream can be
+  resumed from the start, resuming a cancelled request ends the response, `end` runs also if
+  `start` fails, and the number of disconnected streams is limited.
+- HTTP client: cancelling a request from the `authorize` callback of its own authorization no longer
+  uses freed memory. An `http` URL on a loopback host is reached directly, not through the proxy of
+  the environment (`http_proxy`); `configure` can still set one.
+- HTTP client sessions: a session id of any length is kept, and a late 404 for an earlier session,
+  or for a notification, no longer ends the current one.
+- HTTP client streams: a server may have the client poll for a response as often as it needs, a
+  session stream that ends at once is not reopened in a tight loop, one that cannot be started is
+  tried again, a stream left open after its response is closed, and answers the server does not
+  acknowledge are limited to 64 at once and 30 s.
+- OAuth client: a restored refresh token is used also when the client is identified by its metadata
+  document, and a metadata request that fails for a moment no longer asks the user to authorize. A
+  registration whose secret expired, or that the server no longer knows, is replaced; one that is
+  unusable or malformed is refused before the user is asked; and at most 16 of those made for
+  servers no longer in use are kept. An error in the redirect counts only with the right `state`
+  and `iss`, `KAMAK_ERR_NO_MEMORY` is reported as such, and `http` requests to a loopback host do
+  not use the environment's proxy.
+- Client requests: `on_warning` may cancel or free the request it is about, a starter that refuses
+  its arguments sets the request to NULL, running out of memory is not reported as
+  `KAMAK_ERR_INVALID_ARGUMENT`, and a response with an id that is not the client's ends nothing.
+- Client sessions: an answer to a request from an expired session is no longer sent into the new
+  one, at most `max_input_requests` requests from the server wait for the application at once, and
+  an empty answer is refused.
+- Input requests that need a capability the client did not declare (URL mode, sampling with tools)
+  no longer reach the application.
+- The client's memory of listed tools stays bounded, and a new first page of `tools/list` has the
+  other pages fetched again, so that the checks of their tools are not lost.
+- Followed tasks: each input request is asked for once, polls are at least 100 ms apart, and a
+  `tasks/cancel` that gets no answer ends.
+- The errors `-32020` and `-32021` no longer make a client fall back to `initialize`.
+- stdio client: waiting for a second request from a callback finds an answer that was read already
+  (it could wait for ever), and long lines and queues are no longer scanned or moved over and over.
+  On Windows, a callback that polls no longer leaves two reads in one buffer, and a program name
+  that ends in a dot or a space is refused, as it could hide a batch file. On macOS, a program path
+  relative to `cwd` works.
+- In-memory transport: a callback may wait for a request whose answer is queued, nothing arrives
+  for a cancelled request, and a response lost for lack of memory is reported.
+- `kamak_oauth_open_browser()` could run an `xdg-open` in the current directory when `PATH` has an
+  empty entry, and the loopback helper refused every redirect on port 80.
+- Resource servers refuse URLs with an invalid port in their configuration, and `operation_scopes`
+  gets a name only for tools, prompts and resources, as documented.
+- Documentation: the headers say how long an allocator, a removed handler's `user`, a server with
+  connections and sessions, and a server whose requests just ended must stay alive. The deployment
+  guide covers the authorization metadata path, `GET` and `DELETE`, and routing of sessions, and
+  several samples in the guide are corrected, among them one that made every resource publicly
+  cacheable.
+- Examples: `http_client` works with servers of earlier revisions again, and `http_server` refuses
+  unknown or incomplete options rather than start without authorization.
+- HTTP client and `kamak_http_agent`: a connection closed by the server cannot raise SIGPIPE, and
+  sockets above `FD_SETSIZE` no longer stall an external event loop with libcurl before 8.11.
 
 ## [0.2.0] - 2026-12-15
 

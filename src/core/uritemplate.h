@@ -4,13 +4,15 @@
  * against the template to recover variable values.
  *
  * Supported: every operator (none, +, #, ., /, ;, ?, &), comma-separated
- * variable lists and the prefix modifier (":n", enforced as a maximum length).
+ * variable lists and the prefix modifier (":n", enforced as a maximum length
+ * in Unicode characters).
  * The explode modifier ("*") is rejected with KAMAK_ERR_UNSUPPORTED.
  *
  * Matching rules (expansion is ambiguous in general, so matching picks one
  * reading): the defined variables of an expression must be a leading subset of
  * its list; values consist of the characters the operator leaves unencoded;
  * "?"/"&" parameters may appear in any order but must all be template variables.
+ * In a literal, a non-ASCII byte and its "%XX" are the same.
  * Backtracking is bounded, so adversarial URIs cannot cause blow-ups.
  * Freestanding-clean.
  */

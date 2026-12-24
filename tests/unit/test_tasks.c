@@ -105,7 +105,7 @@ static kamak_status dispatch(kamak_server *srv, capture *c, const char *json)
 static kamak_status task_req(kamak_server *srv, capture *c, const char *method, const char *id,
                              const char *extra, const char *principal, bool plain)
 {
-    char req[1024];
+    char req[8192];
     (void)snprintf(req, sizeof req,
                    "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"%s\",\"params\":{%s,"
                    "\"taskId\":\"%s\"%s}}",
@@ -1212,7 +1212,7 @@ UTEST(client_tasks, follows_a_task_to_its_result)
 {
     g_now = 1785240000000ull;
     kamak_task_options to = KAMAK_TASK_OPTIONS_INIT;
-    to.poll_interval_ms = 50;
+    to.poll_interval_ms = 100;
     kamak_server *srv = task_server(&to);
     ASSERT_TRUE(srv != NULL);
     ctl pend = {M_PEND, NULL, KAMAK_OK, 0, {0}};
@@ -1241,21 +1241,21 @@ UTEST(client_tasks, follows_a_task_to_its_result)
 
     /* Polled at the suggested interval; a new status message is reported. */
     ASSERT_EQ(KAMAK_OK, kamak_call_set_task_message(pend.call, KAMAK_STR("halfway")));
-    g_now += 49;
+    g_now += 99;
     pump(c);
     EXPECT_EQ(1, log.calls);
     g_now += 1;
     pump(c);
     EXPECT_EQ(2, log.calls);
     EXPECT_STREQ("halfway", log.message);
-    g_now += 50;
+    g_now += 100;
     pump(c);
     EXPECT_EQ(2, log.calls); /* unchanged: not reported again */
     EXPECT_FALSE(kamak_client_request_done(rq));
 
     ASSERT_EQ(KAMAK_OK, kamak_call_add_text(pend.call, KAMAK_STR("done")));
     kamak_call_complete(pend.call, KAMAK_OK);
-    g_now += 50;
+    g_now += 100;
     pump(c);
     ASSERT_TRUE(kamak_client_request_done(rq));
     EXPECT_EQ(KAMAK_OK, kamak_client_request_status(rq));
@@ -1318,7 +1318,7 @@ UTEST(client_tasks, follows_notifications)
     for (int http = 0; http < 2; http++) {
         g_now = 1785240000000ull;
         kamak_task_options to = KAMAK_TASK_OPTIONS_INIT;
-        to.poll_interval_ms = 50;
+        to.poll_interval_ms = 100;
         kamak_server *srv = task_server(&to);
         ASSERT_TRUE(srv != NULL);
         ctl pend = {M_PEND, NULL, KAMAK_OK, 0, {0}};
@@ -1343,7 +1343,7 @@ UTEST(client_tasks, follows_notifications)
         EXPECT_EQ(2, log.calls);
         EXPECT_STREQ("halfway", log.message);
         /* Nothing changed, so nothing is reported. */
-        g_now += 50;
+        g_now += 100;
         pump(c);
         EXPECT_EQ(2, log.calls);
         /* The server ends the subscription: polls at the suggested interval again. */
@@ -1352,7 +1352,7 @@ UTEST(client_tasks, follows_notifications)
         ASSERT_EQ(KAMAK_OK, kamak_call_set_task_message(pend.call, KAMAK_STR("later")));
         pump(c);
         EXPECT_EQ(2, log.calls);
-        g_now += 50;
+        g_now += 100;
         pump(c);
         EXPECT_EQ(3, log.calls);
         EXPECT_STREQ("later", log.message);
@@ -1360,7 +1360,7 @@ UTEST(client_tasks, follows_notifications)
         /* Completion: found by the next poll. */
         ASSERT_EQ(KAMAK_OK, kamak_call_add_text(pend.call, KAMAK_STR("done")));
         kamak_call_complete(pend.call, KAMAK_OK);
-        g_now += 50;
+        g_now += 100;
         pump(c);
         ASSERT_TRUE(kamak_client_request_done(rq));
         EXPECT_EQ(KAMAK_OK, kamak_client_request_status(rq));
@@ -1503,7 +1503,7 @@ UTEST(client_tasks, giving_up_cancels_the_task)
 {
     g_now = 1785240000000ull;
     kamak_task_options to = KAMAK_TASK_OPTIONS_INIT;
-    to.poll_interval_ms = 50;
+    to.poll_interval_ms = 100;
     kamak_server *srv = task_server(&to);
     ASSERT_TRUE(srv != NULL);
     ctl pend = {M_PEND, NULL, KAMAK_OK, 0, {0}};
@@ -1537,7 +1537,7 @@ UTEST(client_tasks, giving_up_cancels_the_task)
         } else {
             /* Cancelled on the server: the request ends cancelled. */
             kamak_server_cancel_tasks(srv);
-            g_now += 50;
+            g_now += 100;
             pump(c);
             EXPECT_EQ(KAMAK_ERR_CANCELLED, kamak_client_request_status(rq));
             kamak_client_request_free(rq);
@@ -1793,6 +1793,12 @@ UTEST(tasks, oom_sweep)
                                    id);
                     kamak_status ls = dispatch(srv, &sub, listen);
                     EXPECT_TRUE(ls == KAMAK_OK || ls == KAMAK_PENDING || ls == KAMAK_ERR_NO_MEMORY);
+                    /* Open means acknowledged; otherwise there is an error. */
+                    if (ls != KAMAK_ERR_NO_MEMORY) {
+                        ASSERT_GE(sub.count, (size_t)1);
+                        EXPECT_TRUE(strstr(sub.msgs[0], ls == KAMAK_PENDING ? "acknowledged"
+                                                                            : "-32603") != NULL);
+                    }
                     taken += task_req(srv, &c, "tasks/update", id,
                                       ",\"inputResponses\":{\"a\":{\"v\":\"A\"}}", NULL,
                                       false) == KAMAK_OK;
@@ -1830,4 +1836,115 @@ UTEST(tasks, oom_sweep)
         EXPECT_EQ(0, ta.live);
     }
     EXPECT_TRUE(completed);
+}
+
+/* Asks twice for a key with a NUL in it, which once hid the first request from the second. */
+static kamak_status h_nul_key(kamak_call *call, void *user)
+{
+    static const char key[] = "k\0x";
+    (void)user;
+    if (kamak_call_task_id(call).len == 0 && kamak_call_create_task(call) != KAMAK_OK) {
+        return KAMAK_ERR_INTERNAL;
+    }
+    if (kamak_call_round(call) == 2) {
+        const kamak_json *r = kamak_call_input_response(call, (kamak_str){key, 3});
+        return kamak_call_add_text(call, r != NULL ? KAMAK_STR("got it") : KAMAK_STR("lost it"));
+    }
+    kamak_json_builder *b = kamak_call_builder(call);
+    kamak_json_mut *schema = kamak_json_mut_object(b);
+    kamak_status st = kamak_json_mut_obj_put(b, schema, KAMAK_STR("type"),
+                                             kamak_json_mut_string(b, KAMAK_STR("object")));
+    if (st == KAMAK_OK) {
+        st = kamak_call_request_elicitation(call, (kamak_str){key, 3}, KAMAK_STR("?"), schema);
+    }
+    return st == KAMAK_OK ? KAMAK_INPUT_REQUIRED : st;
+}
+
+UTEST(tasks, keys_may_hold_a_nul)
+{
+    kamak_server *srv = task_server(NULL);
+    ASSERT_TRUE(srv != NULL);
+    ASSERT_EQ(KAMAK_OK, add(srv, "nul", KAMAK_TASK_OPTIONAL, h_nul_key, NULL));
+    ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
+    capture c = {0};
+    char id[33];
+    ASSERT_EQ(KAMAK_OK, dispatch(srv, &c, CALL_TASKS("nul")));
+    ASSERT_TRUE(last_task_id(&c, id));
+    static const char first[] = ",\"inputResponses\":{\"k\\u0000x\":{}}";
+    ASSERT_EQ(KAMAK_OK, task_req(srv, &c, "tasks/update", id, first, NULL, false));
+    ASSERT_EQ(KAMAK_OK, task_req(srv, &c, "tasks/get", id, NULL, NULL, false));
+    EXPECT_TRUE(has(&c, "\"k\\u0000x-2\":{"));
+    /* A late answer to the first request is none to the second. */
+    ASSERT_EQ(KAMAK_OK, task_req(srv, &c, "tasks/update", id, first, NULL, false));
+    ASSERT_EQ(KAMAK_OK, task_req(srv, &c, "tasks/get", id, NULL, NULL, false));
+    EXPECT_TRUE(has(&c, "\"status\":\"input_required\""));
+    ASSERT_EQ(KAMAK_OK, task_req(srv, &c, "tasks/update", id,
+                                 ",\"inputResponses\":{\"k\\u0000x-2\":{}}", NULL, false));
+    ASSERT_EQ(KAMAK_OK, task_req(srv, &c, "tasks/get", id, NULL, NULL, false));
+    EXPECT_TRUE(has(&c, "\"text\":\"got it\""));
+    cap_reset(&c);
+    kamak_server_destroy(srv);
+}
+
+UTEST(tasks, an_update_has_a_sensible_size)
+{
+    kamak_server *srv = task_server(NULL);
+    ASSERT_TRUE(srv != NULL);
+    ctl two = {M_ASK_TWO, NULL, KAMAK_OK, 0, {0}};
+    ASSERT_EQ(KAMAK_OK, add(srv, "two", KAMAK_TASK_OPTIONAL, h_ctl, &two));
+    ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
+    capture c = {0};
+    char id[33];
+    ASSERT_EQ(KAMAK_OK, dispatch(srv, &c, CALL_TASKS("two")));
+    ASSERT_TRUE(last_task_id(&c, id));
+    /* 16 requests per round and 8 rounds: 128 answers, however often they are repeated. */
+    for (int n = 128; n <= 129; n++) {
+        char extra[4096];
+        size_t len = (size_t)snprintf(extra, sizeof extra, ",\"inputResponses\":{\"a\":{}");
+        for (int i = 1; i < n && len < sizeof extra; i++) {
+            len += (size_t)snprintf(extra + len, sizeof extra - len, ",\"u%d\":{}", i);
+        }
+        ASSERT_LT(len, sizeof extra);
+        (void)snprintf(extra + len, sizeof extra - len, "}");
+        ASSERT_EQ(KAMAK_OK, task_req(srv, &c, "tasks/update", id, extra, NULL, false));
+        EXPECT_TRUE(has(&c, n == 128 ? "\"result\":" : "too many inputResponses"));
+    }
+    cap_reset(&c);
+    kamak_server_destroy(srv);
+}
+
+/* A clock of the application may use the library as well. */
+static kamak_server *g_clock_server;
+static uint64_t counting_now(void *user)
+{
+    (void)user;
+    kamak_server *srv = g_clock_server;
+    if (srv != NULL) {
+        g_clock_server = NULL; /* once */
+        (void)kamak_server_task_count(srv);
+        g_clock_server = srv;
+    }
+    return g_now;
+}
+
+UTEST(tasks, the_clock_runs_without_locks)
+{
+    kamak_server_options o = KAMAK_SERVER_OPTIONS_INIT;
+    o.info.name = KAMAK_STR("t");
+    o.info.version = KAMAK_STR("1");
+    o.now_ms_fn = counting_now;
+    kamak_task_options to = KAMAK_TASK_OPTIONS_INIT;
+    o.tasks = &to;
+    kamak_server *srv = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_server_create(&o, &srv));
+    ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
+    g_clock_server = srv;
+    EXPECT_EQ((size_t)0, kamak_server_task_count(srv));
+    capture c = {0};
+    ASSERT_EQ(KAMAK_OK, task_req(srv, &c, "tasks/get", "00000000000000000000000000000000", NULL,
+                                 NULL, false));
+    kamak_server_cancel_tasks(srv);
+    g_clock_server = NULL;
+    cap_reset(&c);
+    kamak_server_destroy(srv);
 }

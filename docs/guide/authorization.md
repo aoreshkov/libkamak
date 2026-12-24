@@ -15,7 +15,8 @@ its environment or configuration.
 
 Set `kamak_http_options.auth`. Every request must then carry
 `Authorization: Bearer <token>`, and libkamak answers the ones that do not
-(with `401` and a challenge that tells the client where to authorize). It
+(with `401` and a challenge that tells the client where to authorize, or
+`400` if there is an `Authorization` header of another form). It
 also serves the Protected Resource Metadata document (RFC 9728) at
 `/.well-known/oauth-protected-resource/mcp`.
 
@@ -211,7 +212,9 @@ authorization server in this order:
    authorization servers without metadata document support.
    `no_dynamic_registration` turns it off. A registration is reported through
    `save_registration`; give it back next time with
-   `kamak_oauth_client_set_registration()`, or the client registers again.
+   `kamak_oauth_client_set_registration()`, or the client registers again. It
+   also registers again when the client secret has expired or the authorization
+   server no longer knows the client.
 
 ### Keeping tokens across runs
 
@@ -235,7 +238,8 @@ static void save_tokens(void *user, const kamak_oauth_tokens *t)
 
 /* On the next start, with the strings read back from storage. */
 static kamak_status restore_tokens(kamak_oauth_client *oc, const char *server_url, const char *resource,
-                                 const char *issuer, const char *access, const char *refresh)
+                                 const char *issuer, const char *access, const char *refresh,
+                                 const char *scope, int64_t expires_at)
 {
     kamak_oauth_tokens t = KAMAK_OAUTH_TOKENS_INIT;
     t.server_url = server_url; /* exactly as given to the transport */
@@ -243,6 +247,8 @@ static kamak_status restore_tokens(kamak_oauth_client *oc, const char *server_ur
     t.issuer = issuer;
     t.access_token = access;
     t.refresh_token = refresh;
+    t.scope = scope; /* what was granted: asked for again when a request needs more */
+    t.expires_at = expires_at;
     return kamak_oauth_client_set_tokens(oc, &t); /* copied */
 }
 ```

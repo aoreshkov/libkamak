@@ -61,4 +61,7 @@ KAMAK__HIDDEN kamak_status kamak__oauth_take_metadata(kamak_oauth_client *oc,
 /* Whether bearer tokens may be sent to @p url: https, or http on a loopback host. */
 KAMAK__HIDDEN bool kamak__oauth_url_secure(const char *url);
 
+/* True for an http URL that is secure only because its host is a loopback one. */
+KAMAK__HIDDEN bool kamak__oauth_url_cleartext_loopback(const char *url);
+
 #endif /* KAMAK_OAUTH_INTERNAL_H */

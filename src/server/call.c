@@ -107,15 +107,118 @@ kamak_status kamak__call_next_round(kamak_call *c, bool with_responses)
     return KAMAK_OK;
 }
 
-void kamak__send_and_free(const kamak_sink *sink, kamak_json_builder *b, kamak_json_mut *msg,
-                          unsigned flags, const kamak_allocator *alloc)
+/* What a sink's status means to whoever sends a message that may get lost: a client that is gone
+   is no error, a message dropped for want of memory is one. */
+static kamak_status sent_status(kamak_status st)
+{
+    return st == KAMAK_ERR_NO_MEMORY ? st : KAMAK_OK;
+}
+
+static kamak_status message_text(const kamak_json_builder *b, const kamak_json_mut *msg,
+                                 const kamak_allocator *alloc, char **text, size_t *len)
+{
+    KAMAK__TRY(kamak_json_builder_status(b));
+    return msg != NULL ? kamak_json_mut_write(b, msg, alloc, text, len) : KAMAK_ERR_INTERNAL;
+}
+
+kamak_status kamak__send_message(const kamak_sink *sink, const kamak_json_builder *b,
+                                 const kamak_json_mut *msg, const kamak_allocator *alloc)
 {
     char *text = NULL;
     size_t len = 0;
-    if (msg != NULL && kamak_json_mut_write(b, msg, alloc, &text, &len) == KAMAK_OK) {
-        (void)sink->send(sink->ctx, (kamak_str){text, len}, flags);
-        kamak_free(alloc, text);
+    KAMAK__TRY(message_text(b, msg, alloc, &text, &len));
+    kamak_status st = sent_status(sink->send(sink->ctx, (kamak_str){text, len}, 0));
+    kamak_free(alloc, text);
+    return st;
+}
+
+/* Appends a request id as JSON. False if it does not fit. */
+static bool id_text(const kamak_json *id, char *out, size_t cap, size_t *at)
+{
+    size_t n = kamak__json_num_text(id, out + *at, cap - *at);
+    if (n != 0) {
+        *at += n;
+        return true;
     }
+    kamak_str s;
+    if (kamak_json_get_string(id, &s) != KAMAK_OK || s.len > (cap - *at) / 6 - 1) {
+        return false; /* a character takes up to six bytes, the quotes two */
+    }
+    static const char hex[] = "0123456789abcdef";
+    static const char escape[4] = {'\\', 'u', '0', '0'};
+    size_t k = *at;
+    out[k++] = '"';
+    for (size_t i = 0; i < s.len; i++) {
+        unsigned char c = (unsigned char)s.ptr[i];
+        if (c < 0x20) {
+            memcpy(out + k, escape, sizeof escape);
+            out[k + 4] = hex[c >> 4];
+            out[k + 5] = hex[c & 15];
+            k += 6;
+        } else {
+            if (c == '"' || c == '\\') {
+                out[k++] = '\\';
+            }
+            out[k++] = (char)c;
+        }
+    }
+    out[k++] = '"';
+    *at = k;
+    return true;
+}
+
+void kamak__send_internal_error(const kamak_sink *sink, const kamak_json *id,
+                                const kamak_allocator *alloc)
+{
+    static const char head[] = "{\"jsonrpc\":\"2.0\"";
+    static const char id_key[] = ",\"id\":";
+    static const char tail[] = ",\"error\":{\"code\":-32603,\"message\":\"Internal error\"}}";
+    char buf[1024];
+    size_t at = sizeof head - 1;
+    memcpy(buf, head, at);
+    if (id != NULL) {
+        memcpy(buf + at, id_key, sizeof id_key - 1);
+        size_t end = at + sizeof id_key - 1;
+        if (id_text(id, buf, sizeof buf - sizeof tail, &end)) {
+            at = end;
+        } else {
+            /* A very long id. If memory is short too, the error goes out without it. */
+            kamak_json_builder *b = NULL;
+            char *text = NULL;
+            size_t len = 0;
+            kamak_status st = kamak_json_builder_create(alloc, &b);
+            if (st == KAMAK_OK) {
+                st = message_text(b,
+                                  kamak__rpc_error(b, id, KAMAK_RPC_INTERNAL_ERROR,
+                                                   KAMAK_STR("Internal error"), NULL),
+                                  alloc, &text, &len);
+            }
+            if (st == KAMAK_OK) {
+                (void)sink->send(sink->ctx, (kamak_str){text, len}, KAMAK_SINK_FINAL);
+                kamak_free(alloc, text);
+            }
+            kamak_json_builder_free(b);
+            if (st == KAMAK_OK) {
+                return;
+            }
+        }
+    }
+    memcpy(buf + at, tail, sizeof tail - 1);
+    (void)sink->send(sink->ctx, (kamak_str){buf, at + sizeof tail - 1}, KAMAK_SINK_FINAL);
+}
+
+void kamak__send_response(const kamak_sink *sink, const kamak_json_builder *b,
+                          const kamak_json_mut *msg, const kamak_json *id, unsigned flags,
+                          const kamak_allocator *alloc)
+{
+    char *text = NULL;
+    size_t len = 0;
+    if (message_text(b, msg, alloc, &text, &len) != KAMAK_OK) {
+        kamak__send_internal_error(sink, id, alloc);
+        return;
+    }
+    (void)sink->send(sink->ctx, (kamak_str){text, len}, KAMAK_SINK_FINAL | flags);
+    kamak_free(alloc, text);
 }
 
 static bool call_live(const kamak_call *call)
@@ -254,7 +357,9 @@ static kamak_status build_complete(kamak_call *call, kamak_json_mut **out)
         }
         KAMAK__TRY(
             kamak_json_mut_obj_put(b, res, KAMAK_STR("content"), lazy_array(b, &call->content)));
-        if (call->structured != NULL) {
+        /* Session-based revisions allow an object only; the text above carries the others. */
+        if (call->structured != NULL &&
+            (!call->legacy || kamak_json_mut_type_of(call->structured) == KAMAK_JSON_OBJECT)) {
             KAMAK__TRY(
                 kamak_json_mut_obj_put(b, res, KAMAK_STR("structuredContent"), call->structured));
         }
@@ -366,7 +471,8 @@ static kamak_json_mut *build_response(kamak_call *call, kamak_status status, uns
         return kamak__rpc_error(b, call->id, call->err_code,
                                 (kamak_str){call->err_msg.data, call->err_msg.len}, call->err_data);
     }
-    if (call->missing_caps != NULL) {
+    /* A handler may check for a capability, do without it and succeed. */
+    if (call->missing_caps != NULL && status != KAMAK_OK) {
         kamak_json_mut *data = missing_data(call);
         if (data == NULL) {
             return NULL;
@@ -399,7 +505,7 @@ kamak_status kamak__call_outcome(kamak_call *call, kamak_status status, char **t
     kamak_json_builder *b = call->b;
     kamak_json_mut *obj = NULL;
     *failed = true;
-    if (call->has_error || call->missing_caps != NULL) {
+    if (call->has_error || (call->missing_caps != NULL && status != KAMAK_OK)) {
         int64_t code = call->err_code;
         kamak_str message = {call->err_msg.data, call->err_msg.len};
         kamak_json_mut *data = call->err_data;
@@ -434,22 +540,11 @@ void kamak__call_finish(kamak_call *call, kamak_status status)
     }
     const kamak_allocator *alloc = call->srv->alloc;
     if (kamak__atomic_load(&call->cancelled) == 0 && call->kind != KAMAK_CALL_NOTIFICATION) {
-        unsigned flags = KAMAK_SINK_FINAL;
-        kamak_json_mut *msg = build_response(call, status, &flags);
-        if (msg == NULL || kamak_json_builder_status(call->b) != KAMAK_OK) {
-            /* Assembly failed (out of memory, or invalid values from the handler):
-               answer with a fresh builder so the client is never left waiting. */
-            kamak_json_builder *fb = NULL;
-            if (kamak_json_builder_create(alloc, &fb) == KAMAK_OK) {
-                kamak__send_and_free(&call->sink, fb,
-                                     kamak__rpc_error(fb, call->id, KAMAK_RPC_INTERNAL_ERROR,
-                                                      KAMAK_STR("Internal error"), NULL),
-                                     KAMAK_SINK_FINAL, alloc);
-                kamak_json_builder_free(fb);
-            }
-        } else {
-            kamak__send_and_free(&call->sink, call->b, msg, flags, alloc);
-        }
+        /* Whatever goes wrong here (out of memory, invalid values from the handler), an answer
+           goes out: the client must not be left waiting. */
+        unsigned flags = 0;
+        const kamak_json_mut *msg = build_response(call, status, &flags);
+        kamak__send_response(&call->sink, call->b, msg, call->id, flags, alloc);
     }
     if (call->conn != NULL) {
         kamak__conn_remove(call->conn, call);
@@ -663,11 +758,8 @@ static kamak_status send_notification(const kamak_call *call, kamak_json_builder
                                       kamak_status st, kamak_str method, kamak_json_mut *params)
 {
     if (st == KAMAK_OK) {
-        kamak_json_mut *msg = kamak__rpc_notification(b, method, params);
-        st = kamak_json_builder_status(b);
-        if (st == KAMAK_OK) {
-            kamak__send_and_free(&call->sink, b, msg, 0, call->srv->alloc);
-        }
+        const kamak_json_mut *msg = kamak__rpc_notification(b, method, params);
+        st = kamak__send_message(&call->sink, b, msg, call->srv->alloc);
     }
     kamak_json_builder_free(b);
     return st;
@@ -751,6 +843,18 @@ bool kamak_call_log_enabled(const kamak_call *call, kamak_log_level level)
            (int)level >= call->log_threshold && (int)level <= KAMAK_LOG_EMERGENCY;
 }
 
+/* The members of a log notification before its data. */
+static kamak_status put_log_head(kamak_json_builder *b, kamak_json_mut *params,
+                                 kamak_log_level level, kamak_str logger)
+{
+    KAMAK__TRY(kamak_json_mut_obj_put(
+        b, params, KAMAK_STR("level"),
+        kamak_json_mut_string(b, kamak_str_from_cstr(kamak_log_level_name(level)))));
+    return logger.len == 0 ? KAMAK_OK
+                           : kamak_json_mut_obj_put(b, params, KAMAK_STR("logger"),
+                                                    kamak_json_mut_string(b, logger));
+}
+
 kamak_status kamak_call_log(kamak_call *call, kamak_log_level level, kamak_str logger,
                             kamak_json_mut *data)
 {
@@ -761,20 +865,49 @@ kamak_status kamak_call_log(kamak_call *call, kamak_log_level level, kamak_str l
     if (!kamak_call_log_enabled(call, level) || !call_live(call)) {
         return KAMAK_OK;
     }
-    kamak_json_builder *b = call->b;
-    kamak_json_mut *params = kamak_json_mut_object(b);
-    KAMAK__TRY(kamak_json_mut_obj_put(
-        b, params, KAMAK_STR("level"),
-        kamak_json_mut_string(b, kamak_str_from_cstr(kamak_log_level_name(level)))));
-    if (logger.len != 0) {
-        KAMAK__TRY(kamak_json_mut_obj_put(b, params, KAMAK_STR("logger"),
-                                          kamak_json_mut_string(b, logger)));
+    /* The data belongs to the call's builder. Its text is put into a message built apart, so that
+       logging does not grow the call, and the handler can use the value again. */
+    const kamak_allocator *alloc = call->srv->alloc;
+    char *text = NULL;
+    size_t len = 0;
+    KAMAK__TRY(message_text(call->b, data, alloc, &text, &len));
+    kamak_json_builder *b = NULL;
+    char *frame = NULL;
+    size_t frame_len = 0;
+    kamak_status st = kamak_json_builder_create(alloc, &b);
+    if (st == KAMAK_OK) {
+        kamak_json_mut *params = kamak_json_mut_object(b);
+        st = put_log_head(b, params, level, logger);
+        if (st == KAMAK_OK) {
+            st = message_text(
+                b, kamak__rpc_notification(b, KAMAK_STR(KAMAK_NOTIFICATION_MESSAGE), params), alloc,
+                &frame, &frame_len);
+        }
+        kamak_json_builder_free(b);
     }
-    KAMAK__TRY(kamak_json_mut_obj_put(b, params, KAMAK_STR("data"), data));
-    kamak_json_mut *msg = kamak__rpc_notification(b, KAMAK_STR(KAMAK_NOTIFICATION_MESSAGE), params);
-    KAMAK__TRY(kamak_json_builder_status(b));
-    kamak__send_and_free(&call->sink, b, msg, 0, call->srv->alloc);
-    return KAMAK_OK;
+    if (st == KAMAK_OK) {
+        static const char member[] = ",\"data\":";
+        size_t head = frame_len - 2; /* up to the "}}" that ends the message */
+        kamak__buf msg;
+        kamak__buf_init(&msg, alloc, 0);
+        st = kamak__buf_append(&msg, frame, head);
+        if (st == KAMAK_OK) {
+            st = kamak__buf_append(&msg, member, sizeof member - 1);
+        }
+        if (st == KAMAK_OK) {
+            st = kamak__buf_append(&msg, text, len);
+        }
+        if (st == KAMAK_OK) {
+            st = kamak__buf_append(&msg, "}}", 2);
+        }
+        if (st == KAMAK_OK) {
+            st = sent_status(call->sink.send(call->sink.ctx, (kamak_str){msg.data, msg.len}, 0));
+        }
+        kamak__buf_dispose(&msg);
+    }
+    kamak_free(alloc, frame);
+    kamak_free(alloc, text);
+    return st;
 }
 
 kamak_status kamak_call_log_text(kamak_call *call, kamak_log_level level, kamak_str logger,
@@ -786,7 +919,20 @@ kamak_status kamak_call_log_text(kamak_call *call, kamak_log_level level, kamak_
     if (!kamak_call_log_enabled(call, level)) {
         return KAMAK_OK;
     }
-    return kamak_call_log(call, level, logger, kamak_json_mut_string(call->b, text));
+    if (kamak_log_level_name(level) == NULL || !kamak_utf8_valid(logger)) {
+        return KAMAK_ERR_INVALID_ARGUMENT;
+    }
+    if (!call_live(call)) {
+        return KAMAK_OK;
+    }
+    kamak_json_builder *b = NULL;
+    KAMAK__TRY(kamak_json_builder_create(call->srv->alloc, &b));
+    kamak_json_mut *params = kamak_json_mut_object(b);
+    kamak_status st = put_log_head(b, params, level, logger);
+    if (st == KAMAK_OK) {
+        st = kamak_json_mut_obj_put(b, params, KAMAK_STR("data"), kamak_json_mut_string(b, text));
+    }
+    return send_notification(call, b, st, KAMAK_STR(KAMAK_NOTIFICATION_MESSAGE), params);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -802,7 +948,8 @@ kamak_status kamak_call_add_content(kamak_call *call, kamak_json_mut *block)
 {
     KAMAK__TRY(need_kind(call, KAMAK_CALL_TOOL));
     if (kamak_json_mut_type_of(block) != KAMAK_JSON_OBJECT) {
-        return block == NULL ? kamak_json_builder_status(call->b) : KAMAK_ERR_TYPE_MISMATCH;
+        kamak_status st = block == NULL ? kamak_json_builder_status(call->b) : KAMAK_OK;
+        return st != KAMAK_OK ? st : KAMAK_ERR_TYPE_MISMATCH;
     }
     return kamak_json_mut_arr_push(call->b, lazy_array(call->b, &call->content), block);
 }

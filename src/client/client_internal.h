@@ -18,6 +18,14 @@ typedef struct kamak__ctool {
     struct kamak__ctool *next;
 } kamak__ctool;
 
+/* The tools of one page of the list, replaced when the page is fetched again. */
+typedef struct kamak__cpage {
+    kamak_arena *arena; /* holds this and all but the schemas */
+    kamak_str cursor;   /* empty: the first page */
+    kamak__ctool *tools;
+    struct kamak__cpage *next;
+} kamak__cpage;
+
 /* One cached result. */
 typedef struct kamak__centry {
     char *key; /* method '\n' params */
@@ -94,12 +102,12 @@ struct kamak_client_request {
     kamak_str name;             /* Mcp-Name source, or empty */
     kamak_client_request_options o;
     kamak__rq_kind kind;
-    bool probe;             /* decides the era (the engine's probe or the application's discover) */
-    bool legacy;            /* the round on the wire was sent in the legacy era */
-    bool release;           /* queued and about to be sent or failed */
-    unsigned reinits;       /* new sessions after a 404 */
-    int64_t progress_token; /* 0: none */
+    bool probe;       /* decides the era (the engine's probe or the application's discover) */
+    bool legacy;      /* the round on the wire was sent in the legacy era */
+    bool release;     /* queued and about to be sent or failed */
+    unsigned reinits; /* new sessions after a 404 */
     kamak__rq_state state;
+    int64_t progress_token; /* 0: none */
     uint64_t exchange;
     int64_t id;
     unsigned rounds;
@@ -122,9 +130,10 @@ struct kamak_client_request {
     size_t inputs_pending;
     kamak_json_builder *ib; /* collects the answers */
     kamak_json_mut *answers;
-    bool asking;    /* inside the input callbacks */
-    bool task_open; /* a task not known to be terminal: cancel it when giving up */
-    kamak_str auth; /* cacheable: the authorization context the round was sent under */
+    bool asking;        /* inside the input callbacks */
+    bool task_open;     /* a task not known to be terminal: cancel it when giving up */
+    bool task_notified; /* the server agreed to notify: polls are only a fallback */
+    kamak_str auth;     /* cacheable: the authorization context the round was sent under */
     /* Tasks extension: the server turned the request into a task. */
     kamak_str task_id; /* in arena; empty: not a task */
     kamak_task_status task_status;
@@ -133,7 +142,7 @@ struct kamak_client_request {
     size_t task_message_len;
     uint64_t poll_at;             /* the next tasks/get; 0: none scheduled */
     kamak_client_request *listen; /* the engine's subscriptions/listen for the task, or NULL */
-    bool task_notified;           /* the server agreed to notify: polls are only a fallback */
+    struct kamak__asked *asked;   /* the task's input requests seen so far, in arena */
     /* Outcome. */
     kamak_status status;
     kamak_json_doc *doc;
@@ -159,6 +168,9 @@ struct kamak_client {
     kamak_str version;
     kamak_str caps;      /* clientCapabilities, JSON text */
     bool tasks_declared; /* caps declare the Tasks extension (o.tasks or extra_capabilities) */
+    bool elicit_form;    /* caps declare form mode elicitation */
+    bool elicit_url;     /* ... URL mode elicitation */
+    bool sampling_tools; /* ... tools in sampling requests */
     /* Eras. */
     kamak__era era;
     bool has_modern;
@@ -176,8 +188,8 @@ struct kamak_client {
     int64_t next_token;
     kamak_client_request *live;
     /* Tools known from tools/list (HTTP, or validate_structured_content). */
-    kamak_arena *tools_arena;
-    kamak__ctool *tools;
+    kamak__cpage *tool_pages; /* most recent first */
+    size_t tool_page_count;
     kamak_schema_options schema_opts; /* o.output_schema_options points here */
     /* Cache, most recent first. */
     kamak__centry *cache;
@@ -201,6 +213,8 @@ KAMAK__HIDDEN bool kamak__cache_method(kamak_str method);
 KAMAK__HIDDEN const kamak__centry *kamak__cache_get(kamak_client *c, kamak_str key);
 KAMAK__HIDDEN void kamak__cache_put(kamak_client *c, kamak_str key, kamak_str uri, kamak_str auth,
                                     const kamak_json *result);
+/* Drops matching entries. uri empty: whatever theirs is. */
+KAMAK__HIDDEN void kamak__cache_drop(kamak_client *c, kamak_str method, kamak_str uri);
 /* Drops matching entries, and keeps the responses of requests in flight out of the cache. */
 KAMAK__HIDDEN void kamak__cache_invalidate(kamak_client *c, kamak_str method, kamak_str uri);
 KAMAK__HIDDEN void kamak__cache_dispose(kamak_client *c);

@@ -279,6 +279,77 @@ UTEST(json, error_details)
     ASSERT_GT(strlen(err.message), (size_t)0);
 }
 
+static size_t error_offset(const char *text, const kamak_json_limits *lim, kamak_status want)
+{
+    kamak_json_error err;
+    kamak_json_doc *doc = NULL;
+    kamak_status st = kamak_json_parse(text, strlen(text), lim, NULL, &doc, &err);
+    kamak_json_doc_free(doc);
+    return st == want && err.status == want ? err.offset : SIZE_MAX;
+}
+
+UTEST(json, error_offsets)
+{
+    EXPECT_EQ((size_t)8, error_offset("[\"ok\", \"\xff\"]", NULL, KAMAK_ERR_INVALID_UTF8));
+    EXPECT_EQ((size_t)12, error_offset("[\"01234567ab\xC3\"]", NULL, KAMAK_ERR_INVALID_UTF8));
+    /* The object with the repeated name, after values of every kind. */
+    EXPECT_EQ(
+        (size_t)43,
+        error_offset("{\"a\\\"[\":[1.5e3,true , null],\"b\" : \"]\", \"c\":{\"x\":1,\"x\":2}}",
+                     NULL, KAMAK_ERR_DUPLICATE_KEY));
+    EXPECT_EQ((size_t)0, error_offset("{\"x\":1,\"x\":2}", NULL, KAMAK_ERR_DUPLICATE_KEY));
+    kamak_json_limits lim = KAMAK_JSON_LIMITS_INIT;
+    lim.max_string_bytes = 3;
+    EXPECT_EQ((size_t)8, error_offset("{\"a\": [ \"four\"]}", &lim, KAMAK_ERR_LIMIT_EXCEEDED));
+    EXPECT_EQ((size_t)8, error_offset("{\"a\":1, \"four\":1}", &lim, KAMAK_ERR_LIMIT_EXCEEDED));
+    lim.max_container_items = 2;
+    EXPECT_EQ((size_t)4, error_offset("[1, [1,2,3]]", &lim, KAMAK_ERR_LIMIT_EXCEEDED));
+}
+
+UTEST(json, duplicate_keys_among_many)
+{
+    /* More than eight members are sorted to find duplicates. */
+    char text[512];
+    size_t n = 0;
+    text[n++] = '{';
+    for (int i = 0; i < 40 && n < sizeof text; i++) {
+        n += (size_t)snprintf(text + n, sizeof text - n, "\"k%d\":%d,", (i * 7) % 40, i);
+    }
+    ASSERT_LT(n + 9, sizeof text); /* room for what follows */
+    memcpy(text + n - 1, "}", 2);
+    kamak_json_doc *doc = NULL;
+    ASSERT_EQ(KAMAK_OK, parse_lim(text, NULL, &doc));
+    kamak_json_doc_free(doc);
+    memcpy(text + n - 1, ",\"k13\":0}", 10);
+    EXPECT_EQ(KAMAK_ERR_DUPLICATE_KEY, parse_lim(text, NULL, &doc));
+}
+
+UTEST(json, a_value_is_placed_once)
+{
+    kamak_json_builder *b = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_json_builder_create(NULL, &b));
+    kamak_json_mut *arr = kamak_json_mut_array(b);
+    kamak_json_mut *x = kamak_json_mut_int64(b, 1);
+    ASSERT_EQ(KAMAK_OK, kamak_json_mut_arr_push(b, arr, x));
+    ASSERT_EQ(KAMAK_OK, kamak_json_mut_arr_push(b, arr, kamak_json_mut_int64(b, 2)));
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_json_mut_arr_push(b, arr, x));
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_json_builder_status(b));
+    kamak_json_builder_free(b);
+
+    ASSERT_EQ(KAMAK_OK, kamak_json_builder_create(NULL, &b));
+    kamak_json_mut *obj = kamak_json_mut_parse(b, KAMAK_STR("{\"a\":{\"b\":1}}"));
+    kamak_json_mut *inner = kamak_json_mut_obj_get(obj, KAMAK_STR("a"));
+    ASSERT_TRUE(inner != NULL);
+    EXPECT_EQ(KAMAK_OK, kamak_json_mut_obj_put(b, obj, KAMAK_STR("a"), inner)); /* where it is */
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_json_mut_obj_put(b, obj, KAMAK_STR("c"), inner));
+    kamak_json_builder_free(b);
+
+    ASSERT_EQ(KAMAK_OK, kamak_json_builder_create(NULL, &b));
+    arr = kamak_json_mut_array(b);
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_json_mut_arr_push(b, arr, arr));
+    kamak_json_builder_free(b);
+}
+
 UTEST(json, equal_and_write)
 {
     kamak_json_doc *a = NULL;

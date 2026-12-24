@@ -223,9 +223,14 @@ static void enable_stream_resumption(kamak_http_options *http)
 }
 ```
 
-The libkamak HTTP client resumes such streams by itself. Each session's `GET`
-stream can hold up to `sse_replay_bytes` too, so budget memory for
-`max_sessions` of them besides the open response streams.
+A client can resume a stream once it has received an id. In a session of
+2025-11-25, the `GET` stream and the response to a deferred request begin with
+an event that has an id and no data, so they can be resumed from the start.
+
+The libkamak HTTP client resumes such streams by itself. Each stream can hold up
+to `sse_replay_bytes`. At most `max_sessions` streams, 8 of one session, wait
+for their clients at once; beyond that the one that has waited longest is given
+up. Budget memory for those besides the open streams.
 
 ## Writing a server transport
 
@@ -374,6 +379,7 @@ drives the client without blocking:
 
 ```c
 #if !defined(_WIN32)
+#  include <errno.h>
 #  include <poll.h>
 
 static kamak_status run_with_poll(kamak_client *c, const bool *quit)
@@ -393,8 +399,8 @@ static kamak_status run_with_poll(kamak_client *c, const bool *quit)
                                     ((fds[i].events & KAMAK_POLL_OUT) ? POLLOUT : 0));
             pfd[i].revents = 0;
         }
-        if (poll(pfd, (nfds_t)count, timeout_ms) < 0) {
-            return KAMAK_ERR_IO;
+        if (poll(pfd, (nfds_t)count, timeout_ms) < 0 && errno != EINTR) {
+            return KAMAK_ERR_IO; /* EINTR: a signal, whose handler may have set *quit */
         }
         st = kamak_client_poll(c, 0); /* deliver what arrived; never blocks */
         if (st != KAMAK_OK) {
