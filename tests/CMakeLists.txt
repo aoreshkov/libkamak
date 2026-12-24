@@ -210,6 +210,15 @@ endforeach()
 # ---- Golden wire tests ----------------------------------------------------------
 # kamak_wire_test --server PATH --schema FILE CASES: drives a stdio server through
 # the cases in tests/wire/<version>.cases and validates everything it writes.
+
+# Windows finds a shared libkamak on the PATH: there is no rpath.
+function(kamak_test_finds_dll name)
+  if(WIN32 AND BUILD_SHARED_LIBS)
+    set_tests_properties(${name} PROPERTIES
+      ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:kamak>")
+  endif()
+endfunction()
+
 add_executable(kamak_wire_test wire/wire_test.c)
 target_link_libraries(kamak_wire_test PRIVATE kamak_test_schema kamak::kamak)
 kamak_target_warnings(kamak_wire_test)
@@ -220,6 +229,7 @@ if(TARGET hello_stdio_server)
         --schema "${PROJECT_SOURCE_DIR}/spec/${v}/schema.json"
         "${CMAKE_CURRENT_SOURCE_DIR}/wire/${v}.cases")
     set_tests_properties(wire_golden_${v} PROPERTIES TIMEOUT 300)
+    kamak_test_finds_dll(wire_golden_${v})
   endforeach()
 endif()
 
@@ -231,6 +241,7 @@ function(kamak_example_test name regex)
     COMMAND "${CMAKE_COMMAND}" "-DEXPECT=${regex}"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/support/run_example.cmake" -- ${ARGN})
   set_tests_properties(${name} PROPERTIES TIMEOUT 90)
+  kamak_test_finds_dll(${name})
 endfunction()
 
 if(TARGET stdio_client AND TARGET hello_stdio_server)
@@ -252,7 +263,7 @@ endif()
 # would write outside its scratch prefix).
 if(KAMAK_INSTALL AND NOT _kamak_sanitizing AND NOT KAMAK_ENABLE_COVERAGE AND NOT CMAKE_CROSSCOMPILING
    AND NOT IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}" AND NOT IS_ABSOLUTE "${CMAKE_INSTALL_INCLUDEDIR}"
-   AND NOT IS_ABSOLUTE "${CMAKE_INSTALL_BINDIR}")
+   AND NOT IS_ABSOLUTE "${CMAKE_INSTALL_BINDIR}" AND NOT IS_ABSOLUTE "${CMAKE_INSTALL_DATADIR}")
   set(_kamak_gnu_like OFF)
   if(KAMAK_IS_GNU_LIKE AND NOT MSVC)
     set(_kamak_gnu_like ON)
@@ -268,6 +279,8 @@ if(KAMAK_INSTALL AND NOT _kamak_sanitizing AND NOT KAMAK_ENABLE_COVERAGE AND NOT
       "-DBINDIR=${CMAKE_INSTALL_BINDIR}"
       "-DSHARED=${BUILD_SHARED_LIBS}"
       "-DGENERATOR=${CMAKE_GENERATOR}"
+      "-DGENERATOR_PLATFORM=${CMAKE_GENERATOR_PLATFORM}"
+      "-DGENERATOR_TOOLSET=${CMAKE_GENERATOR_TOOLSET}"
       "-DC_COMPILER=${CMAKE_C_COMPILER}"
       "-DGNU_LIKE=${_kamak_gnu_like}"
       "-DCONSUMER_DIR=${CMAKE_CURRENT_SOURCE_DIR}/install/consumer"

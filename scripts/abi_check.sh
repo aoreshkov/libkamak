@@ -12,8 +12,11 @@
 # before 1.0, libkamak.so.<major> from 1.0 (VERSIONING.md).
 # Builds both into build/abi/ (RelWithDebInfo, so the library has the DWARF abidiff reads),
 # prints the report and writes it to build/abi/report.txt. Exit status:
-#   0  no change, compatible changes only, or incompatible changes with a new SONAME
-#   1  incompatible changes with the same SONAME (0 with --report, which only prints the verdict)
+#   0  no change, compatible changes only, or other changes with a new SONAME
+#   1  other changes with the same SONAME (0 with --report, which only prints the verdict)
+# Compatible is what VERSIONING.md allows in a patch release: new symbols, and new members at the
+# end of a struct that begins with struct_size. abidiff itself calls only few changes incompatible
+# and leaves the rest, such as a member in the middle of a struct, to the reader; here they fail.
 #   2  usage, build or tool error
 # Needs git, cmake, a C compiler and libabigail (abidiff). Extra CMake arguments for both builds
 # can be passed in ABI_CMAKE_ARGS, e.g. -G Ninja.
@@ -96,13 +99,16 @@ lib() { # lib BUILD_DIR: the real file, not a SONAME symlink
 }
 base_ver="$(version "${SRC_BASE}")"
 
-set +e
-abidiff \
-  --headers-dir1 "${SRC_BASE}/include/kamak" --headers-dir1 "${OUT}/base/include/kamak" \
-  --headers-dir2 "${ROOT}/include/kamak" --headers-dir2 "${OUT}/head/include/kamak" \
-  "$(lib "${OUT}/base")" "$(lib "${OUT}/head")" >"${OUT}/report.txt" 2>&1
-rc=$?
-set -e
+compare() { # compare OUTPUT [OPTION...]: runs abidiff; its status goes to rc
+  local output="$1"
+  shift
+  rc=0
+  abidiff "$@" \
+    --headers-dir1 "${SRC_BASE}/include/kamak" --headers-dir1 "${OUT}/base/include/kamak" \
+    --headers-dir2 "${ROOT}/include/kamak" --headers-dir2 "${OUT}/head/include/kamak" \
+    "$(lib "${OUT}/base")" "$(lib "${OUT}/head")" >"${output}" 2>&1 || rc=$?
+}
+compare "${OUT}/report.txt"
 cat "${OUT}/report.txt"
 
 # abidiff's status is a bit field: 1 error, 2 usage, 4 ABI change, 8 incompatible change.
@@ -110,13 +116,36 @@ if ((rc & 3)); then
   echo "error: abidiff failed (status ${rc})" >&2
   exit 2
 fi
+# Compare again without what the policy allows. What is left is not known to be compatible.
+allowed=0
+if (((rc & 12) == 4)); then
+  # The structs that began with struct_size in the base: callers of that version set their size.
+  awk '/^typedef struct [a-z_0-9]+ \{/ { name = $3; next }
+       name != "" && /^ *uint32_t struct_size;/ {
+         print "[suppress_type]\n  type_kind = struct\n  name = " name \
+               "\n  has_data_member_inserted_at = end\n  has_size_change = yes\n"
+       }
+       /;/ { name = "" }' "${SRC_BASE}"/include/kamak/*.h >"${OUT}/allowed.abignore"
+  compare "${OUT}/review.txt" --no-added-syms --suppressions "${OUT}/allowed.abignore"
+  if ((rc & 3)); then
+    cat "${OUT}/review.txt" >&2
+    echo "error: abidiff failed (status ${rc})" >&2
+    exit 2
+  fi
+  if ((rc == 0)); then
+    allowed=1
+  else
+    echo "Changes that VERSIONING.md does not allow in a patch release:"
+    cat "${OUT}/review.txt"
+  fi
+fi
 base_so="$(soname "${base_ver}")"
 head_so="$(soname "${head_ver}")"
 echo "base ${base_sha:0:12} (${base_ver}, ${base_so}) -> working tree (${head_ver}, ${head_so})"
-if ((rc == 0)); then
-  echo "ABI: no change"
-elif (((rc & 8) == 0)); then
+if ((allowed)); then
   echo "ABI: compatible changes only"
+elif ((rc == 0)); then
+  echo "ABI: no change"
 elif [[ "${base_so}" != "${head_so}" ]]; then
   echo "ABI: incompatible changes, with a new SONAME"
 elif ((report)); then

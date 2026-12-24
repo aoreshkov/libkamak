@@ -11,6 +11,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 server=$1
 shift
 port=${MCP_CONFORMANCE_PORT:-3001}
+# Another server on the port would be tested instead of this one.
+if curl -s -o /dev/null --max-time 5 "http://127.0.0.1:$port/healthz"; then
+  echo "something answers on port $port already; set MCP_CONFORMANCE_PORT to a free one" >&2
+  exit 1
+fi
 "$server" --port "$port" &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
@@ -21,12 +26,16 @@ trap 'exit 143' TERM
 i=0
 until curl -fsS "http://127.0.0.1:$port/healthz" >/dev/null 2>&1; do
   i=$((i + 1))
-  if [ "$i" -gt 50 ]; then
+  if [ "$i" -gt 50 ] || ! kill -0 "$pid" 2>/dev/null; then
     echo "everything_server did not start" >&2
     exit 1
   fi
   sleep 0.1
 done
+if ! kill -0 "$pid" 2>/dev/null; then
+  echo "everything_server ended; another server answers on port $port" >&2
+  exit 1
+fi
 # Both eras against the same server: the stateless revision, then the
 # session-based one (initialize, Mcp-Session-Id).
 status=0
