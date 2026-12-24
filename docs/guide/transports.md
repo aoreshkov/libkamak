@@ -223,9 +223,14 @@ static void enable_stream_resumption(kamak_http_options *http)
 }
 ```
 
-The libkamak HTTP client resumes such streams by itself. Each session's `GET`
-stream can hold up to `sse_replay_bytes` too, so budget memory for
-`max_sessions` of them besides the open response streams.
+A client can resume a stream once it has received an id. In a session of
+2025-11-25, the `GET` stream and the response to a deferred request begin with
+an event that has an id and no data, so they can be resumed from the start.
+
+The libkamak HTTP client resumes such streams by itself. Each stream can hold up
+to `sse_replay_bytes`. At most `max_sessions` streams, 8 of one session, wait
+for their clients at once; beyond that the one that has waited longest is given
+up. Budget memory for those besides the open streams.
 
 ## Writing a server transport
 

@@ -73,6 +73,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
 - Tasks: `tasks/update` with more `inputResponses` than the server can have asked for is refused,
   answers are copied and `now_ms_fn` is called without a lock held, and keys with a NUL character
   are told apart.
+- HTTP server: responses to HEAD have no body and those with status 204 no `Content-Length`,
+  several `Accept` lines count as one list, the answer to a request that cannot be parsed is no
+  longer lost to a connection reset, and pipelined requests are not copied over and over.
+- HTTP sessions: a session or a disconnected stream could be ended too early by a race with its
+  use, and a resume could in theory be given the stream of another principal.
+- Stream resumption (`sse_replay_bytes`): a deferred request and the session's GET stream can be
+  resumed from the start, resuming a cancelled request ends the response, `end` runs also if
+  `start` fails, and the number of disconnected streams is limited.
 
 ## [0.2.0] - 2026-12-15
 

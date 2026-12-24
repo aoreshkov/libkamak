@@ -29,6 +29,8 @@
 #define KAMAK__HTTP_DEFAULT_MAX_SESSIONS ((size_t)1024)
 #define KAMAK__HTTP_DEFAULT_SESSION_IDLE_MS (30u * 60u * 1000u)
 #define KAMAK__HTTP_DEFAULT_REPLAY_MS 60000u
+/* Resumable streams of one session that may wait for their client at once. */
+#define KAMAK__HTTP_MAX_PARKED ((size_t)8)
 
 /* A stored event of a resumable response stream: its complete SSE text. */
 typedef struct hevent {
@@ -373,11 +375,15 @@ static kamak_str media_type(kamak_str v)
     return t;
 }
 
-/* Both application/json and text/event-stream acceptable (wildcards count). */
-static bool accept_ok(kamak_str accept)
+/* What the Accept header accepts (wildcards count). Its lines are one list (RFC 9110, 5.3). */
+typedef struct accepted {
+    bool present;
+    bool json;
+    bool sse;
+} accepted;
+
+static void accept_line(accepted *a, kamak_str accept)
 {
-    bool json = false;
-    bool sse = false;
     size_t i = 0;
     while (i <= accept.len) {
         size_t start = i;
@@ -386,13 +392,24 @@ static bool accept_ok(kamak_str accept)
         }
         kamak_str t = media_type((kamak_str){accept.ptr + start, i - start});
         bool all = kamak_str_eq(t, KAMAK_STR("*/*"));
-        json = json || all || kamak__http_ieq(t, KAMAK_STR("application/json")) ||
-               kamak__http_ieq(t, KAMAK_STR("application/*"));
-        sse = sse || all || kamak__http_ieq(t, KAMAK_STR("text/event-stream")) ||
-              kamak__http_ieq(t, KAMAK_STR("text/*"));
+        a->json = a->json || all || kamak__http_ieq(t, KAMAK_STR("application/json")) ||
+                  kamak__http_ieq(t, KAMAK_STR("application/*"));
+        a->sse = a->sse || all || kamak__http_ieq(t, KAMAK_STR("text/event-stream")) ||
+                 kamak__http_ieq(t, KAMAK_STR("text/*"));
         i++;
     }
-    return json && sse;
+}
+
+static accepted accept_of(const kamak_header *h, size_t hn)
+{
+    accepted a = {false, false, false};
+    for (size_t i = 0; i < hn; i++) {
+        if (kamak__http_ieq(h[i].name, KAMAK_STR("Accept"))) {
+            a.present = true;
+            accept_line(&a, h[i].value);
+        }
+    }
+    return a;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -588,15 +605,63 @@ static void streams_expire(kamak_http_endpoint *ep)
         return;
     }
     for (;;) {
-        uint64_t now = kamak__mono_ms();
         kamak_http_exchange *x = NULL;
         kamak__mutex_lock(&ep->mu);
+        uint64_t now = kamak__mono_ms(); /* under the lock: no stream was parked later */
         for (kamak_http_exchange *t = ep->streams; t != NULL; t = t->snext) {
-            if (t->parked_at != 0 && now - t->parked_at >= ep->replay_ms) {
+            if (t->parked_at != 0 && now >= t->parked_at && now - t->parked_at >= ep->replay_ms) {
                 x = t;
                 streams_unlink_locked(ep, t);
                 break;
             }
+        }
+        kamak__mutex_unlock(&ep->mu);
+        if (x == NULL) {
+            return;
+        }
+        stream_abandon(x);
+    }
+}
+
+static bool parked_before(const kamak_http_exchange *a, const kamak_http_exchange *b)
+{
+    return b == NULL || a->parked_at < b->parked_at ||
+           (a->parked_at == b->parked_at && a->stream_no < b->stream_no);
+}
+
+/*
+ * After a stream of session s lost its connection: abandons the streams that
+ * wait longest while the session has more than its share waiting, or the
+ * endpoint more than one for each session it can have. Without this a client
+ * could keep any number of requests and their events alive by disconnecting.
+ * Called without locks, and not from a callback of the engine.
+ */
+static void streams_trim(kamak_http_endpoint *ep, const kamak_session *s)
+{
+    size_t most =
+        ep->max_sessions > KAMAK__HTTP_MAX_PARKED ? ep->max_sessions : KAMAK__HTTP_MAX_PARKED;
+    for (;;) {
+        size_t own = 0;
+        size_t all = 0;
+        kamak_http_exchange *own_oldest = NULL;
+        kamak_http_exchange *oldest = NULL;
+        kamak__mutex_lock(&ep->mu);
+        for (kamak_http_exchange *t = ep->streams; t != NULL; t = t->snext) {
+            if (t->parked_at == 0) {
+                continue;
+            }
+            all++;
+            oldest = parked_before(t, oldest) ? t : oldest;
+            if (t->session == s) {
+                own++;
+                own_oldest = parked_before(t, own_oldest) ? t : own_oldest;
+            }
+        }
+        kamak_http_exchange *x = own > KAMAK__HTTP_MAX_PARKED ? own_oldest
+                                 : all > most                 ? oldest
+                                                              : NULL;
+        if (x != NULL) {
+            streams_unlink_locked(ep, x);
         }
         kamak__mutex_unlock(&ep->mu);
         if (x == NULL) {
@@ -746,6 +811,42 @@ static size_t response_headers(const kamak_http_exchange *x, bool with_session,
     return n;
 }
 
+/*
+ * Under x->mu: starts the SSE response of x. A resumable one gets its number
+ * and is listed. `prime`: nothing may follow for a while, so the client gets
+ * an event with an id and no data to resume from. Only 2025-11-25 defines
+ * those; a client of an earlier revision might take one for a message. If the
+ * client has gone before it got anything, there is nothing to resume.
+ */
+static kamak_status sse_open_locked(kamak_http_exchange *x, const kamak_header *h, size_t n,
+                                    bool resumable, bool prime)
+{
+    kamak_http_endpoint *ep = x->ep;
+    x->started = true;
+    x->sse = true;
+    x->resumable = false;
+    kamak_status st = x->res.start(x->res.ctx, 200, h, n, KAMAK_HTTP_STREAM);
+    if (st != KAMAK_OK || !resumable) {
+        return st;
+    }
+    kamak__mutex_lock(&ep->mu);
+    x->stream_no = ++ep->next_stream;
+    kamak__mutex_unlock(&ep->mu);
+    if (prime && kamak_str_eq(kamak_session_protocol_version(x->session),
+                              KAMAK_STR(KAMAK_PROTOCOL_2025_11_25))) {
+        char ev[64];
+        int k = snprintf(ev, sizeof ev, "id: %llu-0\ndata: \n\n", (unsigned long long)x->stream_no);
+        st = x->res.write(x->res.ctx, ev, k > 0 ? (size_t)k : 0);
+        if (st != KAMAK_OK) {
+            return st;
+        }
+    }
+    x->resumable = true;
+    x->target = x;
+    stream_list_locked(x, 0);
+    return KAMAK_OK;
+}
+
 static kamak_status sink_send(void *ctx, kamak_str message, unsigned flags)
 {
     kamak_http_exchange *x = ctx;
@@ -767,18 +868,9 @@ static kamak_status sink_send(void *ctx, kamak_str message, unsigned flags)
         }
     } else {
         if (!x->started) {
-            x->started = true;
-            x->sse = true;
             size_t hn =
                 response_headers(x, with_session, sse_headers, KAMAK__ARRAY_LEN(sse_headers), hv);
-            st = x->res.start(x->res.ctx, 200, hv, hn, KAMAK_HTTP_STREAM);
-            if (st == KAMAK_OK && x->resumable) {
-                x->target = x;
-                kamak__mutex_lock(&x->ep->mu);
-                x->stream_no = ++x->ep->next_stream;
-                kamak__mutex_unlock(&x->ep->mu);
-                stream_list_locked(x, 0);
-            }
+            st = sse_open_locked(x, hv, hn, x->resumable, false);
         }
         if (st == KAMAK_OK && x->resumable) {
             stream_send_locked(x, message, flags); /* kept even if the client is away */
@@ -1121,25 +1213,6 @@ static void stream_end(kamak_http_exchange *x)
     }
 }
 
-static bool sse_acceptable(kamak_str accept)
-{
-    size_t i = 0;
-    while (i <= accept.len) {
-        size_t start = i;
-        while (i < accept.len && accept.ptr[i] != ',') {
-            i++;
-        }
-        kamak_str t = media_type((kamak_str){accept.ptr + start, i - start});
-        if (kamak_str_eq(t, KAMAK_STR("*/*")) ||
-            kamak__http_ieq(t, KAMAK_STR("text/event-stream")) ||
-            kamak__http_ieq(t, KAMAK_STR("text/*"))) {
-            return true;
-        }
-        i++;
-    }
-    return false;
-}
-
 static kamak_http_exchange *exchange_new(kamak_http_endpoint *ep, const kamak_http_responder *res)
 {
     kamak_http_exchange *x = kamak__calloc(ep->alloc, 1, sizeof *x);
@@ -1257,6 +1330,7 @@ static kamak_status handle_resume(kamak_http_endpoint *ep, const kamak_header *h
         status = 400;
     } else {
         s = r->s;
+        kamak__session_ref(s); /* so that no other session gets its address meanwhile */
         r->last_used = kamak__mono_ms();
     }
     kamak__mutex_unlock(&ep->smu);
@@ -1265,7 +1339,6 @@ static kamak_status handle_resume(kamak_http_endpoint *ep, const kamak_header *h
                        0);
         return KAMAK_OK;
     }
-    /* A listed stream holds a reference to its session, so s cannot name another one. */
     kamak_http_exchange *x = NULL;
     kamak__mutex_lock(&ep->mu);
     for (kamak_http_exchange *t = ep->streams; t != NULL; t = t->snext) {
@@ -1276,6 +1349,7 @@ static kamak_status handle_resume(kamak_http_endpoint *ep, const kamak_header *h
         }
     }
     kamak__mutex_unlock(&ep->mu);
+    kamak__session_unref(s);
     kamak_http_exchange *y = x != NULL ? exchange_new(ep, res) : NULL;
     if (y == NULL) {
         if (x != NULL) {
@@ -1313,24 +1387,22 @@ static kamak_status handle_resume(kamak_http_endpoint *ep, const kamak_header *h
         x->target = NULL;
         kamak_status st = res->start(res->ctx, 200, sse_headers, KAMAK__ARRAY_LEN(sse_headers),
                                      KAMAK_HTTP_STREAM);
-        bool started = st == KAMAK_OK;
         for (hevent *e = x->ev_head; st == KAMAK_OK && e != NULL; e = e->next) {
             if (e->seq > seq) {
                 st = res->write(res->ctx, e->data, e->len);
             }
         }
-        if (st == KAMAK_OK && !x->final_stored) {
+        /* Ended without a response: the request was cancelled while the client was away. */
+        if (st == KAMAK_OK && !x->final_stored && !x->ended) {
             x->target = y;
             y->resumes = x; /* the lookup reference passes to y */
             stream_list_locked(x, 0);
             list_add(y);
             attached = true;
         } else {
-            if (started) {
-                res->end(res->ctx);
-            }
+            res->end(res->ctx);
             if (st == KAMAK_OK) {
-                x->delivered = true; /* the stored response has been replayed */
+                x->delivered = true; /* all there was has been replayed */
                 delivered = true;
             } else {
                 stream_list_locked(x, now_nonzero()); /* this connection failed too */
@@ -1349,6 +1421,8 @@ static kamak_status handle_resume(kamak_http_endpoint *ep, const kamak_header *h
     exchange_free(y);
     if (delivered && streams_remove(x)) {
         exchange_unref(x);
+    } else if (ok) {
+        streams_trim(ep, x->session);
     }
     exchange_unref(x);
     if (!ok) {
@@ -1373,8 +1447,7 @@ static kamak_status handle_get(kamak_http_endpoint *ep, const kamak_header *h, s
         respond_simple(res, 405, "Method not allowed: GET needs an Mcp-Session-Id", allow, 1);
         return KAMAK_OK;
     }
-    const kamak_header *accept = kamak__http_find(h, hn, KAMAK_STR("Accept"));
-    if (accept == NULL || !sse_acceptable(accept->value)) {
+    if (!accept_of(h, hn).sse) {
         respond_simple(res, 406, "Not Acceptable: accept text/event-stream", NULL, 0);
         return KAMAK_OK;
     }
@@ -1408,18 +1481,8 @@ static kamak_status handle_get(kamak_http_endpoint *ep, const kamak_header *h, s
         kamak__session_ref(r->s);
         /* Start before the sink is set, so that nothing is written ahead of the headers. */
         kamak__mutex_lock(&x->mu);
-        x->started = true;
-        x->sse = true;
-        kamak_status st = res->start(res->ctx, 200, sse_headers, KAMAK__ARRAY_LEN(sse_headers),
-                                     KAMAK_HTTP_STREAM);
-        if (st == KAMAK_OK && ep->replay_bytes != 0) {
-            x->resumable = true;
-            x->target = x;
-            kamak__mutex_lock(&ep->mu);
-            x->stream_no = ++ep->next_stream;
-            kamak__mutex_unlock(&ep->mu);
-            stream_list_locked(x, 0);
-        }
+        kamak_status st = sse_open_locked(x, sse_headers, KAMAK__ARRAY_LEN(sse_headers),
+                                          ep->replay_bytes != 0, true);
         kamak__mutex_unlock(&x->mu);
         if (st == KAMAK_OK) {
             kamak_sink sink = {stream_send, NULL, x};
@@ -1480,13 +1543,13 @@ static void expire_sessions(kamak_http_endpoint *ep)
     if (!ep->sessions_enabled) {
         return;
     }
-    uint64_t now = kamak__mono_ms();
     hsess *chain = NULL;
     kamak__mutex_lock(&ep->smu);
+    uint64_t now = kamak__mono_ms(); /* under the lock: no session was used later */
     hsess *r = ep->sessions;
     while (r != NULL) {
         hsess *next = r->next;
-        if (now - r->last_used >= ep->session_idle_ms && session_idle(r)) {
+        if (now >= r->last_used && now - r->last_used >= ep->session_idle_ms && session_idle(r)) {
             session_unlink_locked(ep, r);
             r->next = chain;
             chain = r;
@@ -1624,8 +1687,8 @@ static kamak_status handle(kamak_http_endpoint *ep, const kamak_http_request *re
         respond_simple(res, 415, "Unsupported Media Type: send application/json", NULL, 0);
         return KAMAK_OK;
     }
-    const kamak_header *accept = kamak__http_find(h, hn, KAMAK_STR("Accept"));
-    if (accept != NULL && !accept_ok(accept->value)) {
+    accepted accept = accept_of(h, hn);
+    if (accept.present && !(accept.json && accept.sse)) {
         respond_simple(res, 406,
                        "Not Acceptable: accept both application/json and text/event-stream", NULL,
                        0);
@@ -1689,6 +1752,14 @@ static kamak_status handle(kamak_http_endpoint *ep, const kamak_http_request *re
         session_drop(ep, session); /* not an initialize after all */
     }
     if (st == KAMAK_PENDING) {
+        kamak__mutex_lock(&x->mu);
+        if (x->resumable && !x->started && !x->ended &&
+            kamak_str_eq(kamak_session_protocol_version(session),
+                         KAMAK_STR(KAMAK_PROTOCOL_2025_11_25))) {
+            /* A handler that has not sent anything yet: resumable from now on. */
+            (void)sse_open_locked(x, sse_headers, KAMAK__ARRAY_LEN(sse_headers), true, true);
+        }
+        kamak__mutex_unlock(&x->mu);
         *out = x;
         return KAMAK_PENDING;
     }
@@ -1724,6 +1795,7 @@ static void resume_close(kamak_http_exchange *y)
             }
         }
         kamak__mutex_unlock(&x->mu);
+        streams_trim(x->ep, x->session);
         exchange_unref(x);
     }
     if (drop) {
@@ -1762,6 +1834,9 @@ void kamak_http_exchange_close(kamak_http_exchange *x)
         stream_finish(x, false);
     } else if (!x->get && !ended && !kept) {
         kamak_conn_cancel_all(x->conn); /* the client is gone */
+    }
+    if (kept) {
+        streams_trim(x->ep, x->session);
     }
     exchange_unref(x);
 }

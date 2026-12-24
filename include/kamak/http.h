@@ -91,12 +91,19 @@ typedef struct kamak_http_options {
      * and so does one of an unknown stream; resuming a stream that another
      * connection still carries ends that connection and takes the stream
      * over. 0: off (a closed stream cancels its request).
+     * A request can be resumed once its client has got an id. In a session of
+     * 2025-11-25, one that a handler defers starts its stream at once, with an
+     * event that has an id and no data; else the first message starts it.
      * Responses that are a single JSON body are not resumable.
      *
      * The session's GET stream works the same way: while its client is away,
      * the session's notifications are kept for a resume, and the stream stays
      * the session's (a GET without `Last-Event-ID` replaces it). So each
      * session can hold up to this many bytes as well.
+     *
+     * At most 8 streams of one session, and `max_sessions` of all of them (at
+     * least 8), wait for their clients at once. Beyond that the one that has
+     * waited longest is given up as after `sse_replay_timeout_ms`.
      */
     size_t sse_replay_bytes;
     /**
@@ -135,6 +142,10 @@ typedef struct kamak_http_request {
  * How the adapter answers. Callbacks may run on any thread (a deferred
  * handler finishes on its own thread) but never concurrently for one
  * exchange, and never after kamak_http_exchange_close() has returned.
+ *
+ * They run with locks of the endpoint held: they must not block for long, and
+ * must not call any `kamak_http_exchange_*` or `kamak_http_endpoint_*` function.
+ * To close the exchange from one of them, have that done after it has returned.
  */
 typedef struct kamak_http_responder {
     /**
@@ -147,7 +158,8 @@ typedef struct kamak_http_responder {
                           size_t body_len);
     /** Body bytes. */
     kamak_status (*write)(void *ctx, const void *data, size_t len);
-    /** The response is complete. Called exactly once, last. */
+    /** The response is complete. Called exactly once, last, also after `start` or `write` failed.
+     */
     void (*end)(void *ctx);
     void *ctx; /**< Passed to the three callbacks. */
 } kamak_http_responder;
@@ -157,7 +169,10 @@ typedef struct kamak_http_endpoint kamak_http_endpoint;
 /** One HTTP request in progress on an endpoint, from kamak_http_handle() until it is closed. */
 typedef struct kamak_http_exchange kamak_http_exchange;
 
-/** Creates an endpoint serving @p srv (already started). @p options may be NULL. */
+/**
+ * Creates an endpoint serving @p srv (already started), which is borrowed: destroy it only after
+ * the endpoint. @p options may be NULL.
+ */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_http_endpoint_create(kamak_server *srv,
                                                                   const kamak_http_options *options,
                                                                   kamak_http_endpoint **out);
@@ -184,7 +199,8 @@ KAMAK_NODISCARD KAMAK_API kamak_status kamak_http_handle(kamak_http_endpoint *ep
 /**
  * Releases an exchange. If its response has not ended, the client is gone:
  * the request is cancelled (or the subscription ended) and the responder is
- * not called again.
+ * not called again. Not from a callback of the responder (see
+ * ::kamak_http_responder).
  */
 KAMAK_API void kamak_http_exchange_close(kamak_http_exchange *x);
 
@@ -255,7 +271,10 @@ typedef struct kamak_http_server_options {
 /** Initializes an ::kamak_http_server_options with its defaults. */
 #define KAMAK_HTTP_SERVER_OPTIONS_INIT KAMAK_STRUCT_INIT(kamak_http_server_options)
 
-/** Binds and listens. @p options may be NULL. */
+/**
+ * Binds and listens. @p options may be NULL. @p srv is borrowed: destroy it only after the HTTP
+ * server.
+ */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_http_server_create(
     kamak_server *srv, const kamak_http_server_options *options, kamak_http_server **out);
 /** The port the server listens on. */

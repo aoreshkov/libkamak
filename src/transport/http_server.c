@@ -73,7 +73,8 @@ struct hconn {
     kamak__sock fd;
     /* Loop thread only. */
     char *in;
-    size_t in_len;
+    size_t in_off; /* consumed bytes at the front */
+    size_t in_len; /* bytes after them */
     size_t in_cap;
     enum phase phase;
     uint64_t deadline; /* ms; 0: none. PH_BUSY: only once the response is complete */
@@ -93,6 +94,7 @@ struct hconn {
     size_t out_len;
     size_t out_off;
     size_t out_cap;
+    bool head_only; /* the request is HEAD: the response has no body */
     bool started;
     bool chunked;
     bool res_ended;
@@ -244,7 +246,7 @@ static bool out_head(hconn *c, int status, const kamak_header *headers, size_t n
             c->keep_alive = false; /* HTTP/1.0: the end of the stream is the close */
             keep_alive = false;
         }
-    } else {
+    } else if (status >= 200 && status != 204) { /* RFC 9110, 8.6: not in those */
         (void)snprintf(line, sizeof line, "Content-Length: %zu\r\n", body_len);
         ok = ok && out_str(c, line);
     }
@@ -277,7 +279,9 @@ static kamak_status res_write(void *ctx, const void *data, size_t len)
     }
     kamak__mutex_lock(&c->mu);
     bool ok = !c->peer_gone && c->started && !c->res_ended;
-    if (ok && c->chunked) {
+    if (c->head_only) {
+        /* RFC 9110, 9.3.2: the client reads what follows as the next response. */
+    } else if (ok && c->chunked) {
         char hex[24];
         (void)snprintf(hex, sizeof hex, "%zx\r\n", len);
         ok = out_str(c, hex) && out_put(c, data, len) && out_str(c, "\r\n");
@@ -293,7 +297,7 @@ static void res_end(void *ctx)
 {
     hconn *c = ctx;
     kamak__mutex_lock(&c->mu);
-    if (!c->res_ended && c->chunked && !c->peer_gone) {
+    if (!c->res_ended && c->chunked && !c->head_only && !c->peer_gone) {
         (void)out_str(c, "0\r\n\r\n");
     }
     c->res_ended = true;
@@ -310,7 +314,9 @@ static void respond_now(hconn *c, int status, const char *ctype, const char *bod
     c->started = true;
     c->keep_alive = keep_alive;
     (void)out_head(c, status, &h, ctype != NULL ? 1u : 0u, len, keep_alive);
-    (void)out_put(c, body, len);
+    if (!c->head_only) {
+        (void)out_put(c, body, len);
+    }
     c->res_ended = true;
     c->worker_done = true;
     kamak__mutex_unlock(&c->mu);
@@ -402,7 +408,7 @@ static bool enqueue(kamak_http_server *hs, hconn *c, size_t len)
         kamak__free(hs->alloc, data);
         return false;
     }
-    memcpy(data, c->in, len);
+    memcpy(data, c->in + c->in_off, len);
     j->c = c;
     j->data = data;
     j->len = len;
@@ -427,6 +433,7 @@ static void conn_reset_request(hconn *c)
     c->head_seen = false;
     c->need = 0;
     c->sent_continue = false;
+    c->head_only = false;
     c->started = false;
     c->chunked = false;
     c->res_ended = false;
@@ -465,8 +472,20 @@ static void conn_free(hconn *c)
 /* Consumes `n` bytes from the front of the input buffer. */
 static void in_consume(hconn *c, size_t n)
 {
-    memmove(c->in, c->in + n, c->in_len - n);
     c->in_len -= n;
+    c->in_off = c->in_len != 0 ? c->in_off + n : 0;
+}
+
+/*
+ * True if there is room for input, or conn_read() can make some. It moves the
+ * bytes left in the buffer to the front only if at least as many have been
+ * consumed, or for the rest of a request that has begun: a client cannot make
+ * it move a full buffer for each of many small requests.
+ */
+static bool in_room(const kamak_http_server *hs, const hconn *c)
+{
+    return c->in_off + c->in_len < hs->max_in ||
+           (c->in_off != 0 && (c->phase == PH_READ || c->in_off >= c->in_len));
 }
 
 /* Tries to start the next request from buffered input. */
@@ -481,9 +500,10 @@ static void conn_parse(kamak_http_server *hs, hconn *c, uint64_t now)
         if (head == NULL) {
             respond_now(c, 503, NULL, NULL, false);
             c->phase = PH_CLOSING;
+            c->linger = true;
             return;
         }
-        kamak__http_parse r = kamak__http_parse_head(c->in, c->in_len, &lim, head);
+        kamak__http_parse r = kamak__http_parse_head(c->in + c->in_off, c->in_len, &lim, head);
         if (r == KAMAK__HTTP_NEED_MORE) {
             kamak__free(hs->alloc, head);
             if (c->deadline == 0 || c->deadline > now + hs->header_timeout) {
@@ -495,6 +515,7 @@ static void conn_parse(kamak_http_server *hs, hconn *c, uint64_t now)
             respond_now(c, head->status, "text/plain", head->reason, false);
             kamak__free(hs->alloc, head);
             c->phase = PH_CLOSING;
+            c->linger = true; /* such as the chunks of a body answered with 411 */
             return;
         }
         c->keep_alive = head->keep_alive && !kamak__atomic_load(&hs->stop);
@@ -505,6 +526,7 @@ static void conn_parse(kamak_http_server *hs, hconn *c, uint64_t now)
         bool is_health = hs->healthz && kamak_str_eq(head->path, KAMAK_STR("/healthz"));
         uint64_t body = head->has_content_length ? head->content_length : 0;
         bool get = kamak_str_eq(head->method, KAMAK_STR("GET"));
+        c->head_only = kamak_str_eq(head->method, KAMAK_STR("HEAD"));
         bool expect = head->expect_continue;
         size_t head_len = head->head_len;
         kamak__free(hs->alloc, head);
@@ -548,6 +570,7 @@ static void conn_parse(kamak_http_server *hs, hconn *c, uint64_t now)
     if (!enqueue(hs, c, need)) {
         respond_now(c, 503, NULL, NULL, false);
         c->phase = PH_CLOSING;
+        c->linger = true;
         return;
     }
     in_consume(c, need);
@@ -577,7 +600,12 @@ static bool conn_read(kamak_http_server *hs, hconn *c)
 {
     size_t limit = hs->max_in;
     for (;;) {
-        if (c->in_len == c->in_cap) {
+        if (c->in_off + c->in_len == c->in_cap && c->in_off != 0 &&
+            (c->in_off >= c->in_len || (c->in_cap >= limit && c->phase == PH_READ))) {
+            memmove(c->in, c->in + c->in_off, c->in_len); /* see in_room() */
+            c->in_off = 0;
+        }
+        if (c->in_off + c->in_len == c->in_cap) {
             if (c->in_cap >= limit) {
                 return true; /* full: stop reading until consumed */
             }
@@ -592,7 +620,8 @@ static bool conn_read(kamak_http_server *hs, hconn *c)
             c->in = p;
             c->in_cap = cap;
         }
-        long n = kamak__sock_recv(c->fd, c->in + c->in_len, c->in_cap - c->in_len);
+        size_t end = c->in_off + c->in_len;
+        long n = kamak__sock_recv(c->fd, c->in + end, c->in_cap - end);
         if (n > 0) {
             c->in_len += (size_t)n;
             continue;
@@ -1153,7 +1182,7 @@ kamak_status kamak_http_server_run(kamak_http_server *hs)
             hconn *c = hs->conns[i];
             short ev = 0;
             if (!c->read_closed && !c->peer_gone &&
-                (c->lingering || (c->phase != PH_CLOSING && c->in_len < hs->max_in))) {
+                (c->lingering || (c->phase != PH_CLOSING && in_room(hs, c)))) {
                 ev |= POLLIN;
             }
             if (conn_has_output(c)) {
