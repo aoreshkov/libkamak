@@ -15,9 +15,11 @@
 #  endif
 #  include <windows.h>
 #else
+#  include <errno.h>
 #  include <fcntl.h>
 #  include <pthread.h>
 #  include <sys/socket.h>
+#  include <sys/wait.h>
 #  include <time.h>
 #  include <unistd.h>
 #endif
@@ -381,6 +383,20 @@ UTEST(stdio_client, arguments_reach_the_server_unchanged)
     kamak_client_destroy(c);
 }
 
+/* Launches the peer and checks that the "env" tool sees the variable of envp. */
+static void expect_environment(int *utest_result, const kamak_stdio_client_options *so)
+{
+    kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
+    ASSERT_EQ(KAMAK_OK, kamak_stdio_client_transport_create(so, &tr));
+    kamak_client *c = client_for(&tr);
+    ASSERT_TRUE(c != NULL);
+    kamak_client_request *rq = call(c, "env");
+    ASSERT_TRUE(rq != NULL);
+    EXPECT_TRUE(first_text(rq, "from the test"));
+    kamak_client_request_free(rq);
+    kamak_client_destroy(c);
+}
+
 UTEST(stdio_client, working_directory_and_environment)
 {
     /* The peer's own directory as the working directory. */
@@ -414,13 +430,17 @@ UTEST(stdio_client, working_directory_and_environment)
     kamak_stdio_client_options so = KAMAK_STDIO_CLIENT_OPTIONS_INIT;
     so.argv = argv;
     so.envp = envp;
-    so.cwd = dir;
     so.shutdown_timeout_ms = 500;
+    expect_environment(utest_result, &so);
+
+    so.cwd = dir;
     kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
     kamak_status st = kamak_stdio_client_transport_create(&so, &tr);
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__GLIBC__)
     if (st == KAMAK_ERR_UNSUPPORTED) {
-        return; /* no posix_spawn_file_actions_addchdir_np in this C library */
+        UTEST_SKIP("no posix_spawn_file_actions_addchdir_np in this C library");
     }
+#endif
     ASSERT_EQ(KAMAK_OK, st);
     kamak_client *c = client_for(&tr);
     ASSERT_TRUE(c != NULL);
@@ -436,10 +456,6 @@ UTEST(stdio_client, working_directory_and_environment)
     EXPECT_TRUE(kamak_str_eq(last_component(cwd), last_component(dir)));
     kamak_client_request_free(rq);
 
-    rq = call(c, "env");
-    ASSERT_TRUE(rq != NULL);
-    EXPECT_TRUE(first_text(rq, "from the test"));
-    kamak_client_request_free(rq);
     kamak_client_destroy(c);
 
     /* A program path relative to the working directory. */
@@ -447,15 +463,7 @@ UTEST(stdio_client, working_directory_and_environment)
     (void)snprintf(program, sizeof program, "./%s", sep + 1);
     const char *const relative[] = {program, NULL};
     so.argv = relative;
-    tr = (kamak_client_transport)KAMAK_CLIENT_TRANSPORT_INIT;
-    ASSERT_EQ(KAMAK_OK, kamak_stdio_client_transport_create(&so, &tr));
-    c = client_for(&tr);
-    ASSERT_TRUE(c != NULL);
-    rq = call(c, "env");
-    ASSERT_TRUE(rq != NULL);
-    EXPECT_TRUE(first_text(rq, "from the test"));
-    kamak_client_request_free(rq);
-    kamak_client_destroy(c);
+    expect_environment(utest_result, &so);
 }
 
 UTEST(stdio_client, server_exit_fails_requests)
@@ -481,6 +489,12 @@ UTEST(stdio_client, stubborn_server_is_terminated)
     kamak_client *c = launch(argv);
     ASSERT_TRUE(c != NULL);
     kamak_client_destroy(c);
+#if !defined(_WIN32)
+    /* It is gone, and was waited for: this process has no child left. */
+    errno = 0;
+    EXPECT_EQ(-1, waitpid(-1, NULL, WNOHANG));
+    EXPECT_EQ(ECHILD, errno);
+#endif
 }
 
 /* Creating the transport fails with want, or a request on it fails with KAMAK_ERR_IO. */

@@ -26,13 +26,16 @@ UTEST(sys, timed_wait_times_out)
     uint64_t start = kamak__mono_ms();
     uint64_t now = start;
     /* Spurious wake-ups are allowed: wait until 50 ms have passed. */
+    int waits = 0;
     while (now - start < 50) {
+        waits++;
         kamak__cond_timedwait(&cv, &mu, (uint32_t)(50 - (now - start)));
         now = kamak__mono_ms();
     }
     kamak__mutex_unlock(&mu);
     EXPECT_GE(now - start, (uint64_t)50);
     EXPECT_LT(now - start, (uint64_t)5000);
+    EXPECT_LE(waits, 20); /* it waits, rather than return at once */
     kamak__cond_dispose(&cv);
     kamak__mutex_dispose(&mu);
 }

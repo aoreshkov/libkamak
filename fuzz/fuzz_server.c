@@ -8,7 +8,9 @@
  *     JSON-RPC response or notification, or an array of responses.
  * The literal "@STATE@" in the input is replaced with a requestState sealed
  * by the server, so the fuzzer reaches the state-opening paths with genuine
- * ciphertexts (and mutated surroundings).
+ * ciphertexts (and mutated surroundings). "@TASK@" is replaced with the id
+ * of a task that waits for input, created before the message is dispatched.
+ * Each input starts without tasks: afterwards, all are cancelled and expire.
  *
  * The first byte selects the mode:
  *   'L'  a session of a session-based revision: a fixed `initialize` (with
@@ -103,17 +105,50 @@ static kamak_status h_ask(kamak_call *call, void *user)
     return s == KAMAK_OK ? KAMAK_INPUT_REQUIRED : s;
 }
 
+/* Becomes a task if the client can follow one, then asks like h_ask; "q" ends it. */
+static kamak_status h_job(kamak_call *call, void *user)
+{
+    (void)user;
+    if (kamak_call_task_id(call).len == 0) {
+        kamak_status s = kamak_call_create_task(call);
+        if (s == KAMAK_ERR_UNSUPPORTED) {
+            return kamak_call_add_text(call, KAMAK_STR("no task"));
+        }
+        if (s != KAMAK_OK) {
+            return s;
+        }
+    }
+    if (kamak_call_input_response(call, KAMAK_STR("q")) != NULL) {
+        return kamak_call_add_text(call, KAMAK_STR("done"));
+    }
+    kamak_json_builder *b = kamak_call_builder(call);
+    kamak_json_mut *schema = kamak_json_mut_parse(b, KAMAK_STR("{\"type\":\"object\"}"));
+    kamak_status s = kamak_call_request_elicitation(call, KAMAK_STR("q"), KAMAK_STR("?"), schema);
+    return s == KAMAK_OK ? KAMAK_INPUT_REQUIRED : s;
+}
+
+/* Task ids must differ from each other, and be the same for the same input. */
+static uint32_t g_random;
+
 static kamak_status fixed_random(void *user, void *buf, size_t len)
 {
     (void)user;
-    memset(buf, 0x5a, len);
+    unsigned char *p = buf;
+    for (size_t i = 0; i < len; i++) {
+        g_random = g_random * 1103515245u + 12345u;
+        p[i] = (unsigned char)(g_random >> 16);
+    }
     return KAMAK_OK;
 }
+
+#define NOW 1700000000000u
+#define TASK_TTL 3600000u
+static uint64_t g_now = NOW;
 
 static uint64_t fixed_now(void *user)
 {
     (void)user;
-    return 1700000000000u;
+    return g_now;
 }
 
 typedef struct capture {
@@ -173,6 +208,7 @@ static void cap_done(void *ctx)
 static kamak_server *g_srv;  /* stateless mode */
 static kamak_server *g_sess; /* session modes */
 static char g_state[1024];
+static char g_task[64];
 
 static void check_ended(const capture *c)
 {
@@ -223,6 +259,9 @@ static kamak_server *make_server(bool sessions)
     o.page_size = 1;
     o.random_fn = fixed_random;
     o.now_ms_fn = fixed_now;
+    kamak_task_options to = KAMAK_TASK_OPTIONS_INIT;
+    to.ttl_ms = TASK_TTL;
+    o.tasks = &to;
     if (sessions) {
         o.list_changed = KAMAK_LIST_TOOLS | KAMAK_LIST_PROMPTS | KAMAK_LIST_RESOURCES;
         o.resource_updates = true;
@@ -240,6 +279,10 @@ static kamak_server *make_server(bool sessions)
     t.name = KAMAK_STR("ask");
     t.input_schema = KAMAK_STR("");
     t.fn = h_ask;
+    CHECK(kamak_server_add_tool(srv, &t) == KAMAK_OK);
+    t.name = KAMAK_STR("job");
+    t.fn = h_job;
+    t.task_support = KAMAK_TASK_OPTIONAL;
     CHECK(kamak_server_add_tool(srv, &t) == KAMAK_OK);
     kamak_resource_def r = KAMAK_RESOURCE_DEF_INIT;
     r.uri = KAMAK_STR("x://fixed");
@@ -283,6 +326,40 @@ static kamak_server *make_server(bool sessions)
     return srv;
 }
 
+/* Copies the string after `before` in the last message c holds to out. */
+static void copy_member(const capture *c, const char *before, char *out, size_t cap)
+{
+    const char *s = strstr(c->last, before);
+    CHECK(s != NULL);
+    s += strlen(before);
+    size_t n = (size_t)(strchr(s, '"') - s);
+    CHECK(n < cap);
+    memcpy(out, s, n);
+    out[n] = '\0';
+}
+
+static void create_task(void)
+{
+    static const char job[] =
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"job\","
+        "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\","
+        "\"io.modelcontextprotocol/clientCapabilities\":{\"elicitation\":{},"
+        "\"extensions\":{\"io.modelcontextprotocol/tasks\":{}}}}}}";
+    capture c;
+    dispatch_checked(job, sizeof job - 1, &c);
+    copy_member(&c, "\"taskId\":\"", g_task, sizeof g_task);
+    free(c.last);
+}
+
+/* Ends and forgets the tasks an input created. */
+static void drop_tasks(kamak_server *srv)
+{
+    kamak_server_cancel_tasks(srv);
+    g_now = NOW + TASK_TTL;
+    CHECK(kamak_server_task_count(srv) == 0);
+    g_now = NOW;
+}
+
 static void init(void)
 {
     g_srv = make_server(false);
@@ -294,13 +371,7 @@ static void init(void)
         "\"io.modelcontextprotocol/clientCapabilities\":{\"elicitation\":{}}}}}";
     capture c;
     dispatch_checked(ask, sizeof ask - 1, &c);
-    const char *s = strstr(c.last, "\"requestState\":\"");
-    CHECK(s != NULL);
-    s += strlen("\"requestState\":\"");
-    size_t n = (size_t)(strchr(s, '"') - s);
-    CHECK(n < sizeof g_state);
-    memcpy(g_state, s, n);
-    g_state[n] = '\0';
+    copy_member(&c, "\"requestState\":\"", g_state, sizeof g_state);
     free(c.last);
 }
 
@@ -352,6 +423,12 @@ static void run_session(char *msg, size_t len, bool fixed_init)
     CHECK(kamak_server_subscription_count(g_sess) == 0);
 }
 
+static bool token_at(const uint8_t *data, size_t size, size_t i, const char *token)
+{
+    size_t n = strlen(token);
+    return n <= size - i && memcmp(data + i, token, n) == 0;
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     if (g_srv == NULL) {
@@ -365,24 +442,35 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         data++;
         size--;
     }
-    /* Expand "@STATE@" tokens. */
-    static const char token[] = "@STATE@";
-    const size_t tlen = sizeof token - 1;
-    const size_t slen = strlen(g_state);
+    /* Expand the tokens. */
+    static const struct {
+        const char *token, *value;
+    } tokens[] = {{"@STATE@", g_state}, {"@TASK@", g_task}};
+    g_random = 1;
     size_t cap = size + 1;
-    for (size_t i = 0; i + tlen <= size; i++) {
-        if (memcmp(data + i, token, tlen) == 0) {
-            cap += slen;
+    bool task = false;
+    for (size_t i = 0; i < size; i++) {
+        int t = token_at(data, size, i, tokens[0].token)   ? 0
+                : token_at(data, size, i, tokens[1].token) ? 1
+                                                           : -1;
+        if (t == 1 && !task) {
+            create_task();
+            task = true;
         }
+        cap += t >= 0 ? strlen(tokens[t].value) : 0;
     }
     char *msg = malloc(cap);
     CHECK(msg != NULL);
     size_t len = 0;
     for (size_t i = 0; i < size;) {
-        if (i + tlen <= size && memcmp(data + i, token, tlen) == 0) {
-            memcpy(msg + len, g_state, slen);
-            len += slen;
-            i += tlen;
+        int t = token_at(data, size, i, tokens[0].token)   ? 0
+                : token_at(data, size, i, tokens[1].token) ? 1
+                                                           : -1;
+        if (t >= 0) {
+            size_t n = strlen(tokens[t].value);
+            memcpy(msg + len, tokens[t].value, n);
+            len += n;
+            i += strlen(tokens[t].token);
         } else {
             msg[len++] = (char)data[i++];
         }
@@ -390,10 +478,20 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     if (mode == 'L' || mode == 'S') {
         run_session(msg, len, mode == 'L');
     } else {
+        /* Only a subscription stays open: it hears of the tasks' end, then ends too. */
         capture c;
-        dispatch_checked(msg, len, &c);
+        kamak_conn *conn = NULL;
+        CHECK(kamak_conn_create(g_srv, &conn) == KAMAK_OK);
+        kamak_status st = dispatch_on(g_srv, NULL, conn, msg, len, &c);
+        CHECK(kamak_server_subscription_count(g_srv) == (st == KAMAK_PENDING ? 1u : 0u));
+        kamak_server_cancel_tasks(g_srv);
+        kamak_conn_end_subscriptions(conn);
+        kamak_conn_destroy(conn);
+        check_ended(&c);
         free(c.last);
     }
+    drop_tasks(g_srv);
+    drop_tasks(g_sess);
     free(msg);
     return 0;
 }

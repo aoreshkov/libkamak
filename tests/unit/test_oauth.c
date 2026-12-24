@@ -914,31 +914,37 @@ UTEST(oauth, authorizes_refreshes_and_steps_up_over_loopback)
     kamak_http_server_options so = KAMAK_HTTP_SERVER_OPTIONS_INIT;
     so.workers = 2;
     kamak_http_server *hs = NULL;
-    ASSERT_EQ(KAMAK_OK, kamak_http_server_create(srv, &so, &hs));
-    uint16_t port = kamak_http_server_port(hs);
-    kamak_http_server_destroy(hs);
-
     memset(&g_as, 0, sizeof g_as);
-    g_as.listener = listen_loopback(&g_as.port);
+    g_as.listener = listen_loopback(&g_as.port); /* first: it must not get the port found below */
     ASSERT_TRUE(g_as.listener != TBAD);
     char issuer[64];
     (void)snprintf(issuer, sizeof issuer, "http://127.0.0.1:%u", (unsigned)g_as.port);
-    (void)snprintf(g_resource, sizeof g_resource, "http://127.0.0.1:%u/mcp", (unsigned)port);
     kamak_str servers[] = {kamak_str_from_cstr(issuer)};
     static const kamak_str supported[] = {KAMAK_STR_INIT("mcp:tools")};
     kamak_auth_resource_options a = KAMAK_AUTH_RESOURCE_OPTIONS_INIT;
-    a.resource = kamak_str_from_cstr(g_resource);
     a.authorization_servers = servers;
     a.authorization_server_count = 1;
     a.scopes_supported = supported;
     a.scopes_supported_count = 1;
     a.verify = verify;
     a.operation_scopes = op_scopes;
-    so.port = port;
     kamak_http_options ho = KAMAK_HTTP_OPTIONS_INIT;
     ho.auth = &a;
-    so.http = &ho;
-    ASSERT_EQ(KAMAK_OK, kamak_http_server_create(srv, &so, &hs));
+    /* Another process may take the free port before it is bound again: try some more. */
+    for (int i = 0; i < 10 && hs == NULL; i++) {
+        so.port = 0;
+        so.http = NULL;
+        ASSERT_EQ(KAMAK_OK, kamak_http_server_create(srv, &so, &hs));
+        so.port = kamak_http_server_port(hs);
+        kamak_http_server_destroy(hs);
+        hs = NULL;
+        (void)snprintf(g_resource, sizeof g_resource, "http://127.0.0.1:%u/mcp", (unsigned)so.port);
+        a.resource = kamak_str_from_cstr(g_resource);
+        so.http = &ho;
+        kamak_status made = kamak_http_server_create(srv, &so, &hs);
+        ASSERT_TRUE(made == KAMAK_OK || made == KAMAK_ERR_IO);
+    }
+    ASSERT_TRUE(hs != NULL);
     kamak__thread th, as_th;
     ASSERT_EQ(KAMAK_OK, kamak__thread_create(&th, run_server, hs));
     ASSERT_EQ(KAMAK_OK, kamak__thread_create(&as_th, serve_as, NULL));

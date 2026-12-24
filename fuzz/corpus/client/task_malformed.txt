@@ -1,0 +1,4 @@
+0{"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{},"extensions":{"io.modelcontextprotocol/tasks":{}}},"ttlMs":0,"cacheScope":"private"}}
+0{"jsonrpc":"2.0","id":3,"result":{"resultType":"task","taskId":"t1","status":"working","pollIntervalMs":"soon"}}
+t
+0{"jsonrpc":"2.0","id":6,"result":{"resultType":"complete","taskId":"t1","status":"completed","result":7}}
