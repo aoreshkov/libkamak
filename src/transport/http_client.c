@@ -355,11 +355,10 @@ static kamak_status resolve_endpoint(hc *t, kamak_str ref, char **endpoint)
               curl_url_set(u, CURLUPART_FRAGMENT, NULL, 0) == CURLUE_OK &&
               curl_url_get(u, CURLUPART_URL, &out, 0) == CURLUE_OK;
     if (ok) {
-        size_t n = strlen(out);
-        *endpoint = kamak__malloc_str(t->alloc, n);
+        size_t size = strlen(out) + 1;
+        *endpoint = kamak__malloc(t->alloc, size);
         if (*endpoint != NULL) {
-            memcpy(*endpoint, out, n);
-            (*endpoint)[n] = '\0';
+            memcpy(*endpoint, out, size);
         } else {
             st = KAMAK_ERR_NO_MEMORY;
         }
