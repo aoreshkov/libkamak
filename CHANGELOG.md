@@ -99,6 +99,19 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
   servers no longer in use are kept. An error in the redirect counts only with the right `state`
   and `iss`, `KAMAK_ERR_NO_MEMORY` is reported as such, and `http` requests to a loopback host do
   not use the environment's proxy.
+- Client requests: `on_warning` may cancel or free the request it is about, a starter that refuses
+  its arguments sets the request to NULL, running out of memory is not reported as
+  `KAMAK_ERR_INVALID_ARGUMENT`, and a response with an id that is not the client's ends nothing.
+- Client sessions: an answer to a request from an expired session is no longer sent into the new
+  one, at most `max_input_requests` requests from the server wait for the application at once, and
+  an empty answer is refused.
+- Input requests that need a capability the client did not declare (URL mode, sampling with tools)
+  no longer reach the application.
+- The client's memory of listed tools stays bounded, and a new first page of `tools/list` has the
+  other pages fetched again, so that the checks of their tools are not lost.
+- Followed tasks: each input request is asked for once, polls are at least 100 ms apart, and a
+  `tasks/cancel` that gets no answer ends.
+- The errors `-32020` and `-32021` no longer make a client fall back to `initialize`.
 - `kamak_oauth_open_browser()` could run an `xdg-open` in the current directory when `PATH` has an
   empty entry, and the loopback helper refused every redirect on port 80.
 - Resource servers refuse URLs with an invalid port in their configuration, and `operation_scopes`

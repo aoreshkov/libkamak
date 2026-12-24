@@ -48,6 +48,8 @@ typedef struct hdr_walk {
     kamak__hdr_param params[KAMAK__MAX_HDR_PARAMS];
     size_t count;
     kamak_str path[KAMAK__HDR_MAX_DEPTH];
+    kamak_str copied[KAMAK__HDR_MAX_DEPTH]; /* path in arena, shared by the parameters below it;
+                                               ptr NULL: not needed so far */
     size_t depth;
     const char *reason; /* NULL while valid */
     bool oom;
@@ -131,11 +133,14 @@ static void record_header(hdr_walk *w, const kamak_json *schema, const kamak_jso
         return;
     }
     for (size_t i = 0; i < w->depth; i++) {
-        copy[i] = kamak_arena_strdup(w->arena, w->path[i]);
-        if (copy[i].ptr == NULL) {
-            w->oom = true;
-            return;
+        if (w->copied[i].ptr == NULL) {
+            w->copied[i] = kamak_arena_strdup(w->arena, w->path[i]);
+            if (w->copied[i].ptr == NULL) {
+                w->oom = true;
+                return;
+            }
         }
+        copy[i] = w->copied[i];
     }
     hp->path = copy;
     hp->header = hcopy;
@@ -152,6 +157,7 @@ static void walk_properties(hdr_walk *w, const kamak_json *props, bool reachable
     }
     while (walking(w) && (prop = kamak_json_obj_iter_next(&pit, &name)) != NULL) {
         if (reachable && w->depth < KAMAK__HDR_MAX_DEPTH) {
+            w->copied[w->depth] = (kamak_str){NULL, 0};
             w->path[w->depth++] = name;
             walk_schema(w, prop, true, false);
             w->depth--;

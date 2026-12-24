@@ -1052,13 +1052,16 @@ UTEST(http_client, unacknowledged_answers_are_bounded)
     kamak_client *c = fake_client(f, 2000, false);
     ASSERT_TRUE(c != NULL);
     ASSERT_TRUE(ping_ok(c));
-    for (int i = 0; i < 1000 && atomic_load(&f->answers) < 64; i++) {
+    uint64_t until = kamak__os_mono_ms() + 10000;
+    while (kamak__os_mono_ms() < until && atomic_load(&f->answers) < 60) {
         EXPECT_EQ(KAMAK_OK, kamak_client_poll(c, 5));
     }
-    for (int i = 0; i < 20; i++) {
+    until = kamak__os_mono_ms() + 100;
+    while (kamak__os_mono_ms() < until) {
         EXPECT_EQ(KAMAK_OK, kamak_client_poll(c, 5));
     }
-    EXPECT_EQ(64, atomic_load(&f->answers));
+    EXPECT_GE(atomic_load(&f->answers), 60); /* other POSTs, such as initialized, count too */
+    EXPECT_LE(atomic_load(&f->answers), 64);
     EXPECT_TRUE(ping_ok(c)); /* the client still works */
     kamak_client_destroy(c);
     fake_stop(f);
@@ -1161,9 +1164,10 @@ static bool has_bytes(const char *p, size_t n, const char *what)
     return false;
 }
 
+/* An event with an id and a message; not the one a stream may begin with, which has only an id. */
 static bool has_event_id(const char *p, size_t n)
 {
-    return has_bytes(p, n, "\nid: ");
+    return has_bytes(p, n, "\nid: ") && has_bytes(p, n, "\"jsonrpc\"");
 }
 
 static int connect_upstream(uint16_t port)

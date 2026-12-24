@@ -1212,7 +1212,7 @@ UTEST(client_tasks, follows_a_task_to_its_result)
 {
     g_now = 1785240000000ull;
     kamak_task_options to = KAMAK_TASK_OPTIONS_INIT;
-    to.poll_interval_ms = 50;
+    to.poll_interval_ms = 100;
     kamak_server *srv = task_server(&to);
     ASSERT_TRUE(srv != NULL);
     ctl pend = {M_PEND, NULL, KAMAK_OK, 0, {0}};
@@ -1241,21 +1241,21 @@ UTEST(client_tasks, follows_a_task_to_its_result)
 
     /* Polled at the suggested interval; a new status message is reported. */
     ASSERT_EQ(KAMAK_OK, kamak_call_set_task_message(pend.call, KAMAK_STR("halfway")));
-    g_now += 49;
+    g_now += 99;
     pump(c);
     EXPECT_EQ(1, log.calls);
     g_now += 1;
     pump(c);
     EXPECT_EQ(2, log.calls);
     EXPECT_STREQ("halfway", log.message);
-    g_now += 50;
+    g_now += 100;
     pump(c);
     EXPECT_EQ(2, log.calls); /* unchanged: not reported again */
     EXPECT_FALSE(kamak_client_request_done(rq));
 
     ASSERT_EQ(KAMAK_OK, kamak_call_add_text(pend.call, KAMAK_STR("done")));
     kamak_call_complete(pend.call, KAMAK_OK);
-    g_now += 50;
+    g_now += 100;
     pump(c);
     ASSERT_TRUE(kamak_client_request_done(rq));
     EXPECT_EQ(KAMAK_OK, kamak_client_request_status(rq));
@@ -1318,7 +1318,7 @@ UTEST(client_tasks, follows_notifications)
     for (int http = 0; http < 2; http++) {
         g_now = 1785240000000ull;
         kamak_task_options to = KAMAK_TASK_OPTIONS_INIT;
-        to.poll_interval_ms = 50;
+        to.poll_interval_ms = 100;
         kamak_server *srv = task_server(&to);
         ASSERT_TRUE(srv != NULL);
         ctl pend = {M_PEND, NULL, KAMAK_OK, 0, {0}};
@@ -1343,7 +1343,7 @@ UTEST(client_tasks, follows_notifications)
         EXPECT_EQ(2, log.calls);
         EXPECT_STREQ("halfway", log.message);
         /* Nothing changed, so nothing is reported. */
-        g_now += 50;
+        g_now += 100;
         pump(c);
         EXPECT_EQ(2, log.calls);
         /* The server ends the subscription: polls at the suggested interval again. */
@@ -1352,7 +1352,7 @@ UTEST(client_tasks, follows_notifications)
         ASSERT_EQ(KAMAK_OK, kamak_call_set_task_message(pend.call, KAMAK_STR("later")));
         pump(c);
         EXPECT_EQ(2, log.calls);
-        g_now += 50;
+        g_now += 100;
         pump(c);
         EXPECT_EQ(3, log.calls);
         EXPECT_STREQ("later", log.message);
@@ -1360,7 +1360,7 @@ UTEST(client_tasks, follows_notifications)
         /* Completion: found by the next poll. */
         ASSERT_EQ(KAMAK_OK, kamak_call_add_text(pend.call, KAMAK_STR("done")));
         kamak_call_complete(pend.call, KAMAK_OK);
-        g_now += 50;
+        g_now += 100;
         pump(c);
         ASSERT_TRUE(kamak_client_request_done(rq));
         EXPECT_EQ(KAMAK_OK, kamak_client_request_status(rq));
@@ -1503,7 +1503,7 @@ UTEST(client_tasks, giving_up_cancels_the_task)
 {
     g_now = 1785240000000ull;
     kamak_task_options to = KAMAK_TASK_OPTIONS_INIT;
-    to.poll_interval_ms = 50;
+    to.poll_interval_ms = 100;
     kamak_server *srv = task_server(&to);
     ASSERT_TRUE(srv != NULL);
     ctl pend = {M_PEND, NULL, KAMAK_OK, 0, {0}};
@@ -1537,7 +1537,7 @@ UTEST(client_tasks, giving_up_cancels_the_task)
         } else {
             /* Cancelled on the server: the request ends cancelled. */
             kamak_server_cancel_tasks(srv);
-            g_now += 50;
+            g_now += 100;
             pump(c);
             EXPECT_EQ(KAMAK_ERR_CANCELLED, kamak_client_request_status(rq));
             kamak_client_request_free(rq);

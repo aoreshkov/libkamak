@@ -147,7 +147,7 @@ void kamak__cache_put(kamak_client *c, kamak_str key, kamak_str uri, kamak_str a
     }
 }
 
-void kamak__cache_invalidate(kamak_client *c, kamak_str method, kamak_str uri)
+void kamak__cache_drop(kamak_client *c, kamak_str method, kamak_str uri)
 {
     kamak__centry *e = c->cache;
     while (e != NULL) {
@@ -162,6 +162,11 @@ void kamak__cache_invalidate(kamak_client *c, kamak_str method, kamak_str uri)
         }
         e = next;
     }
+}
+
+void kamak__cache_invalidate(kamak_client *c, kamak_str method, kamak_str uri)
+{
+    kamak__cache_drop(c, method, uri);
     /* A response to a request already sent may show the state before the change. */
     for (kamak_client_request *rq = c->live; rq != NULL; rq = rq->next) {
         if (rq->state == KAMAK__RQ_SENT && kamak_str_eq(rq->method, method) &&

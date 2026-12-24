@@ -119,6 +119,7 @@ untrusted peer; raise them only for a known one.
 | Subscriptions per connection; watched URIs per session | fixed | 1024; 1 MiB |
 | Sessions | `kamak_http_options.max_sessions`, `session_idle_timeout_ms` | 1024, 30 min |
 | Input requests and rounds | `max_input_requests`, `max_input_rounds` (server and client) | 16, 8 |
+| Pages of `tools/list` whose tools a client remembers | fixed | 128 |
 | Sealed request state | `kamak_server_options.max_state_bytes`, `state_ttl_ms` | 16 KiB, 10 min |
 | Tasks | `kamak_task_options.max_tasks`, `max_tasks_per_principal` | 1024, none |
 
