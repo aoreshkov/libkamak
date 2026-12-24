@@ -4732,3 +4732,115 @@ UTEST(client, a_held_input_forgets_its_ended_request)
     kamak_client_destroy(c);
     script_free(&s);
 }
+
+typedef struct waits_for {
+    kamak_client_request *other;
+    kamak_status status;
+} waits_for;
+
+static void wait_for_other(kamak_client_request *rq, void *user)
+{
+    (void)rq;
+    waits_for *w = user;
+    w->status = kamak_client_wait(w->other);
+}
+
+/* Both answers are queued when the first one's callback waits for the second. */
+UTEST(client_e2e, a_nested_wait_finds_a_queued_answer)
+{
+    kamak_server *srv = e2e_server();
+    ASSERT_TRUE(srv != NULL);
+    for (int http = 0; http < 2; http++) {
+        kamak_client *c = e2e_client(srv, http != 0, NULL);
+        ASSERT_TRUE(c != NULL);
+        kamak_client_request *a = NULL;
+        ASSERT_EQ(KAMAK_OK, kamak_client_list_tools(c, KAMAK_STR(""), NULL, &a)); /* the probe */
+        EXPECT_EQ(KAMAK_OK, kamak_client_wait(a));
+        kamak_client_request_free(a);
+        waits_for w = {NULL, KAMAK_ERR_INTERNAL};
+        kamak_client_request_options ro = KAMAK_CLIENT_REQUEST_OPTIONS_INIT;
+        ro.on_done = wait_for_other;
+        ro.user = &w;
+        ro.timeout_ms = 5000;
+        ASSERT_EQ(KAMAK_OK, kamak_client_call_tool(c, KAMAK_STR("echo"), KAMAK_STR(""), &ro, &a));
+        ro.on_done = NULL;
+        ASSERT_EQ(KAMAK_OK,
+                  kamak_client_call_tool(c, KAMAK_STR("echo"), KAMAK_STR(""), &ro, &w.other));
+        EXPECT_EQ(KAMAK_OK, kamak_client_wait(a));
+        EXPECT_EQ(KAMAK_OK, w.status);
+        kamak_client_request_free(a);
+        kamak_client_request_free(w.other);
+        kamak_client_destroy(c);
+    }
+    kamak_server_destroy(srv);
+}
+
+static kamak_status h_notifies(kamak_call *call, void *user)
+{
+    (void)user;
+    kamak_status st =
+        kamak_call_log_text(call, KAMAK_LOG_INFO, KAMAK_STR("t"), KAMAK_STR("working"));
+    return st == KAMAK_OK ? kamak_call_add_text(call, KAMAK_STR("ok")) : st;
+}
+
+static int g_related;
+static int g_unrelated;
+
+static void count_unrelated(kamak_client *c, kamak_client_request *rq, kamak_str method,
+                            const kamak_json *params, void *user)
+{
+    (void)c;
+    (void)method;
+    (void)params;
+    (void)user;
+    g_related += rq != NULL;
+    g_unrelated += rq == NULL;
+}
+
+UTEST(client_e2e, nothing_arrives_for_a_cancelled_exchange)
+{
+    kamak_server_options so = KAMAK_SERVER_OPTIONS_INIT;
+    so.info.name = KAMAK_STR("srv");
+    so.info.version = KAMAK_STR("1");
+    so.logging = true;
+    kamak_server *srv = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_server_create(&so, &srv));
+    kamak_tool_def t = KAMAK_TOOL_DEF_INIT;
+    t.name = KAMAK_STR("notifies");
+    t.fn = h_notifies;
+    ASSERT_EQ(KAMAK_OK, kamak_server_add_tool(srv, &t));
+    ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
+    kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
+    ASSERT_EQ(KAMAK_OK, kamak_memory_transport_create(srv, true, &tr));
+    kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
+    o.info.name = KAMAK_STR("c");
+    o.info.version = KAMAK_STR("1");
+    o.versions = modern_only;
+    o.version_count = 1;
+    o.on_notification = count_unrelated;
+    kamak_client *c = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_client_create(&o, &tr, &c));
+    g_related = 0;
+    g_unrelated = 0;
+    kamak_client_request *rq[3] = {NULL, NULL, NULL};
+    kamak_client_request_options ro = KAMAK_CLIENT_REQUEST_OPTIONS_INIT;
+    ro.log = true;
+    ro.log_level = KAMAK_LOG_DEBUG;
+    for (int i = 0; i < 3; i++) {
+        ASSERT_EQ(KAMAK_OK,
+                  kamak_client_call_tool(c, KAMAK_STR("notifies"), KAMAK_STR(""), &ro, &rq[i]));
+    }
+    /* What the server sent for it is queued already, at the end of the queue. */
+    kamak_client_request_cancel(rq[2]);
+    EXPECT_EQ(KAMAK_OK, kamak_client_wait(rq[1]));
+    EXPECT_EQ(KAMAK_OK, kamak_client_request_status(rq[0]));
+    EXPECT_EQ(KAMAK_ERR_CANCELLED, kamak_client_request_status(rq[2]));
+    EXPECT_EQ(KAMAK_OK, kamak_client_poll(c, 0));
+    EXPECT_EQ(2, g_related);
+    EXPECT_EQ(0, g_unrelated);
+    for (int i = 0; i < 3; i++) {
+        kamak_client_request_free(rq[i]);
+    }
+    kamak_client_destroy(c);
+    kamak_server_destroy(srv);
+}

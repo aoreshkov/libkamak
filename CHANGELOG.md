@@ -112,6 +112,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
 - Followed tasks: each input request is asked for once, polls are at least 100 ms apart, and a
   `tasks/cancel` that gets no answer ends.
 - The errors `-32020` and `-32021` no longer make a client fall back to `initialize`.
+- stdio client: waiting for a second request from a callback finds an answer that was read already
+  (it could wait for ever), and long lines and queues are no longer scanned or moved over and over.
+  On Windows, a callback that polls no longer leaves two reads in one buffer, and a program name
+  that ends in a dot or a space is refused, as it could hide a batch file. On macOS, a program path
+  relative to `cwd` works.
+- In-memory transport: a callback may wait for a request whose answer is queued, nothing arrives
+  for a cancelled request, and a response lost for lack of memory is reported.
 - `kamak_oauth_open_browser()` could run an `xdg-open` in the current directory when `PATH` has an
   empty entry, and the loopback helper refused every redirect on port 80.
 - Resource servers refuse URLs with an invalid port in their configuration, and `operation_scopes`

@@ -38,6 +38,8 @@ typedef struct mem_x {
     mem_tr *t;
     uint64_t exchange;
     kamak_conn *conn; /* HTTP mode: one per exchange */
+    mem_event *end;   /* HTTP mode: reports the end of the exchange; made with it, so that
+                         running out of memory later cannot lose it */
     int status;       /* HTTP status implied by the final response */
     bool cancelled;
     bool sent;
@@ -56,6 +58,7 @@ struct mem_tr {
     kamak_conn *conn;       /* stdio mode */
     kamak_session *session; /* stdio mode */
     mem_x *xs;              /* exchanges the server has not finished */
+    bool lost;              /* stdio mode: a response was dropped, out of memory */
 };
 
 static void push(mem_tr *t, mem_event *e)
@@ -69,6 +72,16 @@ static void push(mem_tr *t, mem_event *e)
     kamak__cond_broadcast(&t->cv);
 }
 
+static void free_events(const kamak_allocator *alloc, mem_event *e)
+{
+    while (e != NULL) {
+        mem_event *next = e->next;
+        kamak__free(alloc, e->data);
+        kamak__free(alloc, e);
+        e = next;
+    }
+}
+
 static kamak_status x_send(void *ctx, kamak_str message, unsigned flags)
 {
     mem_x *x = ctx;
@@ -78,6 +91,13 @@ static kamak_status x_send(void *ctx, kamak_str message, unsigned flags)
     if (e == NULL || data == NULL) {
         kamak__free(t->alloc, e);
         kamak__free(t->alloc, data);
+        if (!t->http && (flags & KAMAK_SINK_FINAL) != 0) {
+            /* Nothing else tells the client, which would wait for ever (see m_poll). */
+            kamak__mutex_lock(&t->mu);
+            t->lost = true;
+            kamak__cond_broadcast(&t->cv);
+            kamak__mutex_unlock(&t->mu);
+        }
         return KAMAK_ERR_NO_MEMORY;
     }
     memcpy(data, message.ptr, message.len);
@@ -107,10 +127,7 @@ static void x_done(void *ctx)
 {
     mem_x *x = ctx;
     mem_tr *t = x->t;
-    mem_event *e = NULL;
-    if (t->http && x->exchange != 0) {
-        e = kamak__calloc(t->alloc, 1, sizeof *e);
-    }
+    mem_event *e = x->end;
     kamak__mutex_lock(&t->mu);
     for (mem_x **pp = &t->xs; *pp != NULL; pp = &(*pp)->next) {
         if (*pp == x) {
@@ -172,7 +189,12 @@ static kamak_status m_send(void *ctx, const kamak_client_message *msg)
     x->t = t;
     x->exchange = msg->exchange;
     x->status = 200;
-    if (t->http && kamak_conn_create(t->srv, &x->conn) != KAMAK_OK) {
+    if (t->http && msg->exchange != 0) {
+        x->end = kamak__calloc(t->alloc, 1, sizeof *x->end);
+    }
+    if ((t->http && msg->exchange != 0 && x->end == NULL) ||
+        (t->http && kamak_conn_create(t->srv, &x->conn) != KAMAK_OK)) {
+        kamak__free(t->alloc, x->end);
         kamak__free(t->alloc, x);
         return KAMAK_ERR_NO_MEMORY;
     }
@@ -209,7 +231,23 @@ static void m_cancel(void *ctx, uint64_t exchange)
             break;
         }
     }
+    /* Nothing more arrives for the exchange, not even what is queued. (In stdio mode events
+       have no exchange.) */
+    mem_event *dropped = NULL;
+    t->tail = NULL;
+    for (mem_event **pp = &t->head; *pp != NULL;) {
+        mem_event *e = *pp;
+        if (exchange != 0 && e->exchange == exchange) {
+            *pp = e->next;
+            e->next = dropped;
+            dropped = e;
+        } else {
+            t->tail = e;
+            pp = &e->next;
+        }
+    }
     kamak__mutex_unlock(&t->mu);
+    free_events(t->alloc, dropped);
     kamak_conn_destroy(conn); /* cancels the request; freed once it completes */
 }
 
@@ -217,31 +255,38 @@ static kamak_status m_poll(void *ctx, int timeout_ms)
 {
     mem_tr *t = ctx;
     kamak__mutex_lock(&t->mu);
-    if (t->head == NULL && timeout_ms != 0) {
+    if (t->head == NULL && timeout_ms != 0 && !t->lost) {
         if (timeout_ms < 0) {
-            while (t->head == NULL && t->xs != NULL) {
+            while (t->head == NULL && t->xs != NULL && !t->lost) {
                 kamak__cond_wait(&t->cv, &t->mu);
             }
         } else {
             kamak__cond_timedwait(&t->cv, &t->mu, (uint32_t)timeout_ms);
         }
     }
-    mem_event *e = t->head;
-    t->head = NULL;
-    t->tail = NULL;
-    kamak__mutex_unlock(&t->mu);
-    kamak_status st = KAMAK_OK;
-    while (e != NULL) {
-        mem_event *next = e->next;
+    kamak_status st = t->head == NULL && t->lost ? KAMAK_ERR_NO_MEMORY : KAMAK_OK;
+    /* What was queued by now, one by one: a callback may poll again, for an event further
+       back in the queue, or cancel an exchange. */
+    const mem_event *last = t->tail;
+    bool more = last != NULL;
+    while (more && t->head != NULL && st == KAMAK_OK) {
+        mem_event *e = t->head;
+        t->head = e->next;
+        if (t->head == NULL) {
+            t->tail = NULL;
+        }
+        more = e != last;
+        kamak__mutex_unlock(&t->mu);
         if (e->end) {
             kamak_client_exchange_end(t->client, e->exchange, KAMAK_OK, e->http_status);
-        } else if (st == KAMAK_OK) {
+        } else {
             st = kamak_client_deliver(t->client, e->exchange, (kamak_str){e->data, e->len});
         }
-        kamak__free(t->alloc, e->data);
-        kamak__free(t->alloc, e);
-        e = next;
+        e->next = NULL;
+        free_events(t->alloc, e);
+        kamak__mutex_lock(&t->mu);
     }
+    kamak__mutex_unlock(&t->mu);
     return st;
 }
 
@@ -277,13 +322,7 @@ static void m_destroy(void *ctx)
         }
     }
     kamak_conn_destroy(t->conn);
-    mem_event *e = t->head;
-    while (e != NULL) {
-        mem_event *next = e->next;
-        kamak__free(t->alloc, e->data);
-        kamak__free(t->alloc, e);
-        e = next;
-    }
+    free_events(t->alloc, t->head);
     kamak__cond_dispose(&t->cv);
     kamak__mutex_dispose(&t->mu);
     kamak__free(t->alloc, t);

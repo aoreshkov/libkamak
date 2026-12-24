@@ -441,6 +441,21 @@ UTEST(stdio_client, working_directory_and_environment)
     EXPECT_TRUE(first_text(rq, "from the test"));
     kamak_client_request_free(rq);
     kamak_client_destroy(c);
+
+    /* A program path relative to the working directory. */
+    char program[sizeof peer + 2];
+    (void)snprintf(program, sizeof program, "./%s", sep + 1);
+    const char *const relative[] = {program, NULL};
+    so.argv = relative;
+    tr = (kamak_client_transport)KAMAK_CLIENT_TRANSPORT_INIT;
+    ASSERT_EQ(KAMAK_OK, kamak_stdio_client_transport_create(&so, &tr));
+    c = client_for(&tr);
+    ASSERT_TRUE(c != NULL);
+    rq = call(c, "env");
+    ASSERT_TRUE(rq != NULL);
+    EXPECT_TRUE(first_text(rq, "from the test"));
+    kamak_client_request_free(rq);
+    kamak_client_destroy(c);
 }
 
 UTEST(stdio_client, server_exit_fails_requests)
@@ -517,6 +532,13 @@ UTEST(stdio_client, windows_refuses_batch_files_and_descriptors)
     kamak_stdio_client_options so = KAMAK_STDIO_CLIENT_OPTIONS_INIT;
     so.argv = argv;
     kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
+    EXPECT_EQ(KAMAK_ERR_UNSUPPORTED, kamak_stdio_client_transport_create(&so, &tr));
+    /* Windows ignores a dot or a space at the end: still the batch file. */
+    static const char *const dot[] = {".\\kamak_stdio_client_test.cmd.", "a&b", NULL};
+    so.argv = dot;
+    EXPECT_EQ(KAMAK_ERR_UNSUPPORTED, kamak_stdio_client_transport_create(&so, &tr));
+    static const char *const space[] = {".\\kamak_stdio_client_test.cmd ", "a&b", NULL};
+    so.argv = space;
     EXPECT_EQ(KAMAK_ERR_UNSUPPORTED, kamak_stdio_client_transport_create(&so, &tr));
     (void)remove(script);
 
@@ -814,6 +836,78 @@ UTEST(stdio_client, line_endings_and_overlong_lines)
     kamak_client_request_free(rq);
     EXPECT_EQ(KAMAK_ERR_IO, kamak_client_poll(c, 0));
     kamak_client_destroy(c);
+    (void)close(out[0]);
+}
+
+typedef struct nested_wait {
+    kamak_client *c;
+    kamak_client_request *other;
+    kamak_status status;
+    int fds_timeout; /* what an event loop would be told inside the callback */
+} nested_wait;
+
+static void wait_for_other(kamak_client_request *rq, void *user)
+{
+    (void)rq;
+    nested_wait *n = user;
+    kamak_poll_fd fds[4];
+    size_t count = 0;
+    if (kamak_client_poll_fds(n->c, fds, 4, &count, &n->fds_timeout) != KAMAK_OK) {
+        n->fds_timeout = -2;
+    }
+    n->status = kamak_client_wait(n->other);
+}
+
+/* The answer to B is read together with A's; A's callback waits for B, and nothing more comes. */
+UTEST(stdio_client, a_nested_wait_finds_what_was_read_already)
+{
+    int in[2];
+    int out[2];
+    ASSERT_EQ(0, pipe(in));
+    ASSERT_EQ(0, pipe(out));
+    kamak_stdio_client_options so = KAMAK_STDIO_CLIENT_OPTIONS_INIT;
+    so.read_fd = in[0];
+    so.write_fd = out[1];
+    kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
+    ASSERT_EQ(KAMAK_OK, kamak_stdio_client_transport_create(&so, &tr));
+    static const kamak_str modern[] = {KAMAK_STR_INIT("2026-07-28")};
+    kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
+    o.info.name = KAMAK_STR("t");
+    o.info.version = KAMAK_STR("1");
+    o.versions = modern;
+    o.version_count = 1;
+    o.request_timeout_ms = 5000;
+    nested_wait n = {NULL, NULL, KAMAK_ERR_INTERNAL, -2};
+    ASSERT_EQ(KAMAK_OK, kamak_client_create(&o, &tr, &n.c));
+    kamak_client_request_options ro = KAMAK_CLIENT_REQUEST_OPTIONS_INIT;
+    ro.on_done = wait_for_other;
+    ro.user = &n;
+    kamak_client_request *a = NULL;
+    long ids[2];
+    for (int i = 0; i < 2; i++) {
+        ASSERT_EQ(KAMAK_OK, kamak_client_call_tool(n.c, KAMAK_STR("t"), KAMAK_STR(""),
+                                                   i == 0 ? &ro : NULL, i == 0 ? &a : &n.other));
+        char sent[2048];
+        ssize_t got = read(out[0], sent, sizeof sent - 1);
+        ASSERT_GT(got, 0);
+        sent[got] = '\0';
+        const char *id = strstr(sent, "\"id\":");
+        ASSERT_TRUE(id != NULL);
+        ids[i] = strtol(id + 5, NULL, 10);
+    }
+    char lines[512];
+    (void)snprintf(lines, sizeof lines,
+                   "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":{\"content\":[]}}\n"
+                   "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":{\"content\":[]}}\n",
+                   ids[0], ids[1]);
+    ASSERT_TRUE(put(in[1], lines, strlen(lines)));
+    EXPECT_EQ(KAMAK_OK, kamak_client_wait(a));
+    EXPECT_EQ(KAMAK_OK, n.status);
+    EXPECT_EQ(0, n.fds_timeout);
+    kamak_client_request_free(a);
+    kamak_client_request_free(n.other);
+    kamak_client_destroy(n.c);
+    (void)close(in[1]);
     (void)close(out[0]);
 }
 #endif
