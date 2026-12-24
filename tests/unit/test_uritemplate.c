@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include <stdlib.h>
 #include <string.h>
 
 #include "test_alloc.h"
@@ -198,4 +199,66 @@ UTEST(uritemplate, more_compile_errors)
     EXPECT_EQ(KAMAK_ERR_LIMIT_EXCEEDED,
               kamak__uritemplate_compile(NULL, kamak_str_from_cstr(many), &t));
     EXPECT_TRUE(t == NULL);
+}
+
+UTEST(uritemplate, label_values_hold_dots)
+{
+    char out[256];
+    EXPECT_TRUE(match_str("x://f{.ext}", "x://f.tar.gz", out, sizeof out));
+    EXPECT_STREQ("ext=tar.gz;", out);
+    EXPECT_TRUE(match_str("x://f{.a,b}", "x://f.one.two", out, sizeof out));
+    EXPECT_STREQ("a=one;b=two;", out);
+    EXPECT_TRUE(match_str("x://f{.a,b}", "x://f.one.two.three", out, sizeof out));
+    EXPECT_STREQ("a=one;b=two.three;", out);
+    EXPECT_TRUE(match_str("x://f{.a}.txt", "x://f.tar.txt", out, sizeof out));
+    EXPECT_STREQ("a=tar;", out);
+}
+
+UTEST(uritemplate, non_ascii_literals_match_their_expansion)
+{
+    char out[256];
+    EXPECT_TRUE(match_str("x://caf\xC3\xA9/{id}", "x://caf%C3%A9/1", out, sizeof out));
+    EXPECT_STREQ("id=1;", out);
+    EXPECT_TRUE(match_str("x://caf\xC3\xA9/{id}", "x://caf%c3%a9/1", out, sizeof out));
+    EXPECT_TRUE(match_str("x://caf\xC3\xA9/{id}", "x://caf\xC3\xA9/1", out, sizeof out));
+    EXPECT_TRUE(match_str("x://caf%C3%A9/{id}", "x://caf\xC3\xA9/1", out, sizeof out));
+    EXPECT_FALSE(match_str("x://caf\xC3\xA9/{id}", "x://caf%C3%A8/1", out, sizeof out));
+    EXPECT_FALSE(match_str("x://caf\xC3\xA9", "x://caf%C3", out, sizeof out));
+    EXPECT_FALSE(match_str("x://caf\xC3\xA9", "x://caf%C3%A", out, sizeof out));
+}
+
+UTEST(uritemplate, prefixes_count_characters)
+{
+    char out[256];
+    EXPECT_TRUE(match_str("x://{a:3}", "x://%C3%A9%C3%A0%C3%BC", out, sizeof out));
+    EXPECT_STREQ("a=%C3%A9%C3%A0%C3%BC;", out);
+    EXPECT_FALSE(match_str("x://{a:2}", "x://%C3%A9%C3%A0%C3%BC", out, sizeof out));
+    EXPECT_TRUE(match_str("x://{a:1}{b}", "x://%C3%A9%C3%A0", out, sizeof out));
+    EXPECT_STREQ("a=%C3%A9;b=%C3%A0;", out);
+    /* Backtracking does not split a character either. */
+    EXPECT_FALSE(match_str("x://{a}%A9", "x://%C3%A9", out, sizeof out));
+    /* Query parameters have the limit too. */
+    EXPECT_TRUE(match_str("x://s{?q:3}", "x://s?q=abc", out, sizeof out));
+    EXPECT_STREQ("q=abc;", out);
+    EXPECT_FALSE(match_str("x://s{?q:3}", "x://s?q=abcd", out, sizeof out));
+    EXPECT_TRUE(match_str("x://s{?q:3}", "x://s?q=%C3%A9%C3%A0%C3%BC", out, sizeof out));
+    EXPECT_FALSE(match_str("x://s?a=1{&q:1}", "x://s?a=1&q=ab", out, sizeof out));
+}
+
+UTEST(uritemplate, a_query_after_a_reserved_value_is_not_rescanned)
+{
+    /* Every '?' starts a name that never ends. Each was scanned to the end of the URI. */
+    enum { N = 1 << 20 };
+    char *uri = malloc(N);
+    ASSERT_TRUE(uri != NULL);
+    memset(uri, '?', N);
+    memcpy(uri, "x://", 4);
+    kamak__uritemplate *t = compile("x://{+path}{?q}!");
+    ASSERT_TRUE(t != NULL);
+    kamak__uri_var vars[2];
+    int64_t start = utest_ns();
+    EXPECT_FALSE(kamak__uritemplate_match(t, (kamak_str){uri, N}, vars));
+    EXPECT_LT(utest_ns() - start, (int64_t)2000000000); /* it took about 10^10 steps */
+    kamak__uritemplate_free(t);
+    free(uri);
 }

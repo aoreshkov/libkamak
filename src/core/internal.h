@@ -213,6 +213,23 @@ typedef struct kamak__num {
 struct kamak_json;
 KAMAK__HIDDEN bool kamak__json_get_num(const struct kamak_json *v, kamak__num *out);
 
+/* Writes number @p v as kamak_json_write() does (the shortest text that reads back as the same
+ * double) to @p out. Returns its length, without a NUL; 0 if @p v is no number or does not fit
+ * in @p cap bytes. */
+enum { KAMAK__NUM_TEXT = 40 }; /* enough for any number */
+KAMAK__HIDDEN size_t kamak__json_num_text(const struct kamak_json *v, char *out, size_t cap);
+
+/* Like kamak_json_mut_obj_put(), but does not look for a member with that name: for copying the
+ * members of an object that has each name once, without a quadratic search. */
+struct kamak_json_builder;
+struct kamak_json_mut;
+KAMAK__HIDDEN kamak_status kamak__json_mut_obj_add(struct kamak_json_builder *b,
+                                                   struct kamak_json_mut *obj, kamak_str key,
+                                                   struct kamak_json_mut *value);
+
+/* The offset of the first byte that is not valid UTF-8, or SIZE_MAX if all of @p s is. */
+KAMAK__HIDDEN size_t kamak__utf8_error(kamak_str s);
+
 /* Like kamak_json_obj_iter_next(), but gives the member name as a string value of the same
  * document, so it can be passed where a value is expected. */
 struct kamak_json_iter;

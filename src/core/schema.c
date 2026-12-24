@@ -20,17 +20,19 @@
  */
 #include "kamak/schema.h"
 
-#include <float.h>
-
 #include "buf.h"
 #include "internal.h"
 #include "kamak/json.h"
+#include "sort.h"
 #include "uritemplate.h" /* kamak__pct_decode */
 
 enum {
     DEPTH_DEFAULT = 256,
     DEPTH_LIMIT = 1024,
     STEPS_DEFAULT = 1000000,
+    NODES_LIMIT = 32768,  /* subschemas in one schema: a node takes a few hundred bytes */
+    BYTES_PER_STEP = 256, /* what scanning a string costs */
+    ITEMS_PER_STEP = 64,  /* what passing over members or items costs */
     SHORT_CAP = 72,       /* values quoted in messages are cut to this many bytes */
     MSG_CAP = 320,        /* one violation message */
     SMALL_MARKS = 256,    /* bitmaps for up to this many members or items live on the stack */
@@ -246,19 +248,6 @@ static int num_cmp(const kamak__num *a, const kamak__num *b)
     return cmp_u64(a->u, b->u);
 }
 
-static double num_double(const kamak__num *n)
-{
-    switch (n->kind) {
-    case KAMAK__NUM_SINT:
-        return (double)n->i;
-    case KAMAK__NUM_UINT:
-        return (double)n->u;
-    case KAMAK__NUM_REAL:
-        break;
-    }
-    return n->d;
-}
-
 static bool real_is_integral(double d)
 {
     if (d >= 4503599627370496.0 || d <= -4503599627370496.0) { /* 2^52: no fraction bits left */
@@ -288,9 +277,90 @@ static uint64_t real_mod(double a, uint64_t m)
     return r;
 }
 
-/* @p x is a multiple of @p m (> 0). With a whole divisor below 2^64 this is exact; otherwise the
- * quotient of the two doubles must be a finite whole number. */
-static bool num_multiple_of(const kamak__num *x, const kamak__num *m)
+/* The magnitude of a number as it is written: digits * 10^exp. */
+typedef struct decimal {
+    uint64_t digits;
+    int exp;
+} decimal;
+
+/* Reads number @p v from its shortest text, so that 0.1 is one tenth and not the double nearest
+ * to it. That text has at most 20 digits, and none lost: they fit 64 bits. */
+static bool decimal_of(const kamak_json *v, decimal *out)
+{
+    char s[KAMAK__NUM_TEXT];
+    size_t n = kamak__json_num_text(v, s, sizeof s);
+    size_t i = n > 0 && s[0] == '-' ? 1 : 0;
+    out->digits = 0;
+    out->exp = 0;
+    bool fraction = false;
+    for (; i < n && s[i] != 'e' && s[i] != 'E'; i++) {
+        if (s[i] == '.') {
+            fraction = true;
+            continue;
+        }
+        uint64_t d = (uint64_t)(s[i] - '0');
+        if (out->digits > (UINT64_MAX - d) / 10u) {
+            if (d != 0) {
+                return false;
+            }
+            out->exp += fraction ? 0 : 1; /* a zero that only scales */
+            continue;
+        }
+        out->digits = out->digits * 10u + d;
+        out->exp -= fraction ? 1 : 0;
+    }
+    if (i < n) { /* the exponent: at most three digits */
+        i++;
+        bool negative = i < n && s[i] == '-';
+        int e = 0;
+        for (i += (i < n && (s[i] == '-' || s[i] == '+')) ? 1 : 0; i < n; i++) {
+            e = e * 10 + (s[i] - '0');
+        }
+        out->exp += negative ? -e : e;
+    }
+    return n > 0;
+}
+
+/* a * 10 mod m, for a < m. */
+static uint64_t mul10_mod(uint64_t a, uint64_t m)
+{
+    uint64_t r = 0;
+    for (int bit = 3; bit >= 0; bit--) { /* 10 = 0b1010 */
+        r = r >= m - r ? r - (m - r) : r + r;
+        if ((10u >> bit) & 1u) {
+            r = r >= m - a ? r - (m - a) : r + a;
+        }
+    }
+    return r;
+}
+
+/* x is a multiple of m > 0, as decimals. */
+static bool decimal_multiple_of(decimal x, decimal m)
+{
+    if (x.digits == 0) {
+        return true;
+    }
+    if (x.exp >= m.exp) {
+        uint64_t r = x.digits % m.digits;
+        for (int e = x.exp - m.exp; e > 0 && r != 0; e--) {
+            r = mul10_mod(r, m.digits);
+        }
+        return r == 0;
+    }
+    uint64_t scaled = m.digits;
+    for (int e = m.exp - x.exp; e > 0; e--) {
+        if (scaled > x.digits / 10u) {
+            return false; /* m, in units of x's last digit, is larger than x */
+        }
+        scaled *= 10u;
+    }
+    return x.digits % scaled == 0;
+}
+
+/* @p x is a multiple of @p m (> 0). With a whole divisor below 2^64 this uses the exact value of
+ * x; otherwise both numbers count as they are written, so 0.3 is a multiple of 0.1. */
+static bool num_multiple_of(const kamak_json *xv, const kamak__num *x, const kamak_json *mv,
+                            const kamak__num *m)
 {
     uint64_t mi = 0;
     if (m->kind == KAMAK__NUM_UINT) {
@@ -309,11 +379,9 @@ static bool num_multiple_of(const kamak__num *x, const kamak__num *m)
         }
         return real_is_integral(x->d) && real_mod(x->d < 0.0 ? -x->d : x->d, mi) == 0;
     }
-    double q = num_double(x) / num_double(m);
-    if (q > DBL_MAX || q < -DBL_MAX) { /* the quotient overflowed */
-        return false;
-    }
-    return real_is_integral(q);
+    decimal dx;
+    decimal dm;
+    return decimal_of(xv, &dx) && decimal_of(mv, &dm) && decimal_multiple_of(dx, dm);
 }
 
 static kamak__num num_of(const kamak_json *v)
@@ -791,6 +859,7 @@ struct node {
     bool bool_value;
     bool tracks;          /* has unevaluatedProperties or unevaluatedItems */
     bool skip_additional; /* patternProperties was ignored: see kamak/schema.h */
+    bool skip_pattern;    /* pattern, or an unknown format, was ignored */
     bool unique_items;
     uint8_t types; /* enum type_bit; 0 without a type keyword */
     format fmt;
@@ -1045,6 +1114,7 @@ typedef struct fixup {
 typedef struct anchor {
     kamak_str name;
     node *n;
+    kamak_str where; /* the pointer of the $anchor, for the message */
 } anchor;
 
 typedef struct anchor_ref {
@@ -1084,12 +1154,19 @@ static node *cfail(cc *c, const seg *at, kamak_status st, const char *what, kama
     if (c->err != NULL) {
         c->err->status = st;
         c->err->offset = 0;
+        char path[sizeof c->err->message];
+        text p;
+        text_init(&p, path, sizeof path);
+        (void)path_write(at, put_text, &p);
         text t;
         text_init(&t, c->err->message, sizeof c->err->message);
         text_cstr(&t, what);
-        if (quoted.len > 0) {
+        /* The place matters more than the name: a long name leaves room for it. */
+        size_t used = t.len + sizeof " \"...\" at " + p.len;
+        size_t room = used < sizeof c->err->message ? sizeof c->err->message - used : 0;
+        if (quoted.len > 0 && (room > 0 || quoted.len <= room + 3)) {
             text_cstr(&t, " \"");
-            text_short(&t, quoted, ANCHOR_NAME_CUT);
+            text_short(&t, quoted, room < ANCHOR_NAME_CUT ? room : ANCHOR_NAME_CUT);
             text_cstr(&t, "\"");
         }
         text_cstr(&t, at != NULL ? " at " : " at the root");
@@ -1441,11 +1518,11 @@ static const kamak_json *follow_pointer(cc *c, kamak_str ptr, const seg *at)
             cur = kamak_json_obj_get(cur, name);
         } else if (kamak_json_type_of(cur) == KAMAK_JSON_ARRAY && name.len > 0 && name.len <= 18 &&
                    all_digits(name.ptr, name.len) && (name.len == 1 || name.ptr[0] != '0')) {
-            size_t index = 0;
+            uint64_t index = 0; /* 18 digits fit; a 32-bit size_t would wrap */
             for (size_t k = 0; k < name.len; k++) {
-                index = index * 10 + (size_t)(name.ptr[k] - '0');
+                index = index * 10 + (uint64_t)(name.ptr[k] - '0');
             }
-            cur = kamak_json_arr_get(cur, index);
+            cur = index < kamak_json_size(cur) ? kamak_json_arr_get(cur, (size_t)index) : NULL;
         } else {
             cur = NULL;
         }
@@ -1458,6 +1535,17 @@ static const kamak_json *follow_pointer(cc *c, kamak_str ptr, const seg *at)
         }
         i = end + 1;
     }
+}
+
+/* A copy of the pointer of @p at, for a message, cut if it is long. */
+static kamak_str keep_path(cc *c, const seg *at)
+{
+    char where[256];
+    text t;
+    text_init(&t, where, sizeof where);
+    (void)path_write(at, put_text, &t);
+    kamak_str w = {t.p, t.len};
+    return arena_str(c, w);
 }
 
 /* Records where the $ref of @p n points; anchors are looked up once every one is known. */
@@ -1505,15 +1593,10 @@ static bool add_ref(cc *c, node *n, const kamak_json *v, const seg *at)
             return false;
         }
         c->arefs = arefs;
-        char where[256];
-        text t;
-        text_init(&t, where, sizeof where);
-        (void)path_write(at, put_text, &t);
-        kamak_str w = {t.p, t.len};
         anchor_ref *r = &c->arefs[c->narefs];
         r->n = n;
         r->name = frag;
-        r->where = arena_str(c, w);
+        r->where = keep_path(c, at);
         if (c->status != KAMAK_OK) {
             return false;
         }
@@ -1539,12 +1622,6 @@ static bool add_anchor(cc *c, node *n, const kamak_json *v, const seg *at)
         (void)cfail0(c, at, KAMAK_ERR_PARSE, "must be a plain name");
         return false;
     }
-    for (size_t i = 0; i < c->nanchors; i++) {
-        if (kamak_str_eq(c->anchors[i].name, name)) {
-            (void)cfail(c, at, KAMAK_ERR_PARSE, "duplicate $anchor", name);
-            return false;
-        }
-    }
     anchor *anchors = (anchor *)grow(c, c->anchors, c->nanchors, &c->anchor_cap, sizeof *anchors);
     if (anchors == NULL) {
         return false;
@@ -1552,6 +1629,10 @@ static bool add_anchor(cc *c, node *n, const kamak_json *v, const seg *at)
     c->anchors = anchors;
     c->anchors[c->nanchors].name = name;
     c->anchors[c->nanchors].n = n;
+    c->anchors[c->nanchors].where = keep_path(c, at);
+    if (c->status != KAMAK_OK) {
+        return false;
+    }
     c->nanchors++;
     return true;
 }
@@ -1592,6 +1673,7 @@ static bool compile_format(cc *c, node *n, const kamak_json *v, const seg *at)
             return true;
         }
     }
+    n->skip_pattern = true; /* like a pattern: some strings may not match */
     return unknown(c, at, "unknown format", f);
 }
 
@@ -1753,6 +1835,7 @@ static bool compile_keyword(cc *c, node *n, kamak_str name, const kamak_json *v,
     case K_DEP_SCHEMAS:
         return schema_map(c, v, at, depth, &n->dep_schemas, &n->ndep_schemas);
     case K_PATTERN:
+        n->skip_pattern = true;
         return unknown(c, at, "unsupported keyword", name);
     case K_PATTERN_PROPS:
         n->skip_additional = true;
@@ -1808,6 +1891,9 @@ static node *compile(cc *c, const kamak_json *json, const seg *at, uint32_t dept
     kamak_json_type t = kamak_json_type_of(json);
     if (t != KAMAK_JSON_OBJECT && t != KAMAK_JSON_BOOL) {
         return cfail0(c, at, KAMAK_ERR_PARSE, "a schema must be an object or a boolean");
+    }
+    if (c->map_count == NODES_LIMIT) {
+        return cfail0(c, at, KAMAK_ERR_LIMIT_EXCEEDED, "too many subschemas");
     }
     node *n = (node *)arena_n(c, 1, sizeof *n);
     if (n == NULL) {
@@ -1868,6 +1954,58 @@ static bool read_root_id(cc *c)
     return true;
 }
 
+/* By name, then in the order they were found. */
+static int anchor_cmp(const void *pa, const void *pb, void *ctx)
+{
+    (void)ctx;
+    const anchor *a = (const anchor *)pa;
+    const anchor *b = (const anchor *)pb;
+    int r = name_cmp(a->name, b->name);
+    return r != 0 ? r : (a < b ? -1 : (a > b ? 1 : 0));
+}
+
+static int anchor_name_cmp(const void *key, const void *item, void *ctx)
+{
+    (void)ctx;
+    return name_cmp(*(const kamak_str *)key, ((const anchor *)item)->name);
+}
+
+/* Refuses repeated $anchors and points each reference to one at its node. */
+static bool resolve_anchors(cc *c)
+{
+    if (c->nanchors == 0 && c->narefs == 0) {
+        return true;
+    }
+    const void **sorted =
+        (const void **)arena_n(c, c->nanchors != 0 ? c->nanchors : 1, sizeof *sorted);
+    if (sorted == NULL) {
+        return false;
+    }
+    for (size_t i = 0; i < c->nanchors; i++) {
+        sorted[i] = &c->anchors[i];
+    }
+    kamak__sort_ptrs(sorted, c->nanchors, anchor_cmp, NULL);
+    for (size_t i = 1; i < c->nanchors; i++) {
+        const anchor *a = (const anchor *)sorted[i];
+        if (kamak_str_eq(a->name, ((const anchor *)sorted[i - 1])->name)) {
+            seg at = {NULL, SEG_RAW, a->where, 0};
+            (void)cfail(c, &at, KAMAK_ERR_PARSE, "duplicate $anchor", a->name);
+            return false;
+        }
+    }
+    for (size_t i = 0; i < c->narefs; i++) {
+        const anchor_ref *r = &c->arefs[i];
+        size_t k = kamak__bsearch_ptrs(&r->name, sorted, c->nanchors, anchor_name_cmp, NULL);
+        if (k == SIZE_MAX) {
+            seg at = {NULL, SEG_RAW, r->where, 0};
+            (void)cfail(c, &at, KAMAK_ERR_NOT_FOUND, "no $anchor named", r->name);
+            return false;
+        }
+        r->n->ref = ((const anchor *)sorted[k])->n;
+    }
+    return true;
+}
+
 /* Points every $ref at its node, compiling targets the walk did not reach. */
 static bool resolve_refs(cc *c)
 {
@@ -1882,20 +2020,7 @@ static bool resolve_refs(cc *c)
         }
         f.n->ref = t;
     }
-    for (size_t i = 0; i < c->narefs; i++) {
-        const anchor_ref *r = &c->arefs[i];
-        for (size_t k = 0; k < c->nanchors && r->n->ref == NULL; k++) {
-            if (kamak_str_eq(c->anchors[k].name, r->name)) {
-                r->n->ref = c->anchors[k].n;
-            }
-        }
-        if (r->n->ref == NULL) {
-            seg at = {NULL, SEG_RAW, r->where, 0};
-            (void)cfail(c, &at, KAMAK_ERR_NOT_FOUND, "no $anchor named", r->name);
-            return false;
-        }
-    }
-    return true;
+    return resolve_anchors(c);
 }
 
 static kamak_status resolve_options(const kamak_schema_options *in, kamak_schema_options *out)
@@ -2044,6 +2169,9 @@ typedef struct vctx {
     kamak_schema_report_fn report;
     void *user;
     unsigned quiet; /* > 0: failures are not reported (inside anyOf, oneOf, not, if) */
+    /* An ignored keyword (KAMAK_SCHEMA_UNKNOWN_IGNORE) applied: a success so far might have been
+     * a failure. Failures are always certain. See probe(). */
+    bool unsure;
     kamak_status fatal;
     uint32_t steps;
     uint32_t depth;
@@ -2065,6 +2193,22 @@ static bool fatal(vctx *vc, kamak_status st)
     return false;
 }
 
+/* Counts @p n steps of work; false (and a fatal error) once the limit is reached. */
+static bool charge(vctx *vc, size_t n)
+{
+    if (n > vc->s->max_steps - vc->steps) {
+        return fatal(vc, KAMAK_ERR_LIMIT_EXCEEDED);
+    }
+    vc->steps += (uint32_t)n;
+    return true;
+}
+
+/* Member @p name of @p obj. The search is linear, so in a large object it costs steps. */
+static const kamak_json *find_member(vctx *vc, const kamak_json *obj, kamak_str name)
+{
+    return charge(vc, kamak_json_size(obj) / ITEMS_PER_STEP) ? kamak_json_obj_get(obj, name) : NULL;
+}
+
 static void msg_begin(vctx *vc, const char *s)
 {
     text_init(&vc->msg, vc->msg_buf, sizeof vc->msg_buf);
@@ -2081,19 +2225,101 @@ static void msg_size(vctx *vc, size_t v)
     text_size(&vc->msg, v);
 }
 
+/* The start of a value as JSON: writing stops once there is more than a message shows. */
+typedef struct excerpt {
+    char p[SHORT_CAP + 8];
+    size_t len;
+} excerpt;
+
+/* False when the excerpt is full. */
+static bool excerpt_put(excerpt *e, const char *s, size_t n)
+{
+    size_t room = sizeof e->p - e->len;
+    size_t take = n < room ? n : room;
+    memcpy(e->p + e->len, s, take);
+    e->len += take;
+    return e->len < sizeof e->p;
+}
+
+static bool excerpt_string(excerpt *e, kamak_str s)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    static const char from[] = "\"\\\b\f\n\r\t";
+    static const char to[] = "\"\\bfnrt";
+    bool more = excerpt_put(e, "\"", 1);
+    for (size_t i = 0; more && i < s.len; i++) {
+        unsigned char c = (unsigned char)s.ptr[i];
+        const char *esc = c != 0 ? strchr(from, c) : NULL;
+        if (esc != NULL) {
+            char two[2] = {'\\', to[esc - from]};
+            more = excerpt_put(e, two, sizeof two);
+        } else if (c < 0x20) {
+            char u[6] = {'\\', 'u', '0', '0', hex[c >> 4], hex[c & 15u]};
+            more = excerpt_put(e, u, sizeof u);
+        } else {
+            more = excerpt_put(e, s.ptr + i, 1);
+        }
+    }
+    return more && excerpt_put(e, "\"", 1);
+}
+
+/* Each level writes at least one byte, so a full excerpt also bounds the recursion. */
+static bool excerpt_value(excerpt *e, const kamak_json *v)
+{
+    kamak_json_iter it;
+    const kamak_json *x;
+    bool first = true;
+    switch (kamak_json_type_of(v)) {
+    case KAMAK_JSON_BOOL:
+        return bool_of(v) ? excerpt_put(e, "true", 4) : excerpt_put(e, "false", 5);
+    case KAMAK_JSON_NUMBER: {
+        char num[KAMAK__NUM_TEXT];
+        return excerpt_put(e, num, kamak__json_num_text(v, num, sizeof num));
+    }
+    case KAMAK_JSON_STRING:
+        return excerpt_string(e, str_of(v));
+    case KAMAK_JSON_ARRAY:
+        if (!excerpt_put(e, "[", 1)) {
+            return false;
+        }
+        (void)kamak_json_arr_iter_init(v, &it);
+        while ((x = kamak_json_arr_iter_next(&it)) != NULL) {
+            if ((!first && !excerpt_put(e, ",", 1)) || !excerpt_value(e, x)) {
+                return false;
+            }
+            first = false;
+        }
+        return excerpt_put(e, "]", 1);
+    case KAMAK_JSON_OBJECT: {
+        if (!excerpt_put(e, "{", 1)) {
+            return false;
+        }
+        (void)kamak_json_obj_iter_init(v, &it);
+        kamak_str name;
+        while ((x = kamak_json_obj_iter_next(&it, &name)) != NULL) {
+            if ((!first && !excerpt_put(e, ",", 1)) || !excerpt_string(e, name) ||
+                !excerpt_put(e, ":", 1) || !excerpt_value(e, x)) {
+                return false;
+            }
+            first = false;
+        }
+        return excerpt_put(e, "}", 1);
+    }
+    case KAMAK_JSON_NULL:
+    case KAMAK_JSON_INVALID:
+        break;
+    }
+    return excerpt_put(e, "null", 4);
+}
+
 /* Appends @p v as JSON, cut to SHORT_CAP bytes. */
 static void msg_value(vctx *vc, const kamak_json *v)
 {
-    char *s = NULL;
-    size_t len = 0;
-    kamak_status st = kamak_json_write(v, vc->s->alloc, &s, &len);
-    if (st != KAMAK_OK) {
-        (void)fatal(vc, st);
-        return;
-    }
-    kamak_str js = {s, len};
+    excerpt e;
+    e.len = 0;
+    (void)excerpt_value(&e, v);
+    kamak_str js = {e.p, e.len};
     text_short(&vc->msg, js, SHORT_CAP);
-    kamak_free(vc->s->alloc, s);
 }
 
 /* Reports the message built since msg_begin(); returns false for the caller to pass on. */
@@ -2136,6 +2362,9 @@ static bool json_eq(vctx *vc, const kamak_json *a, const kamak_json *b, uint32_t
     if (depth > DEPTH_LIMIT) {
         return fatal(vc, KAMAK_ERR_LIMIT_EXCEEDED);
     }
+    if (!charge(vc, 1)) {
+        return false;
+    }
     switch (t) {
     case KAMAK_JSON_NUMBER: {
         kamak__num x = num_of(a);
@@ -2165,11 +2394,18 @@ static bool json_eq(vctx *vc, const kamak_json *a, const kamak_json *b, uint32_t
             return false;
         }
         kamak_json_iter it;
+        kamak_json_iter ib;
         (void)kamak_json_obj_iter_init(a, &it);
+        (void)kamak_json_obj_iter_init(b, &ib);
         kamak_str name;
         const kamak_json *x;
         while ((x = kamak_json_obj_iter_next(&it, &name)) != NULL) {
-            const kamak_json *y = kamak_json_obj_get(b, name);
+            /* Equal objects mostly have their members in the same order. */
+            kamak_str other;
+            const kamak_json *y = kamak_json_obj_iter_next(&ib, &other);
+            if (y == NULL || !kamak_str_eq(name, other)) {
+                y = find_member(vc, b, name);
+            }
             if (y == NULL || !json_eq(vc, x, y, depth + 1)) {
                 return false;
             }
@@ -2211,19 +2447,35 @@ static uint64_t json_hash(vctx *vc, const kamak_json *v, uint32_t depth)
         (void)fatal(vc, KAMAK_ERR_LIMIT_EXCEEDED);
         return 0;
     }
+    if (!charge(vc, 1)) {
+        return 0;
+    }
     switch (kamak_json_type_of(v)) {
     case KAMAK_JSON_NUMBER: {
-        /* Equal numbers have the same value, hence round to the same double. */
+        /* By exact value: rounded to a double, some 2000 integers near 2^64 would share a hash. */
         kamak__num n = num_of(v);
-        double d = num_double(&n);
-        if (d == 0.0) {
-            d = 0.0; /* -0.0 */
+        uint64_t bits = n.u;
+        uint64_t kind = 3;
+        if (n.kind == KAMAK__NUM_SINT) {
+            bits = (uint64_t)n.i;
+            kind = 7;
+        } else if (n.kind == KAMAK__NUM_REAL) {
+            if (n.d >= 0.0 && n.d < 18446744073709551616.0 && real_is_integral(n.d)) {
+                bits = (uint64_t)n.d; /* as the equal integer; -0.0 too */
+            } else if (n.d < 0.0 && n.d >= -9223372036854775808.0 && real_is_integral(n.d)) {
+                bits = (uint64_t)(int64_t)n.d;
+                kind = 7;
+            } else {
+                memcpy(&bits, &n.d, sizeof bits);
+                kind = 8;
+            }
         }
-        uint64_t bits;
-        memcpy(&bits, &d, sizeof bits);
-        return mix64(bits ^ 3u);
+        return mix64(bits ^ mix64(kind));
     }
     case KAMAK_JSON_STRING:
+        if (!charge(vc, str_of(v).len / BYTES_PER_STEP)) {
+            return 0;
+        }
         return mix64(hash_bytes(str_of(v)) ^ 4u);
     case KAMAK_JSON_ARRAY: {
         uint64_t h = 5;
@@ -2494,7 +2746,7 @@ static bool check_number(vctx *vc, const node *n, const kamak_json *inst, const 
     }
     if (n->multiple_of != NULL && !stop(vc, ok)) {
         kamak__num m = num_of(n->multiple_of);
-        if (!num_multiple_of(&x, &m)) {
+        if (!num_multiple_of(inst, &x, n->multiple_of, &m)) {
             ok = report_values(vc, at, inst, " is not a multiple of ", n->multiple_of);
         }
     }
@@ -2514,6 +2766,13 @@ static bool check_string(vctx *vc, const node *n, const kamak_json *inst, const 
 {
     kamak_str s = str_of(inst);
     bool ok = true;
+    if (n->skip_pattern) {
+        vc->unsure = true;
+    }
+    if ((n->min_len > 0 || n->max_len < SIZE_MAX || n->fmt != FMT_NONE) &&
+        !charge(vc, s.len / BYTES_PER_STEP)) {
+        return false;
+    }
     if (n->min_len > 0 || n->max_len < SIZE_MAX) {
         size_t len = code_points(s);
         if (len < n->min_len) {
@@ -2548,21 +2807,37 @@ static bool check_enum(vctx *vc, const node *n, const kamak_json *inst, const se
     return report_values(vc, at, inst, " is not one of the allowed values", NULL);
 }
 
+/* What applying a schema showed. MAYBE: it succeeded, but an ignored keyword might have failed. */
+typedef enum verdict { FAILS, MAYBE, HOLDS } verdict;
+
+/* Applies @p n without reporting, for a keyword that decides by the outcome. */
+static verdict probe(vctx *vc, const node *n, const kamak_json *inst, const seg *at, marks *m)
+{
+    bool outer = vc->unsure;
+    vc->unsure = false;
+    vc->quiet++;
+    bool ok = eval(vc, n, inst, at, m);
+    vc->quiet--;
+    verdict v = !ok ? FAILS : (vc->unsure ? MAYBE : HOLDS);
+    vc->unsure = outer;
+    return v;
+}
+
 static bool check_any_of(vctx *vc, const node *n, const kamak_json *inst, const seg *at, marks *m)
 {
-    size_t matched = 0;
-    vc->quiet++;
+    verdict best = FAILS;
     for (size_t i = 0; i < n->any_of.count && vc->fatal == KAMAK_OK; i++) {
-        if (eval(vc, n->any_of.items[i], inst, at, m)) {
-            matched++;
-            if (m == NULL) {
-                break; /* every match adds annotations; without them one is enough */
-            }
+        verdict v = probe(vc, n->any_of.items[i], inst, at, m);
+        best = v > best ? v : best;
+        if (best == HOLDS && m == NULL) {
+            break; /* every match adds annotations; without them one is enough */
         }
     }
-    vc->quiet--;
-    if (matched > 0 || !reporting(vc)) {
-        return matched > 0;
+    if (best == MAYBE) {
+        vc->unsure = true;
+    }
+    if (best != FAILS || !reporting(vc)) {
+        return best != FAILS;
     }
     msg_begin(vc, "matches none of the ");
     msg_size(vc, n->any_of.count);
@@ -2573,19 +2848,26 @@ static bool check_any_of(vctx *vc, const node *n, const kamak_json *inst, const 
 static bool check_one_of(vctx *vc, const node *n, const kamak_json *inst, const seg *at, marks *m)
 {
     size_t matched = 0;
+    size_t maybe = 0;
     size_t first = 0;
-    vc->quiet++;
     for (size_t i = 0; i < n->one_of.count && matched < 2 && vc->fatal == KAMAK_OK; i++) {
-        if (eval(vc, n->one_of.items[i], inst, at, NULL)) {
-            if (matched++ == 0) {
-                first = i;
-            }
+        verdict v = probe(vc, n->one_of.items[i], inst, at, NULL);
+        if (v == HOLDS && matched++ == 0) {
+            first = i;
         }
+        maybe += v == MAYBE;
     }
-    vc->quiet--;
-    if (matched == 1) {
+    if (matched == 1 && maybe == 0) {
         /* Again, for the annotations of the one that matched. */
         return m == NULL || eval(vc, n->one_of.items[first], inst, at, m);
+    }
+    if (matched < 2 && maybe > 0 && vc->fatal == KAMAK_OK) {
+        /* Exactly one might match. Which one is not known, so all that may match annotate. */
+        vc->unsure = true;
+        for (size_t i = 0; m != NULL && i < n->one_of.count; i++) {
+            (void)probe(vc, n->one_of.items[i], inst, at, m);
+        }
+        return vc->fatal == KAMAK_OK;
     }
     if (!reporting(vc)) {
         return false;
@@ -2612,25 +2894,32 @@ static bool check_in_place(vctx *vc, const node *n, const kamak_json *inst, cons
         ok = check_one_of(vc, n, inst, at, m) && ok;
     }
     if (n->not_ != NULL && !stop(vc, ok)) {
-        vc->quiet++;
-        bool matched = eval(vc, n->not_, inst, at, NULL);
-        vc->quiet--;
-        if (matched) {
+        verdict v = probe(vc, n->not_, inst, at, NULL);
+        if (v == HOLDS) {
             ok = violation(vc, at, "matches a schema it must not match");
+        } else if (v == MAYBE) {
+            vc->unsure = true;
         }
     }
     if (n->if_ != NULL && !stop(vc, ok)) {
-        vc->quiet++;
-        bool cond = eval(vc, n->if_, inst, at, m);
-        vc->quiet--;
-        const node *branch = cond ? n->then_ : n->else_;
+        verdict cond = probe(vc, n->if_, inst, at, m);
+        const node *branch = cond != FAILS ? n->then_ : n->else_;
+        if (cond == MAYBE) {
+            /* Either branch might apply. Only a value that both refuse is certainly wrong. */
+            const node *other = n->else_;
+            if (branch == NULL || other == NULL || probe(vc, branch, inst, at, m) != FAILS ||
+                probe(vc, other, inst, at, m) != FAILS) {
+                branch = NULL;
+            }
+            vc->unsure = true;
+        }
         if (branch != NULL && vc->fatal == KAMAK_OK) {
             ok = eval(vc, branch, inst, at, m) && ok;
         }
     }
     if (n->ndep_schemas > 0 && kamak_json_type_of(inst) == KAMAK_JSON_OBJECT) {
         for (size_t i = 0; i < n->ndep_schemas && !stop(vc, ok); i++) {
-            if (kamak_json_obj_get(inst, n->dep_schemas[i].name) != NULL) {
+            if (charge(vc, 1) && find_member(vc, inst, n->dep_schemas[i].name) != NULL) {
                 ok = eval(vc, n->dep_schemas[i].schema, inst, at, m) && ok;
             }
         }
@@ -2644,7 +2933,7 @@ static bool eval_extra(vctx *vc, const node *n, const kamak_json *v, const seg *
                        const char *unexpected)
 {
     if (n->is_bool && !n->bool_value) {
-        return violation(vc, at, unexpected);
+        return charge(vc, 1) && violation(vc, at, unexpected);
     }
     return eval(vc, n, v, at, NULL);
 }
@@ -2672,7 +2961,7 @@ static bool check_required(vctx *vc, const kamak_json *inst, const kamak_json *n
     (void)kamak_json_arr_iter_init(names, &it);
     const kamak_json *name;
     while ((name = kamak_json_arr_iter_next(&it)) != NULL && !stop(vc, ok)) {
-        if (kamak_json_obj_get(inst, str_of(name)) == NULL) {
+        if (!charge(vc, 1) || find_member(vc, inst, str_of(name)) == NULL) {
             ok = report_required(vc, at, name, by);
         }
     }
@@ -2682,6 +2971,9 @@ static bool check_required(vctx *vc, const kamak_json *inst, const kamak_json *n
 static bool check_object(vctx *vc, const node *n, const kamak_json *inst, const seg *at, marks *m)
 {
     bool ok = true;
+    if (n->skip_additional && kamak_json_size(inst) > 0) {
+        vc->unsure = true;
+    }
     if (n->nprops > 0 || n->additional != NULL || n->property_names != NULL || n->skip_additional) {
         kamak_json_iter it;
         (void)kamak_json_obj_iter_init(inst, &it);
@@ -2712,7 +3004,7 @@ static bool check_object(vctx *vc, const node *n, const kamak_json *inst, const 
         ok = check_required(vc, inst, n->required, at, none) && ok;
     }
     for (size_t i = 0; i < n->ndep_required && !stop(vc, ok); i++) {
-        if (kamak_json_obj_get(inst, n->dep_required[i].name) != NULL) {
+        if (charge(vc, 1) && find_member(vc, inst, n->dep_required[i].name) != NULL) {
             ok = check_required(vc, inst, n->dep_required[i].names, at, n->dep_required[i].name) &&
                  ok;
         }
@@ -2729,7 +3021,8 @@ static bool check_object(vctx *vc, const node *n, const kamak_json *inst, const 
 static bool check_array(vctx *vc, const node *n, const kamak_json *inst, const seg *at, marks *m)
 {
     bool ok = true;
-    size_t contained = 0;
+    size_t contained = 0; /* items that match contains, and those that may */
+    size_t maybe = 0;
     if (n->prefix.count > 0 || n->items != NULL || n->contains != NULL) {
         kamak_json_iter it;
         (void)kamak_json_arr_iter_init(inst, &it);
@@ -2745,18 +3038,18 @@ static bool check_array(vctx *vc, const node *n, const kamak_json *inst, const s
                 mark(m, i);
             }
             if (n->contains != NULL && vc->fatal == KAMAK_OK) {
-                vc->quiet++;
-                if (eval(vc, n->contains, v, &child, NULL)) {
-                    contained++;
+                verdict found = probe(vc, n->contains, v, &child, NULL);
+                contained += found == HOLDS;
+                maybe += found == MAYBE;
+                if (found != FAILS) {
                     mark(m, i);
                 }
-                vc->quiet--;
             }
             i++;
         }
     }
     if (n->contains != NULL && !stop(vc, ok)) {
-        if (contained < n->min_contains) {
+        if (contained + maybe < n->min_contains) {
             if (n->min_contains == 1) {
                 ok = violation(vc, at, "no item matches the contains schema");
             } else {
@@ -2766,6 +3059,8 @@ static bool check_array(vctx *vc, const node *n, const kamak_json *inst, const s
         } else if (contained > n->max_contains) {
             ok = report_count(vc, at, contained, " items match the contains schema", ", at most ",
                               n->max_contains);
+        } else if (contained < n->min_contains || contained + maybe > n->max_contains) {
+            vc->unsure = true;
         }
     }
     size_t count = kamak_json_size(inst);
@@ -2864,13 +3159,15 @@ static bool eval(vctx *vc, const node *n, const kamak_json *inst, const seg *at,
     if (vc->fatal != KAMAK_OK) {
         return false;
     }
+    if (!charge(vc, 1 + (n->is_bool ? 0 : kamak_json_size(inst) / ITEMS_PER_STEP))) {
+        return false;
+    }
     if (n->is_bool) {
         return n->bool_value || violation(vc, at, "no value is allowed here");
     }
-    if (vc->steps >= vc->s->max_steps || vc->depth >= vc->s->max_depth) {
+    if (vc->depth >= vc->s->max_depth) {
         return fatal(vc, KAMAK_ERR_LIMIT_EXCEEDED);
     }
-    vc->steps++;
     vc->depth++;
 
     kamak_json_type t = kamak_json_type_of(inst);

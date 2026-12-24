@@ -37,6 +37,23 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
   or forever without one.
 - `kamak_call_progress()` no longer keeps the memory of each message until the call ends.
 
+- URI templates: `{.var}` matches values that contain dots, a non-ASCII literal matches the
+  percent-encoded form that RFC 6570 expansion produces, the prefix modifier counts characters
+  rather than percent-encoded bytes and applies to `{?var:n}` and `{&var:n}` too, and the matching
+  budget covers the search for query names.
+- JSON: attaching a builder value that is already part of a tree now fails with
+  `KAMAK_ERR_INVALID_ARGUMENT` instead of corrupting the tree, `kamak_json_error.offset` is set for
+  invalid UTF-8, duplicate keys and limits, and the search for duplicate keys no longer depends on
+  the platform's `qsort()`.
+- JSON Schema: `multipleOf` goes by the decimal values (`0.3` is a multiple of `0.1`), and keywords
+  that were ignored on request no longer make `not`, `oneOf`, `if` or `contains` reject a value.
+  `max_steps` counts comparisons with `enum` and `const` and the work for `uniqueItems`, a report no
+  longer serializes the whole value, a schema may have at most 32768 subschemas, and compiling many
+  anchors is no longer quadratic. Compile errors keep the place when the quoted name is long.
+- `kamak_arena_create()` with a cap at or below the block size made an arena that refused every
+  allocation.
+- An SSE event with exactly the maximum size is accepted.
+
 ## [0.2.0] - 2026-12-15
 
 Adds streaming HTTP requests to any server, a parser for JSON that arrives in pieces, and a JSON

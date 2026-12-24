@@ -6,14 +6,14 @@
  * forms, UTF-16 surrogates (U+D800..U+DFFF), code points above U+10FFFF and
  * truncated sequences. An ASCII fast path handles 8 bytes at a time.
  */
-bool kamak_utf8_valid(kamak_str s)
+size_t kamak__utf8_error(kamak_str s)
 {
     const unsigned char *p = (const unsigned char *)s.ptr;
     size_t n = s.len;
     size_t i = 0;
 
     if (p == NULL) {
-        return n == 0;
+        return n == 0 ? SIZE_MAX : 0;
     }
 
     while (i < n) {
@@ -58,21 +58,26 @@ bool kamak_utf8_valid(kamak_str s)
             need = 3;
             hi = 0x8F; /* <= U+10FFFF */
         } else {
-            return false; /* 0x80..0xC1, 0xF5..0xFF */
+            return i; /* 0x80..0xC1, 0xF5..0xFF */
         }
 
         if (n - i <= need) {
-            return false; /* truncated */
+            return i; /* truncated */
         }
         if (p[i + 1] < lo || p[i + 1] > hi) {
-            return false;
+            return i;
         }
         for (size_t k = 2; k <= need; k++) {
             if ((p[i + k] & 0xC0) != 0x80) {
-                return false;
+                return i;
             }
         }
         i += need + 1;
     }
-    return true;
+    return SIZE_MAX;
+}
+
+bool kamak_utf8_valid(kamak_str s)
+{
+    return kamak__utf8_error(s) == SIZE_MAX;
 }

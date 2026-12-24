@@ -523,6 +523,7 @@ UTEST(json_partial, allocation_failures)
                 ASSERT_EQ(KAMAK_ERR_NO_MEMORY, st);
                 ASSERT_EQ(before, kamak_json_partial_text(p).len);
                 ASSERT_EQ(was, kamak_json_partial_state_of(p));
+                ASSERT_EQ('\0', kamak_json_partial_text(p).ptr[before]);
                 ASSERT_EQ(KAMAK_ERR_NO_MEMORY, kamak_json_partial_append(p, "1", 1));
                 break;
             }

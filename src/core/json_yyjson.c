@@ -71,6 +71,7 @@
 
 #include "internal.h"
 #include "kamak/json.h"
+#include "sort.h"
 
 _Static_assert(sizeof(yyjson_arr_iter) <= sizeof(kamak_json_iter), "kamak_json_iter too small");
 _Static_assert(sizeof(yyjson_obj_iter) <= sizeof(kamak_json_iter), "kamak_json_iter too small");
@@ -236,10 +237,11 @@ static kamak_status prescan_depth(const char *s, size_t n, uint32_t max_depth, u
     return KAMAK_OK;
 }
 
-static int key_cmp(const void *pa, const void *pb)
+static int key_cmp(const void *pa, const void *pb, void *ctx)
 {
-    yyjson_val *a = *(yyjson_val *const *)pa;
-    yyjson_val *b = *(yyjson_val *const *)pb;
+    (void)ctx;
+    yyjson_val *a = V((const kamak_json *)pa);
+    yyjson_val *b = V((const kamak_json *)pb);
     size_t la = yyjson_get_len(a);
     size_t lb = yyjson_get_len(b);
     if (la != lb) {
@@ -250,8 +252,9 @@ static int key_cmp(const void *pa, const void *pb)
 
 typedef struct walk_scratch {
     const kamak_allocator *alloc;
-    yyjson_val **keys;
+    const void **keys;
     size_t keys_cap;
+    size_t visited; /* values and member names checked so far, in document order */
 } walk_scratch;
 
 static kamak_status check_object_keys(yyjson_val *obj, walk_scratch *ws)
@@ -268,7 +271,7 @@ static kamak_status check_object_keys(yyjson_val *obj, walk_scratch *ws)
         yyjson_val *key;
         while ((key = yyjson_obj_iter_next(&it)) != NULL) {
             for (size_t j = 0; j < k; j++) {
-                if (key_cmp((const void *)&keys[j], (const void *)&key) == 0) {
+                if (key_cmp(keys[j], key, NULL) == 0) {
                     return KAMAK_ERR_DUPLICATE_KEY;
                 }
             }
@@ -278,12 +281,12 @@ static kamak_status check_object_keys(yyjson_val *obj, walk_scratch *ws)
     }
     if (n > ws->keys_cap) {
         size_t bytes;
-        if (kamak__mul_overflow(n, sizeof(yyjson_val *), &bytes)) {
+        if (kamak__mul_overflow(n, sizeof *ws->keys, &bytes)) {
             return KAMAK_ERR_LIMIT_EXCEEDED;
         }
         /* keys_cap passed the same check when it was set, so its size cannot overflow. */
-        yyjson_val **p = (yyjson_val **)kamak__realloc(ws->alloc, (void *)ws->keys,
-                                                       ws->keys_cap * sizeof(yyjson_val *), bytes);
+        const void **p = (const void **)kamak__realloc(ws->alloc, (void *)ws->keys,
+                                                       ws->keys_cap * sizeof *ws->keys, bytes);
         if (p == NULL) {
             return KAMAK_ERR_NO_MEMORY;
         }
@@ -297,9 +300,10 @@ static kamak_status check_object_keys(yyjson_val *obj, walk_scratch *ws)
     while ((key = yyjson_obj_iter_next(&it)) != NULL) {
         ws->keys[k++] = key;
     }
-    qsort((void *)ws->keys, k, sizeof(yyjson_val *), key_cmp);
+    /* Not qsort(): the peer chooses the keys, and some C libraries' are quadratic at worst. */
+    kamak__sort_ptrs(ws->keys, k, key_cmp, NULL);
     for (size_t j = 1; j < k; j++) {
-        if (key_cmp((const void *)&ws->keys[j - 1], (const void *)&ws->keys[j]) == 0) {
+        if (key_cmp(ws->keys[j - 1], ws->keys[j], NULL) == 0) {
             return KAMAK_ERR_DUPLICATE_KEY;
         }
     }
@@ -317,6 +321,7 @@ typedef struct walk_frame {
 static kamak_status check_value(yyjson_val *v, const kamak_json_limits *lim, walk_scratch *ws,
                                 const char **why)
 {
+    ws->visited++;
     if (yyjson_is_str(v)) {
         if (yyjson_get_len(v) > lim->max_string_bytes) {
             *why = "string exceeds max_string_bytes";
@@ -344,14 +349,16 @@ static kamak_status check_value(yyjson_val *v, const kamak_json_limits *lim, wal
     return KAMAK_OK;
 }
 
-/* Iterative post-parse walk enforcing string, container and key limits. */
+/* Iterative post-parse walk enforcing string, container and key limits. On failure @p nth is the
+ * place of the value at fault, counting values and member names in document order from 1. */
 static kamak_status walk_limits(yyjson_val *root, uint32_t depth, const kamak_json_limits *lim,
-                                const kamak_allocator *alloc, const char **why)
+                                const kamak_allocator *alloc, const char **why, size_t *nth)
 {
-    walk_scratch ws = {alloc, NULL, 0};
+    walk_scratch ws = {alloc, NULL, 0, 0};
     kamak_status st = check_value(root, lim, &ws, why);
     if (st != KAMAK_OK || depth == 0) {
         kamak__free(alloc, (void *)ws.keys);
+        *nth = ws.visited;
         return st;
     }
 
@@ -412,7 +419,37 @@ static kamak_status walk_limits(yyjson_val *root, uint32_t depth, const kamak_js
     }
     kamak__free(alloc, stack);
     kamak__free(alloc, (void *)ws.keys);
+    *nth = ws.visited;
     return st;
+}
+
+/* Where the @p nth value or member name of valid JSON text @p s starts (see walk_limits()). */
+static size_t offset_of_value(const char *s, size_t n, size_t nth)
+{
+    size_t i = 0;
+    while (i < n) {
+        char c = s[i];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ',' || c == ':' || c == ']' ||
+            c == '}') {
+            i++;
+            continue;
+        }
+        if (nth-- <= 1) {
+            return i;
+        }
+        i++;
+        if (c == '"') {
+            while (i < n && s[i] != '"') {
+                i += s[i] == '\\' ? 2 : 1;
+            }
+            i++;
+        } else if (c != '[' && c != '{') { /* a number or a literal */
+            while (i < n && strchr(" \t\n\r,]}", s[i]) == NULL) {
+                i++;
+            }
+        }
+    }
+    return 0;
 }
 
 /* yyjson error codes are `static const` objects, not enumerators: no switch. */
@@ -454,8 +491,9 @@ kamak_status kamak_json_parse(const char *data, size_t len, const kamak_json_lim
         return KAMAK_ERR_PARSE;
     }
     kamak_str text = {data, len};
-    if (!kamak_utf8_valid(text)) {
-        set_error(err, KAMAK_ERR_INVALID_UTF8, 0, "input is not valid UTF-8");
+    size_t bad_utf8 = kamak__utf8_error(text);
+    if (bad_utf8 != SIZE_MAX) {
+        set_error(err, KAMAK_ERR_INVALID_UTF8, bad_utf8, "input is not valid UTF-8");
         return KAMAK_ERR_INVALID_UTF8;
     }
     uint32_t depth = 0;
@@ -488,9 +526,10 @@ kamak_status kamak_json_parse(const char *data, size_t len, const kamak_json_lim
     }
 
     const char *why = NULL;
-    st = walk_limits(yyjson_doc_get_root(d->doc), depth, &lim, alloc, &why);
+    size_t nth = 0;
+    st = walk_limits(yyjson_doc_get_root(d->doc), depth, &lim, alloc, &why, &nth);
     if (st != KAMAK_OK) {
-        set_error(err, st, 0, why);
+        set_error(err, st, st != KAMAK_ERR_NO_MEMORY ? offset_of_value(data, len, nth) : 0, why);
         yyjson_doc_free(d->doc);
         kamak__free(alloc, d);
         return st;
@@ -737,6 +776,26 @@ bool kamak_json_equal(const kamak_json *a, const kamak_json *b)
     return yyjson_equals(V(a), V(b));
 }
 
+size_t kamak__json_num_text(const kamak_json *v, char *out, size_t cap)
+{
+    if (!yyjson_is_num(V(v))) {
+        return 0;
+    }
+    /* The writer allocates from the stack: a number takes a few dozen bytes. */
+    _Alignas(kamak__max_align_t) char pool[512];
+    yyjson_alc alc;
+    if (!yyjson_alc_pool_init(&alc, pool, sizeof pool)) {
+        return 0;
+    }
+    size_t len = 0;
+    char *s = yyjson_val_write_opts(V(v), YYJSON_WRITE_NOFLAG, &alc, &len, NULL);
+    if (s == NULL || len > cap) {
+        return 0;
+    }
+    memcpy(out, s, len);
+    return len;
+}
+
 static kamak_status map_write_error(yyjson_write_code code)
 {
     if (code == YYJSON_WRITE_ERROR_MEMORY_ALLOCATION) {
@@ -822,7 +881,11 @@ static kamak_json_mut *builder_fail(kamak_json_builder *b, kamak_status st)
 
 static kamak_json_mut *builder_result(kamak_json_builder *b, yyjson_mut_val *v)
 {
-    return v != NULL ? PMV(v) : builder_fail(b, KAMAK_ERR_NO_MEMORY);
+    if (v == NULL) {
+        return builder_fail(b, KAMAK_ERR_NO_MEMORY);
+    }
+    v->next = NULL; /* in no container; see builder_check() */
+    return PMV(v);
 }
 
 kamak_json_mut *kamak_json_mut_null(kamak_json_builder *b)
@@ -1011,7 +1074,8 @@ kamak_json_mut *kamak_json_mut_raw(kamak_json_builder *b, kamak_str text,
     return builder_result(b, yyjson_mut_rawncpy(b->doc, text.ptr, text.len));
 }
 
-/* Common prologue for container mutators: validates and propagates errors. */
+/* Common prologue for container mutators: validates and propagates errors. A container links its
+ * values through their `next`, so a value that has one is in a container already. */
 static kamak_status builder_check(kamak_json_builder *b, const kamak_json_mut *container,
                                   const kamak_json_mut *value)
 {
@@ -1021,7 +1085,7 @@ static kamak_status builder_check(kamak_json_builder *b, const kamak_json_mut *c
     if (b->status != KAMAK_OK) {
         return b->status;
     }
-    if (container == NULL || value == NULL) {
+    if (container == NULL || value == NULL || container == value || MV(value)->next != NULL) {
         b->status = KAMAK_ERR_INVALID_ARGUMENT;
         return b->status;
     }
@@ -1031,6 +1095,10 @@ static kamak_status builder_check(kamak_json_builder *b, const kamak_json_mut *c
 kamak_status kamak_json_mut_obj_put(kamak_json_builder *b, kamak_json_mut *obj, kamak_str key,
                                     kamak_json_mut *value)
 {
+    if (b != NULL && b->status == KAMAK_OK && value != NULL && MV(value)->next != NULL &&
+        kamak_json_mut_obj_get(obj, key) == value) {
+        return KAMAK_OK; /* put back where it is, after changing it */
+    }
     KAMAK__TRY(builder_check(b, obj, value));
     if (!yyjson_mut_is_obj(MV(obj)) || (key.ptr == NULL && key.len != 0)) {
         b->status = KAMAK_ERR_INVALID_ARGUMENT;
@@ -1046,6 +1114,22 @@ kamak_status kamak_json_mut_obj_put(kamak_json_builder *b, kamak_json_mut *obj, 
         return b->status;
     }
     if (!yyjson_mut_obj_put(MV(obj), k, MV(value))) {
+        b->status = KAMAK_ERR_INTERNAL;
+        return b->status;
+    }
+    return KAMAK_OK;
+}
+
+kamak_status kamak__json_mut_obj_add(kamak_json_builder *b, kamak_json_mut *obj, kamak_str key,
+                                     kamak_json_mut *value)
+{
+    KAMAK__TRY(builder_check(b, obj, value));
+    yyjson_mut_val *k = yyjson_mut_strncpy(b->doc, key.ptr != NULL ? key.ptr : "", key.len);
+    if (k == NULL) {
+        b->status = KAMAK_ERR_NO_MEMORY;
+        return b->status;
+    }
+    if (!yyjson_mut_obj_add(MV(obj), k, MV(value))) {
         b->status = KAMAK_ERR_INTERNAL;
         return b->status;
     }
@@ -1069,7 +1153,7 @@ kamak_status kamak__json_without(const kamak_json *obj, kamak_str key, const kam
             lim.max_input_bytes = SIZE_MAX / 2;
             lim.max_string_bytes = SIZE_MAX / 2;
             lim.max_container_items = SIZE_MAX / 2;
-            lim.max_depth = 512;
+            lim.max_depth = UINT32_MAX;      /* bounded when obj was parsed */
             lim.allow_duplicate_keys = true; /* obj was accepted as it is */
             st = kamak_json_parse(text, len, &lim, alloc, out, NULL);
             kamak_free(alloc, text);

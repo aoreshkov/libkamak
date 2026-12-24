@@ -151,6 +151,23 @@ UTEST(arena, max_bytes_cap)
     kamak_arena_destroy(a);
 }
 
+UTEST(arena, a_cap_below_the_block_size_is_usable)
+{
+    kamak_arena *a = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_arena_create(NULL, 0, 4096, &a)); /* a block is 4096 plus a header */
+    EXPECT_TRUE(kamak_arena_alloc(a, 1, 1) != NULL);
+    EXPECT_TRUE(kamak_arena_alloc(a, 3000, 1) != NULL);
+    EXPECT_TRUE(kamak_arena_alloc(a, 3000, 1) == NULL);
+    EXPECT_LE(kamak_arena_footprint(a), (size_t)4096);
+    kamak_arena_destroy(a);
+    /* What is left after a full block is usable too. */
+    ASSERT_EQ(KAMAK_OK, kamak_arena_create(NULL, 1024, 2048, &a));
+    EXPECT_TRUE(kamak_arena_alloc(a, 1024, 1) != NULL);
+    EXPECT_TRUE(kamak_arena_alloc(a, 512, 1) != NULL);
+    EXPECT_LE(kamak_arena_footprint(a), (size_t)2048);
+    kamak_arena_destroy(a);
+}
+
 UTEST(arena, out_of_memory)
 {
     test_alloc t;

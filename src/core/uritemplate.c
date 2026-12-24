@@ -354,15 +354,53 @@ typedef struct match_ctx {
     const char *uri;
     size_t len;
     kamak__uri_var *vars;
-    uint32_t budget;
+    uint32_t budget; /* positions tried */
+    uint64_t work;   /* bytes scanned */
 } match_ctx;
 
 #define MATCH_BUDGET 20000u
+/* Enough for a long URI to be scanned by many variables, whatever its length. */
+#define MATCH_WORK(len) ((uint64_t)(len) * 64u + 100000u)
+
+/* Charges @p n scanned bytes. When the work runs out, matching gives up. */
+static void charge(match_ctx *m, size_t n)
+{
+    if (n >= m->work) {
+        m->work = 0;
+        m->budget = 0;
+    } else {
+        m->work -= n;
+    }
+}
+
+static unsigned hex_value(unsigned char c)
+{
+    if (is_digit(c)) {
+        return (unsigned)(c - '0');
+    }
+    if (c >= 'a' && c <= 'f') {
+        return (unsigned)(c - 'a' + 10);
+    }
+    return (unsigned)(c - 'A' + 10);
+}
+
+/* The byte that the "%XX" at @p p stands for. */
+static unsigned char triplet(const char *p)
+{
+    return (unsigned char)((hex_value((unsigned char)p[1]) << 4) | hex_value((unsigned char)p[2]));
+}
+
+/* A UTF-8 continuation byte: it belongs to the character before it. */
+static bool is_continuation(unsigned char c)
+{
+    return (c & 0xC0u) == 0x80u;
+}
 
 static bool match_parts(match_ctx *m, size_t part, size_t pos);
 
-/* Length of one value unit at pos (1 char, or 3 for "%XX"), or 0 if not allowed. */
-static size_t unit_len(const match_ctx *m, size_t pos, tmpl_op op)
+/* Length of one value unit at pos (1 char, or 3 for "%XX"), or 0 if not allowed. @p last: no
+ * variable of the expression follows, so a label value may hold a '.', which is unreserved. */
+static size_t unit_len(const match_ctx *m, size_t pos, tmpl_op op, bool last)
 {
     unsigned char c = (unsigned char)m->uri[pos];
     if (c == '%') {
@@ -374,10 +412,39 @@ static size_t unit_len(const match_ctx *m, size_t pos, tmpl_op op)
     if (op == OP_RESERVED || op == OP_FRAGMENT) {
         return (is_unreserved(c) || is_reserved(c)) ? 1 : 0;
     }
-    if (op == OP_LABEL && c == '.') {
+    if (op == OP_LABEL && c == '.' && !last) {
         return 0; /* the separator */
     }
     return is_unreserved(c) ? 1 : 0;
+}
+
+/* The unit at @p pos continues the UTF-8 character of the unit before it. Prefix lengths count
+ * characters (RFC 6570 section 2.4.1), so such a unit counts for nothing. */
+static bool unit_continues(const match_ctx *m, size_t pos, size_t unit)
+{
+    return unit == 3 && is_continuation(triplet(m->uri + pos));
+}
+
+/* The end of the longest value at @p pos of at most @p max characters (0: any number). */
+static size_t value_end(match_ctx *m, size_t pos, tmpl_op op, bool last, uint32_t max)
+{
+    size_t end = pos;
+    uint32_t chars = 0;
+    while (end < m->len) {
+        size_t u = unit_len(m, end, op, last);
+        if (u == 0) {
+            break;
+        }
+        if (end == pos || !unit_continues(m, end, u)) {
+            if (max != 0 && chars == max) {
+                break;
+            }
+            chars++;
+        }
+        end += u;
+    }
+    charge(m, end - pos);
+    return end;
 }
 
 static void undefine_from(match_ctx *m, const tmpl_part *p, size_t k)
@@ -422,17 +489,8 @@ static bool match_item(match_ctx *m, size_t part, size_t k, size_t pos)
         vstart = pos;
     }
 
-    /* Longest run of allowed units first, then shorter ones, one unit at a time. */
-    size_t end = vstart;
-    uint32_t chars = 0;
-    while (end < m->len && (var->max_len == 0 || chars < var->max_len)) {
-        size_t u = unit_len(m, end, p->op);
-        if (u == 0) {
-            break;
-        }
-        end += u;
-        chars++;
-    }
+    /* Longest run of allowed units first, then shorter ones, one character at a time. */
+    size_t end = value_end(m, vstart, p->op, k + 1 == p->var_count, var->max_len);
     for (;;) {
         out->defined = true;
         out->value = (kamak_str){m->uri + vstart, end - vstart};
@@ -447,8 +505,12 @@ static bool match_item(match_ctx *m, size_t part, size_t k, size_t pos)
         if (m->budget == 0 || end == vstart) {
             break;
         }
-        /* Step back one unit. A '%' cannot be a hex digit, so "%XX" is unambiguous. */
-        end -= (end - vstart >= 3 && m->uri[end - 3] == '%') ? 3 : 1;
+        /* Step back one character. A '%' cannot be a hex digit, so "%XX" is unambiguous. */
+        size_t unit;
+        do {
+            unit = (end - vstart >= 3 && m->uri[end - 3] == '%') ? 3 : 1;
+            end -= unit;
+        } while (end > vstart && unit_continues(m, end, unit));
     }
     out->defined = false;
     return false;
@@ -462,16 +524,25 @@ static bool match_query(match_ctx *m, size_t part, size_t pos)
     if (pos >= m->len || m->uri[pos] != op_prefix(p->op)) {
         return match_parts(m, part + 1, pos);
     }
+    size_t longest = 0; /* a longer name is none of ours, so the scan can stop there */
+    for (size_t k = 0; k < p->var_count; k++) {
+        size_t n = m->t->vars[p->first_var + k].name.len;
+        longest = n > longest ? n : longest;
+    }
     size_t i = pos + 1;
     for (;;) {
         size_t name_start = i;
-        while (i < m->len && m->uri[i] != '=' && m->uri[i] != '&' && m->uri[i] != '#') {
+        while (i < m->len && i - name_start <= longest && m->uri[i] != '=' && m->uri[i] != '&' &&
+               m->uri[i] != '#') {
             i++;
         }
+        charge(m, i - name_start);
         kamak_str name = {m->uri + name_start, i - name_start};
+        const tmpl_var *var = NULL;
         kamak__uri_var *slot = NULL;
         for (size_t k = 0; k < p->var_count; k++) {
             if (kamak_str_eq(m->t->vars[p->first_var + k].name, name)) {
+                var = &m->t->vars[p->first_var + k];
                 slot = &m->vars[p->first_var + k];
                 break;
             }
@@ -489,12 +560,9 @@ static bool match_query(match_ctx *m, size_t part, size_t pos)
         if (i < m->len && m->uri[i] == '=') {
             i++;
             vstart = i;
-            while (i < m->len) {
-                size_t u = unit_len(m, i, OP_QUERY);
-                if (u == 0) {
-                    break;
-                }
-                i += u;
+            i = value_end(m, i, OP_QUERY, true, 0);
+            if (var->max_len != 0 && value_end(m, vstart, OP_QUERY, true, var->max_len) != i) {
+                return false; /* longer than the template's prefix allows */
             }
         }
         slot->defined = true;
@@ -505,6 +573,39 @@ static bool match_query(match_ctx *m, size_t part, size_t pos)
         }
         return match_parts(m, part + 1, i);
     }
+}
+
+/*
+ * The position after literal @p lit at @p pos, or SIZE_MAX if it is not there. Expansion
+ * percent-encodes the non-ASCII characters of a literal (RFC 6570 section 3.1), so a byte above
+ * 0x7F equals its "%XX", on either side. Everything else compares as written.
+ */
+static size_t match_literal(const match_ctx *m, kamak_str lit, size_t pos)
+{
+    size_t i = 0;
+    while (i < lit.len) {
+        if (pos >= m->len) {
+            return SIZE_MAX;
+        }
+        unsigned char want = (unsigned char)lit.ptr[i];
+        size_t want_len = 1;
+        if (want == '%' && triplet(lit.ptr + i) >= 0x80) { /* compiling checked the digits */
+            want = triplet(lit.ptr + i);
+            want_len = 3;
+        }
+        unsigned char have = (unsigned char)m->uri[pos];
+        size_t have_len = 1;
+        if (want >= 0x80 && have == '%' && unit_len(m, pos, OP_SIMPLE, true) == 3) {
+            have = triplet(m->uri + pos);
+            have_len = 3;
+        }
+        if (want != have) {
+            return SIZE_MAX;
+        }
+        i += want_len;
+        pos += have_len;
+    }
+    return pos;
 }
 
 static bool match_parts(match_ctx *m, size_t part, size_t pos)
@@ -518,11 +619,8 @@ static bool match_parts(match_ctx *m, size_t part, size_t pos)
     }
     const tmpl_part *p = &m->t->parts[part];
     if (!p->is_expr) {
-        if (m->len - pos < p->literal.len ||
-            memcmp(m->uri + pos, p->literal.ptr, p->literal.len) != 0) {
-            return false;
-        }
-        return match_parts(m, part + 1, pos + p->literal.len);
+        size_t end = match_literal(m, p->literal, pos);
+        return end != SIZE_MAX && match_parts(m, part + 1, end);
     }
     if (p->op == OP_QUERY || p->op == OP_QUERY_CONT) {
         return match_query(m, part, pos);
@@ -550,7 +648,8 @@ bool kamak__uritemplate_match(const kamak__uritemplate *t, kamak_str uri, kamak_
         vars[i].value = (kamak_str){NULL, 0};
         vars[i].defined = false;
     }
-    match_ctx m = {t, uri.ptr != NULL ? uri.ptr : "", uri.len, vars, MATCH_BUDGET};
+    match_ctx m = {
+        t, uri.ptr != NULL ? uri.ptr : "", uri.len, vars, MATCH_BUDGET, MATCH_WORK(uri.len)};
     bool ok = match_parts(&m, 0, 0);
     if (!ok) {
         for (size_t i = 0; i < t->var_count; i++) {
@@ -559,17 +658,6 @@ bool kamak__uritemplate_match(const kamak__uritemplate *t, kamak_str uri, kamak_
         }
     }
     return ok;
-}
-
-static unsigned hex_value(unsigned char c)
-{
-    if (is_digit(c)) {
-        return (unsigned)(c - '0');
-    }
-    if (c >= 'a' && c <= 'f') {
-        return (unsigned)(c - 'a' + 10);
-    }
-    return (unsigned)(c - 'A' + 10);
 }
 
 kamak_status kamak__pct_decode(kamak_str in, char *out, size_t *out_len)
@@ -585,8 +673,7 @@ kamak_status kamak__pct_decode(kamak_str in, char *out, size_t *out_len)
                 !is_hex((unsigned char)in.ptr[i + 2])) {
                 return KAMAK_ERR_PARSE;
             }
-            out[o++] = (char)((hex_value((unsigned char)in.ptr[i + 1]) << 4) |
-                              hex_value((unsigned char)in.ptr[i + 2]));
+            out[o++] = (char)triplet(in.ptr + i);
             i += 2;
         } else {
             out[o++] = (char)c;

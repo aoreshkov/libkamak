@@ -237,6 +237,17 @@ UTEST(sse_public, options_and_limits)
     EXPECT_EQ(KAMAK_ERR_LIMIT_EXCEEDED, kamak_sse_feed(p, "data: 123\n", 10, on_pub, &g));
     kamak_sse_free(p);
 
+    /* The limit counts the LF that joins two lines, and nothing else. */
+    o.max_event_bytes = 10;
+    ASSERT_EQ(KAMAK_OK, kamak_sse_create(&o, NULL, &p));
+    pub_reset(&g);
+    EXPECT_EQ(KAMAK_OK, kamak_sse_feed(p, "data:12345\ndata:6789\n\n", 23, on_pub, &g));
+    EXPECT_EQ(KAMAK_OK, kamak_sse_feed(p, "data:\ndata:\n\n", 13, on_pub, &g));
+    EXPECT_EQ(KAMAK_ERR_LIMIT_EXCEEDED,
+              kamak_sse_feed(p, "data:12345\ndata:67890\n\n", 24, on_pub, &g));
+    o.max_event_bytes = 8;
+    kamak_sse_free(p);
+
     /* An event type over 256 bytes. */
     ASSERT_EQ(KAMAK_OK, kamak_sse_create(NULL, NULL, &p));
     char line[300];

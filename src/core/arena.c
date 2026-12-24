@@ -34,6 +34,14 @@ static size_t arena_padding(const arena_block *b, size_t used, size_t align)
 static arena_block *arena_new_block(kamak_arena *a, size_t min_payload)
 {
     size_t payload = a->block_size > min_payload ? a->block_size : min_payload;
+    if (a->max_bytes != 0) {
+        /* Near the cap, a block smaller than the preferred size that still holds the request. */
+        size_t left = a->max_bytes - a->footprint; /* the footprint never passes the cap */
+        left = left > offsetof(arena_block, data) ? left - offsetof(arena_block, data) : 0;
+        if (payload > left && left >= min_payload) {
+            payload = left;
+        }
+    }
     size_t total;
     if (kamak__add_overflow(payload, offsetof(arena_block, data), &total)) {
         return NULL;

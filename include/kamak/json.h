@@ -73,8 +73,13 @@ typedef struct kamak_json_limits {
 /** Details of a parse failure. */
 typedef struct kamak_json_error {
     kamak_status status; /**< Same value kamak_json_parse() returned. */
-    size_t offset;       /**< Byte offset in the input where the problem was detected. */
-    char message[96];    /**< NUL-terminated English description. */
+    /**
+     * Byte offset in the input where the problem was detected. For a string or container over a
+     * limit, where it starts; for a repeated member name, where its object starts. 0 for errors
+     * that have no place in the input, such as #KAMAK_ERR_NO_MEMORY.
+     */
+    size_t offset;
+    char message[96]; /**< NUL-terminated English description. */
 } kamak_json_error;
 
 /* ------------------------------------------------------------------------- */
@@ -95,7 +100,8 @@ typedef struct kamak_json kamak_json;         /**< A value inside an ::kamak_jso
  * @param out    Receives the document on success; set to NULL on failure.
  * @param err    Optional; filled on failure.
  * @return KAMAK_OK, KAMAK_ERR_PARSE, KAMAK_ERR_INVALID_UTF8, KAMAK_ERR_LIMIT_EXCEEDED,
- *         KAMAK_ERR_DUPLICATE_KEY, KAMAK_ERR_NO_MEMORY or KAMAK_ERR_INVALID_ARGUMENT.
+ *         KAMAK_ERR_DUPLICATE_KEY, KAMAK_ERR_NO_MEMORY, KAMAK_ERR_INVALID_ARGUMENT, or
+ *         KAMAK_ERR_UNSUPPORTED if @p limits comes from a newer libkamak.
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_json_parse(const char *data, size_t len,
                                                         const kamak_json_limits *limits,
@@ -217,7 +223,8 @@ KAMAK_API kamak_json_mut *kamak_json_mut_parse(kamak_json_builder *b, kamak_str 
  * @param limits NULL selects #KAMAK_JSON_LIMITS_INIT.
  * @return The value, or NULL with the error recorded in @p b: KAMAK_ERR_PARSE,
  *         KAMAK_ERR_INVALID_UTF8, KAMAK_ERR_LIMIT_EXCEEDED, KAMAK_ERR_DUPLICATE_KEY,
- *         KAMAK_ERR_NO_MEMORY or KAMAK_ERR_INVALID_ARGUMENT.
+ *         KAMAK_ERR_NO_MEMORY, KAMAK_ERR_INVALID_ARGUMENT, or KAMAK_ERR_UNSUPPORTED if
+ *         @p limits comes from a newer libkamak.
  */
 KAMAK_API kamak_json_mut *kamak_json_mut_parse_ex(kamak_json_builder *b, kamak_str text,
                                                   const kamak_json_limits *limits);
@@ -248,7 +255,8 @@ KAMAK_API kamak_json_mut *kamak_json_mut_parse_ex(kamak_json_builder *b, kamak_s
  * @param limits NULL selects #KAMAK_JSON_LIMITS_INIT.
  * @return The value, or NULL with the error recorded in @p b: KAMAK_ERR_PARSE,
  *         KAMAK_ERR_INVALID_UTF8, KAMAK_ERR_LIMIT_EXCEEDED, KAMAK_ERR_DUPLICATE_KEY,
- *         KAMAK_ERR_NO_MEMORY or KAMAK_ERR_INVALID_ARGUMENT.
+ *         KAMAK_ERR_NO_MEMORY, KAMAK_ERR_INVALID_ARGUMENT, or KAMAK_ERR_UNSUPPORTED if
+ *         @p limits comes from a newer libkamak.
  */
 KAMAK_API kamak_json_mut *kamak_json_mut_raw(kamak_json_builder *b, kamak_str text,
                                              const kamak_json_limits *limits);
@@ -256,12 +264,20 @@ KAMAK_API kamak_json_mut *kamak_json_mut_raw(kamak_json_builder *b, kamak_str te
 /**
  * Sets member @p key of @p obj to @p value, replacing any existing member with
  * that name. @p key is copied. A NULL @p value propagates the builder's error.
+ *
+ * @p value must come from @p b and can be placed in a container once: one that is or was in a
+ * container (such as a value kamak_json_mut_obj_get() returned) fails with
+ * KAMAK_ERR_INVALID_ARGUMENT, except to set the member it already is, which changes nothing.
+ * Do not place a container inside itself, at any depth.
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_json_mut_obj_put(kamak_json_builder *b,
                                                               kamak_json_mut *obj, kamak_str key,
                                                               kamak_json_mut *value);
 
-/** Appends @p value to @p arr. A NULL @p value propagates the builder's error. */
+/**
+ * Appends @p value to @p arr. A NULL @p value propagates the builder's error. The same rules as
+ * for kamak_json_mut_obj_put() apply to @p value.
+ */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_json_mut_arr_push(kamak_json_builder *b,
                                                                kamak_json_mut *arr,
                                                                kamak_json_mut *value);
