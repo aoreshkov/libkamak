@@ -2881,7 +2881,9 @@ static bool check_any_of(vctx *vc, const node *n, const kamak_json *inst, const 
     for (size_t i = 0; i < n->any_of.count && vc->fatal == KAMAK_OK; i++) {
         verdict v = probe(vc, n->any_of.items[i], inst, at, m);
         maybe = maybe || v == MAYBE;
-        best = v > best ? v : best;
+        if (v > best) {
+            best = v;
+        }
         if (best == HOLDS && m == NULL) {
             break; /* every match adds annotations; without them one is enough */
         }

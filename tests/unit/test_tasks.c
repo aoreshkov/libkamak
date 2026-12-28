@@ -1102,7 +1102,7 @@ UTEST(tasks, http_routing_header_carries_the_task_id)
 
 /* ---- Client: following tasks ---------------------------------------------- */
 
-typedef enum elicit_mode { E_ANSWER, E_FAIL, E_HOLD } elicit_mode;
+typedef enum elicit_mode { EL_ANSWER, EL_FAIL, EL_HOLD } elicit_mode;
 static elicit_mode g_elicit_mode;
 static int g_elicits;
 static kamak_client_input *g_held;
@@ -1112,10 +1112,10 @@ static kamak_status c_elicit(kamak_client_input *in, void *user)
 {
     (void)user;
     g_elicits++;
-    if (g_elicit_mode == E_FAIL) {
+    if (g_elicit_mode == EL_FAIL) {
         return KAMAK_ERR_CANCELLED;
     }
-    if (g_elicit_mode == E_HOLD) {
+    if (g_elicit_mode == EL_HOLD) {
         g_held = in;
         return KAMAK_PENDING;
     }
@@ -1465,7 +1465,7 @@ UTEST(client_tasks, answers_input_requests_with_tasks_update)
     kamak_client *c = task_client(srv, true, true, NULL);
     ASSERT_TRUE(c != NULL);
 
-    g_elicit_mode = E_ANSWER;
+    g_elicit_mode = EL_ANSWER;
     g_elicits = 0;
     task_log log = {0};
     kamak_client_request *rq = call(c, "two", &log, 0);
@@ -1480,7 +1480,7 @@ UTEST(client_tasks, answers_input_requests_with_tasks_update)
     kamak_client_request_free(rq);
 
     /* Answered later, from the application's own code. */
-    g_elicit_mode = E_HOLD;
+    g_elicit_mode = EL_HOLD;
     g_elicits = 0;
     rq = call(c, "again", NULL, 0);
     ASSERT_TRUE(rq != NULL);
@@ -1515,7 +1515,7 @@ UTEST(client_tasks, answers_input_requests_with_tasks_update)
     o.now_ms_fn = fake_now;
     o.max_input_rounds = 1;
     ASSERT_EQ(KAMAK_OK, kamak_client_create(&o, &tr, &c));
-    g_elicit_mode = E_ANSWER;
+    g_elicit_mode = EL_ANSWER;
     rq = call(c, "again", NULL, 0);
     ASSERT_TRUE(rq != NULL);
     ASSERT_TRUE(settle(c, rq, NULL));
@@ -1585,7 +1585,7 @@ UTEST(client_tasks, giving_up_cancels_the_task)
     }
 
     /* A failing input callback. */
-    g_elicit_mode = E_FAIL;
+    g_elicit_mode = EL_FAIL;
     kamak_client_request *rq = call(c, "two", NULL, 0);
     ASSERT_TRUE(rq != NULL);
     ASSERT_TRUE(settle(c, rq, NULL));
@@ -1602,7 +1602,7 @@ UTEST(client_tasks, giving_up_cancels_the_task)
     ASSERT_EQ(KAMAK_OK, kamak_client_request_status(get));
     EXPECT_TRUE(kamak_str_eq(status_of(get), KAMAK_STR("cancelled")));
     kamak_client_request_free(get);
-    g_elicit_mode = E_ANSWER;
+    g_elicit_mode = EL_ANSWER;
 
     /* An expired task: tasks/get fails, and so does the request. */
     to.ttl_ms = 30;

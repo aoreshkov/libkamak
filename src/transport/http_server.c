@@ -77,10 +77,11 @@ struct hconn {
     size_t in_off; /* consumed bytes at the front */
     size_t in_len; /* bytes after them */
     size_t in_cap;
+    size_t need;    /* head_seen: bytes of head + body */
+    size_t drained; /* lingering: bytes discarded */
     enum phase phase;
     uint64_t deadline; /* ms; 0: none. PH_BUSY: only once the response is complete */
     bool head_seen;    /* the current request's head was parsed */
-    size_t need;       /* head_seen: bytes of head + body */
     bool keep_alive;   /* after the current request */
     int minor;
     bool sent_continue;
@@ -88,7 +89,6 @@ struct hconn {
     bool close_timer; /* PH_CLOSING: deadline set */
     bool linger;      /* PH_CLOSING: input is left unread; drain it before closing */
     bool lingering;   /* flushed and shut down for writing: discarding input */
-    size_t drained;   /* lingering: bytes discarded */
     bool in_stalled;  /* PH_BUSY: no memory for more input; read on with the next request */
     bool hung_up;     /* POLLHUP was reported: poll only for what can be done */
     /* Shared, under mu. */
