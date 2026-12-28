@@ -74,6 +74,19 @@ from the tag, and the ABI check now compares against it. New public APIs, all ad
 - A JSON Schema 2020-12 validator (`kamak/schema.h`), with opt-in checks of tool arguments in the
   server and of structured tool results in the client.
 
+### 0.3.0: server extensions and fixes
+
+New public APIs, all additive:
+
+- Extensions and custom methods on the server (`kamak_server_add_extension()`,
+  `kamak_server_add_method()`), two of the three extension points of SEP-3371
+  ([guide](docs/guide/extensions.md)).
+- Diagnostics from the server (`kamak_server_options.on_warning`) and the expiry of dynamically
+  registered client secrets (`kamak_oauth_credentials.client_secret_expires_at`).
+
+The release also fixes many defects in the transports, the client, the OAuth client and the schema
+validator; see the [changelog](CHANGELOG.md).
+
 ### Before 1.0
 
 Phase P7 of the plan:
