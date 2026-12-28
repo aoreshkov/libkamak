@@ -342,11 +342,14 @@ kamak_status kamak_memory_transport_create(kamak_server *server, bool http,
     t->alloc = alloc;
     t->srv = server;
     t->http = http;
-    if (!http && (kamak_conn_create(server, &t->conn) != KAMAK_OK ||
-                  kamak_session_create(server, &t->session) != KAMAK_OK)) {
+    kamak_status st = http ? KAMAK_OK : kamak_conn_create(server, &t->conn);
+    if (st == KAMAK_OK && !http) {
+        st = kamak_session_create(server, &t->session);
+    }
+    if (st != KAMAK_OK) {
         kamak_conn_destroy(t->conn);
         kamak__free(alloc, t);
-        return KAMAK_ERR_NO_MEMORY;
+        return st;
     }
     kamak__mutex_init(&t->mu);
     kamak__cond_init(&t->cv);

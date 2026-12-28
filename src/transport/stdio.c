@@ -13,6 +13,7 @@
 
 #include "buf.h"
 #include "internal.h"
+#include "server_internal.h"
 #include "sys.h"
 
 #if !defined(_WIN32)
@@ -51,14 +52,18 @@ static kamak_status std_read(void *user, void *buf, size_t cap, size_t *got)
 #if defined(_WIN32)
     DWORD n = 0;
     DWORD want = cap > 0x40000000u ? 0x40000000u : (DWORD)cap;
-    if (!ReadFile(GetStdHandle(STD_INPUT_HANDLE), buf, want, &n, NULL)) {
-        DWORD e = GetLastError();
-        if (e == ERROR_BROKEN_PIPE || e == ERROR_HANDLE_EOF) {
-            *got = 0;
-            return KAMAK_OK;
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    do {
+        if (!ReadFile(in, buf, want, &n, NULL)) {
+            DWORD e = GetLastError();
+            if (e == ERROR_BROKEN_PIPE || e == ERROR_HANDLE_EOF) {
+                *got = 0;
+                return KAMAK_OK;
+            }
+            return KAMAK_ERR_IO;
         }
-        return KAMAK_ERR_IO;
-    }
+        /* Nothing from a pipe is an empty write by the peer: one that ends fails instead. */
+    } while (n == 0 && want != 0 && GetFileType(in) == FILE_TYPE_PIPE);
     *got = n;
     return KAMAK_OK;
 #else
@@ -225,6 +230,9 @@ kamak_status kamak_stdio_serve(kamak_server *srv, const kamak_stdio_options *opt
     if (srv == NULL || (options != NULL && !KAMAK__OPTS_VALID(options, kamak_stdio_options))) {
         return KAMAK__OPTS_ERROR(options, kamak_stdio_options);
     }
+    if (kamak__atomic_load(&srv->started) == 0) {
+        return KAMAK_ERR_INVALID_ARGUMENT;
+    }
     stdio_state s;
     memset(&s, 0, sizeof s);
     s.o = (kamak_stdio_options)KAMAK_STDIO_OPTIONS_INIT;
@@ -246,9 +254,10 @@ kamak_status kamak_stdio_serve(kamak_server *srv, const kamak_stdio_options *opt
     KAMAK__TRY(kamak_conn_create(srv, &conn));
     /* One session for the connection: a legacy client activates it with initialize. */
     kamak_session *session = NULL;
-    if (kamak_session_create(srv, &session) != KAMAK_OK) {
+    kamak_status st = kamak_session_create(srv, &session);
+    if (st != KAMAK_OK) {
         kamak_conn_destroy(conn);
-        return KAMAK_ERR_NO_MEMORY;
+        return st;
     }
     kamak__mutex_init(&s.out_mu);
     kamak__mutex_init(&s.mu);

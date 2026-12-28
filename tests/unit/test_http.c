@@ -3627,6 +3627,39 @@ UTEST(http_auth, metadata_reads_only_the_callers_struct_size)
     kamak_server_destroy(srv);
 }
 
+UTEST(http_auth, the_documentation_link_may_have_a_query_and_a_fragment)
+{
+    kamak_server *srv = make_auth_server();
+    ASSERT_TRUE(srv != NULL);
+    static const struct {
+        const char *url;
+        kamak_status want;
+    } links[] = {{"https://docs.example.com/mcp?lang=en&v=2#scopes", KAMAK_OK},
+                 {"https://docs.example.com/mcp#", KAMAK_OK},
+                 {"https://docs.example.com/mcp?a b", KAMAK_ERR_INVALID_ARGUMENT},
+                 {"?https://docs.example.com/", KAMAK_ERR_INVALID_ARGUMENT},
+                 {"javascript:alert(1)", KAMAK_ERR_INVALID_ARGUMENT}};
+    for (size_t i = 0; i < sizeof links / sizeof links[0]; i++) {
+        kamak_auth_resource_options a = auth_options();
+        a.resource_documentation = kamak_str_from_cstr(links[i].url);
+        kamak_http_options o = KAMAK_HTTP_OPTIONS_INIT;
+        o.auth = &a;
+        kamak_http_endpoint *ep = NULL;
+        EXPECT_EQ(links[i].want, kamak_http_endpoint_create(srv, &o, &ep));
+        if (ep != NULL) {
+            req_builder b;
+            resp r;
+            rb_init(&b, "GET", "");
+            resp_init(&r);
+            kamak_http_responder res = {r_start, r_write, r_end, &r};
+            EXPECT_EQ(KAMAK_OK, kamak_http_endpoint_metadata(ep, &b.req, &res));
+            EXPECT_TRUE(strstr(r.body, links[i].url) != NULL);
+        }
+        kamak_http_endpoint_destroy(ep);
+    }
+    kamak_server_destroy(srv);
+}
+
 UTEST(http_auth, challenges_and_grants)
 {
     kamak_server *srv = make_auth_server();

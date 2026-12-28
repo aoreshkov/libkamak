@@ -739,6 +739,11 @@ typedef struct kamak_server kamak_server;
  * sees the request metadata headers and validates them, and each request is
  * its own cancellable exchange. Otherwise it behaves like stdio. The server
  * must outlive the client. Set @p out to #KAMAK_CLIENT_TRANSPORT_INIT first.
+ *
+ * kamak_client_destroy() cancels the requests in flight and waits, without a
+ * limit, until their handlers are done. So a call that a handler deferred
+ * (#KAMAK_PENDING) must be completed first, or by another thread: a thread that
+ * destroys the client before completing the call itself waits forever.
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_memory_transport_create(kamak_server *server,
                                                                      bool http,

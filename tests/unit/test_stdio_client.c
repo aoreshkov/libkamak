@@ -564,6 +564,22 @@ UTEST(stdio_client, stubborn_server_is_terminated)
 #endif
 }
 
+/* A server that still writes when its input has ended is read, so that it can exit. */
+UTEST(stdio_client, a_server_with_output_left_exits_by_itself)
+{
+    static const char *const argv[] = {KAMAK_TEST_STDIO_PEER, "last-words", NULL};
+    kamak_stdio_client_options so = KAMAK_STDIO_CLIENT_OPTIONS_INIT;
+    so.argv = argv;
+    so.shutdown_timeout_ms = 20000;
+    kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
+    ASSERT_EQ(KAMAK_OK, kamak_stdio_client_transport_create(&so, &tr));
+    kamak_client *c = client_for(&tr);
+    ASSERT_TRUE(c != NULL);
+    uint64_t t0 = kamak__os_mono_ms();
+    kamak_client_destroy(c);
+    EXPECT_LT(kamak__os_mono_ms() - t0, (uint64_t)15000);
+}
+
 /* Creating the transport fails with want, or a request on it fails with KAMAK_ERR_IO. */
 static void expect_launch_failure(int *utest_result, const char *const *argv, kamak_status want)
 {
@@ -870,10 +886,11 @@ UTEST(stdio_client, line_endings_and_overlong_lines)
     kamak_client *c = NULL;
     ASSERT_EQ(KAMAK_OK, kamak_client_create(&o, &tr, &c));
 
-    /* 0: as is; 1: after an overlong line in one read; 2: after one in two reads. */
+    /* 0: as is; 1: after an overlong line in one read; 2: after one in two reads;
+       3: as long as allowed, with the end of its CRLF in a second read. */
     static char junk[1000];
     memset(junk, 'x', sizeof junk);
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
         kamak_client_request *rq = NULL;
         ASSERT_EQ(KAMAK_OK, kamak_client_list_tools(c, KAMAK_STR(""), NULL, &rq));
         char sent[2048];
@@ -882,7 +899,7 @@ UTEST(stdio_client, line_endings_and_overlong_lines)
         sent[n] = '\0';
         const char *id = strstr(sent, "\"id\":");
         ASSERT_TRUE(id != NULL);
-        if (i != 0) {
+        if (i == 1 || i == 2) {
             ASSERT_TRUE(put(in[1], junk, sizeof junk));
             if (i == 2) {
                 EXPECT_EQ(KAMAK_OK, kamak_client_poll(c, 0));
@@ -890,10 +907,18 @@ UTEST(stdio_client, line_endings_and_overlong_lines)
             ASSERT_TRUE(put(in[1], "\n", 1));
         }
         char line[256];
-        (void)snprintf(line, sizeof line,
-                       "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":{\"tools\":[]}}\r\n",
-                       strtol(id + 5, NULL, 10));
-        ASSERT_TRUE(put(in[1], line, strlen(line)));
+        size_t len = 0;
+        for (int pad = 0; len == 0 || (i == 3 && len < 202); pad = 202 - (int)len) {
+            (void)snprintf(line, sizeof line,
+                           "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":{\"tools\":[]}%*s}\r\n",
+                           strtol(id + 5, NULL, 10), pad, "");
+            len = strlen(line);
+        }
+        if (i == 3) {
+            ASSERT_TRUE(put(in[1], line, len - 1));
+            EXPECT_EQ(KAMAK_OK, kamak_client_poll(c, 0));
+        }
+        ASSERT_TRUE(put(in[1], i == 3 ? "\n" : line, i == 3 ? 1 : len));
         EXPECT_EQ(KAMAK_OK, kamak_client_poll(c, 0));
         EXPECT_EQ(KAMAK_OK, kamak_client_request_status(rq));
         kamak_client_request_free(rq);

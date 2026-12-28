@@ -148,7 +148,12 @@ static kamak_status deliver_lines(stdio_tr *t)
                 kamak__buf_consume(&t->in, start);
                 t->in_start = 0;
             }
-            if (t->in.len > t->max_line) {
+            /* A line of exactly the limit may be waiting for the end of its CRLF. */
+            size_t most = t->max_line;
+            if (t->in.len != 0 && t->in.data[t->in.len - 1] == '\r') {
+                most += most < SIZE_MAX;
+            }
+            if (t->in.len > most) {
                 kamak__buf_clear(&t->in); /* an overlong line: drop it */
                 t->skipping = true;
             }
@@ -411,6 +416,41 @@ static void release(stdio_tr *t)
     kamak__buf_dispose(&t->wr);
 }
 
+/*
+ * Waits for the server to exit. Its output is read and dropped meanwhile: a
+ * server that is blocked writing to a full pipe would not notice that its
+ * input has ended.
+ */
+static bool wait_exit(stdio_tr *t, uint32_t ms)
+{
+    uint64_t end = kamak__os_mono_ms() + ms;
+    for (;;) {
+        uint64_t now = kamak__os_mono_ms();
+        if (now >= end) {
+            return WaitForSingleObject(t->proc, 0) == WAIT_OBJECT_0;
+        }
+        if (!t->reading && !t->eof) {
+            memset(&t->rov, 0, sizeof t->rov);
+            t->rov.hEvent = t->rev;
+            t->reading = ReadFile(t->rpipe, t->chunk, (DWORD)sizeof t->chunk, NULL, &t->rov) ||
+                         GetLastError() == ERROR_IO_PENDING;
+            t->eof = !t->reading;
+        }
+        HANDLE h[2] = {t->proc, t->rev};
+        DWORD r = WaitForMultipleObjects(t->reading ? 2 : 1, h, FALSE, (DWORD)(end - now));
+        if (r == WAIT_OBJECT_0) {
+            return true;
+        }
+        if (r == WAIT_OBJECT_0 + 1) {
+            DWORD n = 0;
+            t->eof = !GetOverlappedResult(t->rpipe, &t->rov, &n, FALSE) && !io_aborted();
+            t->reading = false;
+        } else if (r == WAIT_FAILED) {
+            return false;
+        }
+    }
+}
+
 static void t_destroy(void *ctx)
 {
     stdio_tr *t = ctx;
@@ -425,7 +465,7 @@ static void t_destroy(void *ctx)
     }
     close_write(t); /* EOF on the server's stdin: the polite request to exit */
     /* Windows has no SIGTERM to send console servers: after one wait, terminate. */
-    if (t->proc != NULL && WaitForSingleObject(t->proc, t->shutdown_ms) != WAIT_OBJECT_0) {
+    if (t->proc != NULL && !wait_exit(t, t->shutdown_ms)) {
         if (t->job == NULL || !TerminateJobObject(t->job, 1)) {
             (void)TerminateProcess(t->proc, 1);
         }
@@ -1076,14 +1116,15 @@ static kamak_status flush_out(stdio_tr *t)
  */
 static kamak_status read_some(stdio_tr *t)
 {
-    char chunk[65536];
+    /* Straight into the buffer: a callback of deliver_lines() may get here again, and some
+       systems have small thread stacks (128 KiB with musl). */
+    enum { CHUNK = 65536 };
     for (int reads = 0; reads < MAX_READS_PER_POLL;) {
-        ssize_t n = read(t->rfd, chunk, sizeof chunk);
+        KAMAK__TRY(kamak__buf_reserve(&t->in, CHUNK));
+        ssize_t n = read(t->rfd, t->in.data + t->in.len, CHUNK);
         if (n > 0) {
-            if (kamak__buf_append(&t->in, chunk, (size_t)n) != KAMAK_OK) {
-                t->eof = true; /* the bytes are lost: the rest of the stream is unusable */
-                return KAMAK_ERR_NO_MEMORY;
-            }
+            t->in.len += (size_t)n;
+            t->in.data[t->in.len] = '\0';
             KAMAK__TRY(deliver_lines(t));
             reads++;
             continue;
@@ -1163,13 +1204,31 @@ static kamak_status t_fds(void *ctx, kamak_poll_fd *fds, size_t cap, size_t *cou
     return KAMAK_OK;
 }
 
-static bool wait_exit(pid_t pid, uint32_t ms)
+/* Reads and drops what the server has written, up to 1 MiB of it. */
+static void discard_output(stdio_tr *t)
+{
+    char buf[4096];
+    for (int i = 0; i < 256 && !t->eof; i++) {
+        ssize_t n = read(t->rfd, buf, sizeof buf);
+        if (n < 0 && errno != EINTR) {
+            return; /* nothing now, or an error */
+        }
+        t->eof = n == 0;
+    }
+}
+
+/*
+ * Waits for the server to exit. Its output is read meanwhile: a server that is
+ * blocked writing to a full pipe would not notice that its input has ended.
+ */
+static bool wait_exit(stdio_tr *t, uint32_t ms)
 {
     uint64_t end = kamak__os_mono_ms() + ms;
     for (;;) {
+        discard_output(t);
         int status = 0;
-        pid_t r = waitpid(pid, &status, WNOHANG);
-        if (r == pid || (r < 0 && errno != EINTR)) {
+        pid_t r = waitpid(t->pid, &status, WNOHANG);
+        if (r == t->pid || (r < 0 && errno != EINTR)) {
             return true;
         }
         if (kamak__os_mono_ms() >= end) {
@@ -1191,9 +1250,9 @@ static void t_destroy(void *ctx)
         (void)poll(&p, 1, 10);
     }
     close_write(t); /* EOF on the server's stdin: the polite request to exit */
-    if (t->pid > 0 && !wait_exit(t->pid, t->shutdown_ms)) {
+    if (t->pid > 0 && !wait_exit(t, t->shutdown_ms)) {
         kill(t->pid, SIGTERM);
-        if (!wait_exit(t->pid, t->shutdown_ms)) {
+        if (!wait_exit(t, t->shutdown_ms)) {
             kill(t->pid, SIGKILL);
             int status = 0;
             while (waitpid(t->pid, &status, 0) < 0 && errno == EINTR) {
@@ -1312,7 +1371,9 @@ static kamak_status spawn(stdio_tr *t, const kamak_stdio_client_options *o)
         kamak__free(t->alloc, path);
         if (e != 0) {
             t->pid = 0;
-            st = e == ENOENT ? KAMAK_ERR_NOT_FOUND : KAMAK_ERR_IO;
+            st = e == ENOENT   ? KAMAK_ERR_NOT_FOUND
+                 : e == ENOMEM ? KAMAK_ERR_NO_MEMORY
+                               : KAMAK_ERR_IO;
         }
     }
     if (attr_ok) {
