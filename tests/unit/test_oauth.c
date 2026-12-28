@@ -1266,6 +1266,12 @@ typedef struct world {
     char register_req[4096], token_req[4096];
     int registrations, token_requests, asked;
     char log[4096];
+    /* The MCP server at /mcp. */
+    enum { W_MCP_NONE, W_MCP_RESUME, W_MCP_SSE } mcp;
+    int gets, refused_gets; /* GETs with the token "tok", and without */
+    char last_id[32];       /* the Last-Event-ID of the latest GET */
+    char call_id[32];
+    tsock stream; /* W_MCP_SSE: the open stream */
 } world;
 
 static world g_w;
@@ -1292,6 +1298,99 @@ static void expand(char *out, size_t cap, const char *in, char from, const char 
     out[n] = '\0';
 }
 
+static void w_raw(tsock s, int status, const char *headers, const char *body)
+{
+    char head[1024];
+    (void)snprintf(head, sizeof head, "HTTP/1.1 %d X\r\n%sConnection: close\r\n\r\n%s", status,
+                   headers, body);
+    (void)send(s, head, (int)strlen(head), 0);
+}
+
+/* The answer to the request in req, whose id is `id`. */
+static void w_mcp_answer(char *out, size_t cap, const char *req, const char *id)
+{
+    const char *result = "{\"content\":[{\"type\":\"text\",\"text\":\"resumed\"}]}";
+    if (strstr(req, "\"method\":\"initialize\"") != NULL) {
+        result = g_w.mcp == W_MCP_SSE
+                     ? "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},"
+                       "\"serverInfo\":{\"name\":\"w\",\"version\":\"1\"}}"
+                     : "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},"
+                       "\"serverInfo\":{\"name\":\"w\",\"version\":\"1\"}}";
+    }
+    (void)snprintf(out, cap, "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":%s}", id, result);
+}
+
+/* Serves a request for /mcp or /messages. True if the connection stays open. */
+static bool serve_w_mcp(tsock s, const char *req, const char *path)
+{
+    static const char sse[] = "Content-Type: text/event-stream\r\n";
+    static const char none[] = "Content-Length: 0\r\n";
+    char id[32] = "";
+    char answer[512];
+    char event[640];
+    const char *ip = strstr(req, "\"id\":");
+    if (ip != NULL) {
+        size_t n = strcspn(ip + 5, ",}");
+        if (n < sizeof id) {
+            memcpy(id, ip + 5, n);
+            id[n] = '\0';
+        }
+    }
+    if (strncmp(req, "GET ", 4) == 0) {
+        const char *last = strstr(req, "\r\nLast-Event-ID: ");
+        if (g_w.mcp == W_MCP_RESUME && last == NULL) {
+            w_raw(s, 405, none, "");
+            return false;
+        }
+        if (last != NULL) {
+            size_t n = strcspn(last + 17, "\r");
+            (void)snprintf(g_w.last_id, sizeof g_w.last_id, "%.*s", (int)n, last + 17);
+        }
+        if (strstr(req, "\r\nAuthorization: Bearer tok\r\n") == NULL) {
+            g_w.refused_gets++;
+            w_raw(s, 401, "WWW-Authenticate: Bearer\r\nContent-Length: 0\r\n", "");
+            return false;
+        }
+        g_w.gets++;
+        if (g_w.mcp == W_MCP_SSE) {
+            w_raw(s, 200, sse, "event: endpoint\ndata: /messages\n\n");
+            g_w.stream = s;
+            return true;
+        }
+        w_mcp_answer(answer, sizeof answer, "", g_w.call_id);
+        (void)snprintf(event, sizeof event, "id: e2\ndata: %s\n\n", answer);
+        w_raw(s, 200, sse, event);
+        return false;
+    }
+    if (g_w.mcp == W_MCP_SSE && strcmp(path, "/mcp") == 0) {
+        w_raw(s, 405, none, "");
+        return false;
+    }
+    w_mcp_answer(answer, sizeof answer, req, id);
+    if (id[0] == '\0' || g_w.mcp == W_MCP_SSE) {
+        w_raw(s, strncmp(req, "DELETE ", 7) == 0 ? 200 : 202, none, "");
+        if (id[0] != '\0' && g_w.stream != TBAD) {
+            (void)snprintf(event, sizeof event, "event: message\ndata: %s\n\n", answer);
+            (void)send(g_w.stream, event, (int)strlen(event), 0);
+        }
+    } else if (strstr(req, "\"method\":\"tools/call\"") != NULL &&
+               strstr(req, "\r\nMcp-Session-Id: ") != NULL) {
+        /* The stream breaks after an event to resume from. */
+        (void)snprintf(g_w.call_id, sizeof g_w.call_id, "%s", id);
+        w_raw(s, 200, sse, "id: e1\nretry: 1\ndata:\n\n");
+    } else if (strstr(req, "\"method\":\"initialize\"") != NULL) {
+        char headers[128];
+        (void)snprintf(headers, sizeof headers,
+                       "Content-Type: application/json\r\nMcp-Session-Id: s1\r\n"
+                       "Content-Length: %u\r\n",
+                       (unsigned)strlen(answer));
+        w_raw(s, 200, headers, answer);
+    } else {
+        w_raw(s, 400, none, ""); /* the probe: a server of the session-based revisions */
+    }
+    return false;
+}
+
 static void serve_world(void *arg)
 {
     (void)arg;
@@ -1314,6 +1413,16 @@ static void serve_world(void *arg)
         char path[256] = "";
         char method[8] = "";
         (void)sscanf(req, "%7s %255s", method, path);
+        if (g_w.mcp != W_MCP_NONE &&
+            (strcmp(path, "/mcp") == 0 || strcmp(path, "/messages") == 0)) {
+            tsock old = g_w.stream;
+            if (!serve_w_mcp(s, req, path)) {
+                tclose(s);
+            } else if (old != TBAD) {
+                tclose(old);
+            }
+            continue;
+        }
         const char *doc = NULL;
         int status = 200;
         if (strncmp(path, "/.well-known/oauth-protected-resource", 37) == 0) {
@@ -1424,6 +1533,7 @@ static bool w_start(void)
 {
     memset(&g_w, 0, sizeof g_w);
     w_reset();
+    g_w.stream = TBAD;
     g_w.listener = listen_loopback(&g_w.port);
     return g_w.listener != TBAD && kamak__thread_create(&g_w_thread, serve_world, NULL) == KAMAK_OK;
 }
@@ -1434,6 +1544,9 @@ static void w_stop(void)
     wake(g_w.port);
     kamak__thread_join(&g_w_thread);
     tclose(g_w.listener);
+    if (g_w.stream != TBAD) {
+        tclose(g_w.stream);
+    }
 }
 
 /* Each broken document, answer or redirect ends the flow with no token, and says why. */
@@ -1686,15 +1799,17 @@ UTEST(oauth, restored_tokens_are_refreshed_without_the_user)
     t.refresh_token = "ref";
     ASSERT_EQ(KAMAK_OK, kamak_oauth_client_set_tokens(oc, &t));
     uint64_t gen = 0;
+    bool asked = false;
     ASSERT_TRUE(kamak__oauth_token(oc, server, &gen) != NULL);
 
     /* The authorization server is down for a moment: no reason to ask the user. */
     g_w.as_status = 503;
     EXPECT_EQ(KAMAK_ERR_UNAUTHORIZED,
-              kamak__oauth_challenge(oc, server, 401, KAMAK_STR("Bearer"), gen, 0));
+              kamak__oauth_challenge(oc, server, 401, KAMAK_STR("Bearer"), gen, 0, &asked));
     EXPECT_EQ(0, g_w.asked);
     g_w.as_status = 200;
-    EXPECT_EQ(KAMAK_OK, kamak__oauth_challenge(oc, server, 401, KAMAK_STR("Bearer"), gen, 0));
+    EXPECT_EQ(KAMAK_OK,
+              kamak__oauth_challenge(oc, server, 401, KAMAK_STR("Bearer"), gen, 0, &asked));
     EXPECT_STREQ("tok", kamak__oauth_token(oc, server, &gen));
     EXPECT_EQ(0, g_w.asked);
     EXPECT_EQ(0, g_w.registrations);
@@ -1819,35 +1934,39 @@ UTEST(oauth, challenges_step_up_and_move)
     kamak_oauth_client *oc = NULL;
     ASSERT_EQ(KAMAK_OK, kamak_oauth_client_create(&o, &oc));
     uint64_t gen = 0;
+    bool asked = false;
 
     /* A 403 that asks for no usable scope is final: the user is not asked. */
     static const char *const refused[] = {"", "Bearer error=\"access_denied\", scope=\"x\"",
                                           "Bearer error=\"insufficient_scope\"",
                                           "Bearer error=\"insufficient_scope\", scope=\"a\x01\""};
     for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
-        EXPECT_EQ(KAMAK_ERR_UNAUTHORIZED,
-                  kamak__oauth_challenge(oc, server, 403, kamak_str_from_cstr(refused[i]), 0, 0));
+        EXPECT_EQ(
+            KAMAK_ERR_UNAUTHORIZED,
+            kamak__oauth_challenge(oc, server, 403, kamak_str_from_cstr(refused[i]), 0, 0, &asked));
     }
     EXPECT_EQ(0, g_w.asked);
     EXPECT_TRUE(strstr(g_w.log, "refused the request (403)") != NULL);
 
     /* A 403 before any token: discovery first, then the scope it names. */
     char scope[64] = "";
-    EXPECT_EQ(KAMAK_OK, kamak__oauth_challenge(
-                            oc, server, 403,
-                            KAMAK_STR("Bearer error=\"insufficient_scope\", scope=\"w\""), 0, 0));
+    EXPECT_EQ(KAMAK_OK,
+              kamak__oauth_challenge(oc, server, 403,
+                                     KAMAK_STR("Bearer error=\"insufficient_scope\", scope=\"w\""),
+                                     0, 0, &asked));
     EXPECT_EQ(1, g_w.asked);
     EXPECT_TRUE(query_param(g_w.url, "scope", scope, sizeof scope));
     EXPECT_STREQ("w", scope);
     EXPECT_STREQ("tok", kamak__oauth_token(oc, server, &gen));
     /* Refused with an older token: the newer one is tried first. */
-    EXPECT_EQ(KAMAK_OK, kamak__oauth_challenge(oc, server, 401, KAMAK_STR("Bearer"), gen + 1, 0));
+    EXPECT_EQ(KAMAK_OK,
+              kamak__oauth_challenge(oc, server, 401, KAMAK_STR("Bearer"), gen + 1, 0, &asked));
     EXPECT_EQ(1, g_w.asked);
     /* The same scope again: it was granted, so asking once more would loop. */
     EXPECT_EQ(KAMAK_ERR_UNAUTHORIZED,
               kamak__oauth_challenge(oc, server, 403,
                                      KAMAK_STR("Bearer error=\"insufficient_scope\", scope=\"w\""),
-                                     gen, 0));
+                                     gen, 0, &asked));
     EXPECT_EQ(1, g_w.asked);
     EXPECT_TRUE(strstr(g_w.log, "which was granted: not asking again") != NULL);
 
@@ -1860,7 +1979,7 @@ UTEST(oauth, challenges_step_up_and_move)
               kamak__oauth_challenge(
                   oc, server, 401,
                   KAMAK_STR("Bearer resource_metadata=\"http://evil.example/prm\", scope=\"r\""),
-                  gen, 0));
+                  gen, 0, &asked));
     EXPECT_TRUE(strstr(g_w.log, "ignoring resource_metadata http://evil.example/prm") != NULL);
     EXPECT_EQ(2, g_w.asked);
     EXPECT_TRUE(query_param(g_w.url, "scope", scope, sizeof scope));
@@ -1868,6 +1987,123 @@ UTEST(oauth, challenges_step_up_and_move)
     EXPECT_TRUE(kamak__oauth_token(oc, server, &gen) == NULL);
     EXPECT_EQ(2, g_w.registrations); /* a registration belongs to one issuer */
     kamak_oauth_client_destroy(oc);
+    w_stop();
+}
+
+/* Two requests refused at once for different scopes: the user is asked for each. */
+UTEST(oauth, concurrent_requests_each_get_their_step_up)
+{
+    ASSERT_TRUE(w_start());
+    char server[64];
+    (void)snprintf(server, sizeof server, "http://127.0.0.1:%u/mcp", (unsigned)g_w.port);
+    kamak_oauth_client_options o = w_options();
+    kamak_oauth_client *oc = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_oauth_client_create(&o, &oc));
+    ASSERT_EQ(KAMAK_OK, kamak_oauth_client_authorize(oc, server));
+    ASSERT_EQ(1, g_w.asked);
+    uint64_t old = 0;
+    uint64_t gen = 0;
+    ASSERT_TRUE(kamak__oauth_token(oc, server, &old) != NULL);
+    const kamak_str need_a = KAMAK_STR("Bearer error=\"insufficient_scope\", scope=\"a\"");
+    const kamak_str need_b = KAMAK_STR("Bearer error=\"insufficient_scope\", scope=\"b\"");
+    const kamak_str need_c = KAMAK_STR("Bearer error=\"insufficient_scope\", scope=\"c\"");
+    bool asked_a = false;
+    bool asked_b = false;
+    EXPECT_EQ(KAMAK_OK, kamak__oauth_challenge(oc, server, 403, need_a, old, 0, &asked_a));
+    EXPECT_TRUE(asked_a);
+    EXPECT_EQ(2, g_w.asked);
+    /* The other one was sent with the old token as well: the new one is tried first. */
+    EXPECT_EQ(KAMAK_OK, kamak__oauth_challenge(oc, server, 403, need_b, old, 0, &asked_b));
+    EXPECT_FALSE(asked_b);
+    EXPECT_EQ(2, g_w.asked);
+    /* That was granted for the first request only. */
+    ASSERT_TRUE(kamak__oauth_token(oc, server, &gen) != NULL);
+    EXPECT_EQ(KAMAK_OK, kamak__oauth_challenge(oc, server, 403, need_b, gen, 1, &asked_b));
+    EXPECT_TRUE(asked_b);
+    EXPECT_EQ(3, g_w.asked);
+    char scope[64] = "";
+    EXPECT_TRUE(query_param(g_w.url, "scope", scope, sizeof scope));
+    EXPECT_TRUE(strchr(scope, 'a') != NULL && strchr(scope, 'b') != NULL);
+    /* A request the user was asked for is not asked for again, nor is a refused token. */
+    ASSERT_TRUE(kamak__oauth_token(oc, server, &gen) != NULL);
+    EXPECT_EQ(KAMAK_ERR_UNAUTHORIZED,
+              kamak__oauth_challenge(oc, server, 403, need_c, gen, 2, &asked_b));
+    asked_a = false;
+    EXPECT_EQ(KAMAK_ERR_UNAUTHORIZED,
+              kamak__oauth_challenge(oc, server, 401, KAMAK_STR("Bearer"), gen, 1, &asked_a));
+    EXPECT_EQ(3, g_w.asked);
+    kamak_oauth_client_destroy(oc);
+    w_stop();
+}
+
+/* The MCP server of the scripted world on an event stream, resumed with the last event id sent. */
+UTEST(oauth, a_refused_resumption_is_authorized)
+{
+    ASSERT_TRUE(w_start());
+    g_w.mcp = W_MCP_RESUME;
+    char server[64];
+    char issuer[64];
+    (void)snprintf(issuer, sizeof issuer, "http://127.0.0.1:%u", (unsigned)g_w.port);
+    (void)snprintf(server, sizeof server, "http://127.0.0.1:%u/mcp", (unsigned)g_w.port);
+    for (int pass = 0; pass < 2; pass++) {
+        w_reset();
+        g_w.gets = g_w.refused_gets = 0;
+        g_w.last_id[0] = '\0';
+        kamak_oauth_client_options o = w_options();
+        kamak_oauth_client *oc = NULL;
+        ASSERT_EQ(KAMAK_OK, kamak_oauth_client_create(&o, &oc));
+        kamak_oauth_tokens t = KAMAK_OAUTH_TOKENS_INIT;
+        t.server_url = server;
+        t.resource = server;
+        t.issuer = issuer;
+        t.access_token = "old"; /* good for POSTs only: as if it expired before the GET */
+        ASSERT_EQ(KAMAK_OK, kamak_oauth_client_set_tokens(oc, &t));
+        if (pass == 1) {
+            g_w.redirect = "?error=access_denied&state=$";
+        }
+        kamak_client *c = connect_with(server, oc);
+        ASSERT_TRUE(c != NULL);
+        int http = 0;
+        kamak_status st = call(c, "x", pass == 0 ? "resumed" : NULL, &http);
+        EXPECT_EQ(pass == 0 ? KAMAK_OK : KAMAK_ERR_UNAUTHORIZED, st);
+        EXPECT_EQ(1, g_w.asked);
+        EXPECT_EQ(1, g_w.refused_gets);
+        EXPECT_EQ(pass == 0 ? 1 : 0, g_w.gets);
+        EXPECT_STREQ("e1", g_w.last_id); /* on both GETs */
+        EXPECT_EQ(pass == 0 ? http : 401, http);
+        kamak_client_destroy(c);
+        kamak_oauth_client_destroy(oc);
+    }
+    w_stop();
+}
+
+/* An HTTP+SSE server refuses the GET that opens its stream. */
+UTEST(oauth, a_refused_http_sse_stream_is_authorized)
+{
+    ASSERT_TRUE(w_start());
+    g_w.mcp = W_MCP_SSE;
+    char server[64];
+    (void)snprintf(server, sizeof server, "http://127.0.0.1:%u/mcp", (unsigned)g_w.port);
+    for (int pass = 0; pass < 2; pass++) {
+        w_reset();
+        g_w.gets = g_w.refused_gets = 0;
+        kamak_oauth_client_options o = w_options();
+        kamak_oauth_client *oc = NULL;
+        ASSERT_EQ(KAMAK_OK, kamak_oauth_client_create(&o, &oc));
+        if (pass == 1) {
+            g_w.redirect = "?error=access_denied&state=$";
+        }
+        kamak_client *c = connect_with(server, oc);
+        ASSERT_TRUE(c != NULL);
+        int http = 0;
+        kamak_status st = call(c, "x", pass == 0 ? "resumed" : NULL, &http);
+        EXPECT_EQ(pass == 0 ? KAMAK_OK : KAMAK_ERR_UNAUTHORIZED, st);
+        EXPECT_EQ(1, g_w.asked);
+        EXPECT_EQ(1, g_w.refused_gets);
+        EXPECT_EQ(pass == 0 ? 1 : 0, g_w.gets);
+        kamak_client_destroy(c);
+        kamak_oauth_client_destroy(oc);
+    }
     w_stop();
 }
 

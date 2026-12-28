@@ -214,6 +214,8 @@ static const kamak_str *g_versions = modern_only;
 static size_t g_version_count = 1;
 static const kamak_allocator *g_alloc; /* NULL: the default */
 
+static bool g_follow_tasks; /* make_client: the client follows tasks */
+
 static kamak_client *make_client(script *s, unsigned flags, bool elicit)
 {
     memset(s, 0, sizeof *s);
@@ -234,6 +236,7 @@ static kamak_client *make_client(script *s, unsigned flags, bool elicit)
     o.versions = g_versions;
     o.version_count = g_version_count;
     o.allocator = g_alloc;
+    o.tasks = g_follow_tasks;
     if (elicit) {
         o.on_elicit = on_elicit;
     }
@@ -2210,6 +2213,79 @@ UTEST(client_era, concurrent_404s_wait_for_one_new_session)
     EXPECT_EQ(KAMAK_OK, kamak_client_request_status(t2));
     kamak_client_request_free(t1);
     kamak_client_request_free(t2);
+    kamak_client_destroy(c);
+    script_free(&s);
+}
+
+/* The second 404 for the old session arrives when the new one is up already. */
+UTEST(client_era, a_late_404_does_not_end_the_new_session)
+{
+    script s;
+    kamak_client *c = make_era_client(&s, KAMAK_CLIENT_TRANSPORT_HTTP, legacy_only, 1);
+    ASSERT_TRUE(c != NULL);
+    kamak_client_request *t1 = NULL;
+    kamak_client_request *t2 = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_client_call_tool(c, KAMAK_STR("a"), KAMAK_STR(""), NULL, &t1));
+    ASSERT_EQ(KAMAK_OK, kamak_client_call_tool(c, KAMAK_STR("b"), KAMAK_STR(""), NULL, &t2));
+    ASSERT_EQ(KAMAK_OK, reply(&s, 0, init_ok));
+    ASSERT_EQ(4u, s.count); /* initialize, initialized, both calls */
+    kamak_client_exchange_end(c, s.msgs[2].exchange, KAMAK_ERR_IO, 404);
+    ASSERT_EQ(KAMAK_OK, reply(&s, 4, init_ok));
+    ASSERT_EQ(7u, s.count); /* initialize, initialized, "b" again */
+    int calls = g_session_calls;
+    kamak_client_exchange_end(c, s.msgs[3].exchange, KAMAK_ERR_IO, 404);
+    EXPECT_EQ(calls, g_session_calls); /* the transport keeps the new session */
+    ASSERT_EQ(8u, s.count);
+    EXPECT_TRUE(has(s.msgs[7].body, "\"name\":\"a\""));
+    EXPECT_FALSE(kamak_client_request_done(t1));
+    ASSERT_EQ(KAMAK_OK, reply(&s, 7, "\"result\":{\"content\":[]}"));
+    EXPECT_EQ(KAMAK_OK, kamak_client_request_status(t1));
+    /* A 404 in the new session still starts another one for a request not yet sent again. */
+    kamak_client_request *t3 = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_client_call_tool(c, KAMAK_STR("c"), KAMAK_STR(""), NULL, &t3));
+    kamak_client_exchange_end(c, s.msgs[8].exchange, KAMAK_ERR_IO, 404);
+    ASSERT_EQ(10u, s.count);
+    EXPECT_TRUE(has(s.msgs[9].body, "\"method\":\"initialize\""));
+    kamak_client_request_free(t1);
+    kamak_client_request_free(t2);
+    kamak_client_request_free(t3);
+    kamak_client_destroy(c);
+    script_free(&s);
+}
+
+/* Input requests in answer to the engine's own tasks/get would escape the limit on rounds. */
+UTEST(client, a_task_poll_cannot_ask_for_input)
+{
+    script s;
+    g_follow_tasks = true;
+    kamak_client *c = make_client(&s, 0, true);
+    g_follow_tasks = false;
+    ASSERT_TRUE(c != NULL);
+    kamak_client_request *rq = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_client_call_tool(c, KAMAK_STR("t"), KAMAK_STR(""), NULL, &rq));
+    ASSERT_EQ(KAMAK_OK,
+              reply(&s, 0,
+                    "\"result\":{\"resultType\":\"task\",\"taskId\":\"T\",\"status\":\"working\","
+                    "\"createdAt\":\"2026-07-28T12:00:00Z\",\"lastUpdatedAt\":"
+                    "\"2026-07-28T12:00:00Z\",\"ttlMs\":null,\"pollIntervalMs\":100}"));
+    size_t poll = 0;
+    for (int i = 0; i < 10 && poll == 0; i++) {
+        g_now += 60000;
+        EXPECT_EQ(KAMAK_OK, kamak_client_poll(c, 0));
+        for (size_t k = 1; k < s.count; k++) {
+            poll = has(s.msgs[k].body, "\"method\":\"tasks/get\"") ? k : poll;
+        }
+    }
+    ASSERT_TRUE(poll != 0);
+    int inputs = g_inputs;
+    ASSERT_EQ(KAMAK_OK, reply(&s, poll,
+                              "\"result\":{\"resultType\":\"input_required\",\"inputRequests\":{"
+                              "\"k\":{\"method\":\"elicitation/create\",\"params\":{"
+                              "\"message\":\"again?\"}}}}"));
+    EXPECT_EQ(inputs, g_inputs);
+    EXPECT_TRUE(kamak_client_request_done(rq));
+    EXPECT_EQ(KAMAK_ERR_PROTOCOL, kamak_client_request_status(rq));
+    kamak_client_request_free(rq);
     kamak_client_destroy(c);
     script_free(&s);
 }

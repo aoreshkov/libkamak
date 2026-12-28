@@ -108,6 +108,7 @@ struct kamak_client_request {
     bool legacy;      /* the round on the wire was sent in the legacy era */
     bool release;     /* queued and about to be sent or failed */
     unsigned reinits; /* new sessions after a 404 */
+    uint64_t session; /* the c->sessions its round was sent in */
     kamak__rq_state state;
     int64_t progress_token; /* 0: none */
     uint64_t exchange;
@@ -185,6 +186,7 @@ struct kamak_client {
     kamak_str server_instructions;
     kamak_client_input *server_inputs; /* requests from the server not yet answered */
     kamak_client_input *orphans;       /* held input handles whose request ended */
+    uint64_t sessions;                 /* legacy sessions started so far: numbers the current one */
     int64_t next_id;
     uint64_t next_exchange;
     int64_t next_token;

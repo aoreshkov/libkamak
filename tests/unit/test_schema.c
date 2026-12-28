@@ -1436,6 +1436,25 @@ UTEST(schema, ignored_keywords_never_reject)
                           "{\"properties\":{\"b\":{\"pattern\":\"^y\"}}}],"
                           "\"unevaluatedProperties\":false}",
                           "{\"a\":\"1\",\"b\":\"2\"}"));
+#define KIND                                                                                       \
+    "\"properties\":{\"kind\":true},\"if\":{\"properties\":{\"kind\":{\"pattern\":\"^f\"}}},"
+#define THEN "\"then\":{\"properties\":{\"path\":{\"type\":\"string\"}}},"
+#define ELSE "\"else\":{\"properties\":{\"url\":{\"type\":\"string\"}}},"
+#define CLOSED "\"unevaluatedProperties\":false}"
+    EXPECT_EQ(1, ignoring("{" KIND THEN CLOSED, "{\"kind\":\"file\",\"path\":\"/x\"}"));
+    EXPECT_EQ(1, ignoring("{" KIND ELSE CLOSED, "{\"kind\":\"web\",\"url\":\"x\"}"));
+    EXPECT_EQ(1, ignoring("{" KIND THEN ELSE CLOSED, "{\"kind\":\"file\",\"path\":\"/x\"}"));
+    EXPECT_EQ(1, ignoring("{" KIND THEN ELSE CLOSED, "{\"kind\":\"web\",\"url\":\"x\"}"));
+    EXPECT_EQ(0, ignoring("{" KIND THEN ELSE CLOSED, "{\"kind\":\"web\",\"other\":\"x\"}"));
+    EXPECT_EQ(0, ignoring("{" KIND THEN ELSE CLOSED, "{\"kind\":\"web\",\"url\":1,\"path\":1}"));
+    EXPECT_EQ(
+        1, ignoring("{\"if\":{\"contains\":{\"pattern\":\"^x\"}},\"then\":{\"prefixItems\":[true]},"
+                    "\"unevaluatedItems\":false}",
+                    "[\"a\"]"));
+#undef KIND
+#undef THEN
+#undef ELSE
+#undef CLOSED
 
     /* It does not depend on it: the value is refused as before. */
     EXPECT_EQ(0, ignoring("{\"not\":{\"pattern\":\"^x\"}}", "7")); /* applies to strings only */

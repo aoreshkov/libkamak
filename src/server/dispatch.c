@@ -106,6 +106,11 @@ void kamak_conn_cancel_all(kamak_conn *conn)
     }
 }
 
+void kamak__conn_close(kamak_conn *conn)
+{
+    cancel_all(conn, true);
+}
+
 void kamak_conn_end_subscriptions(kamak_conn *conn)
 {
     if (conn == NULL) {

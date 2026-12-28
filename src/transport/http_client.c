@@ -131,6 +131,7 @@ typedef struct hx {
     kamak__buf challenge; /* WWW-Authenticate values of the response */
     uint64_t auth_gen;    /* the token generation sent (0: none) */
     unsigned auth_attempts;
+    bool auth_asked; /* the user was asked on its behalf */
     int auth_http;   /* the refusal awaiting authorization: 401 or 403 */
     bool await_auth; /* refused: authorize, then start again */
     /* HTTP+SSE. */
@@ -739,7 +740,7 @@ static bool answers_request(kamak_str body)
     return yes;
 }
 
-/* Forgets the finished transfer of a POST, which is kept to be started again. */
+/* Forgets the finished transfer of an exchange that is kept to be started again. */
 static void reset_transfer(hx *x)
 {
     kamak__buf_clear(&x->buf);
@@ -751,10 +752,12 @@ static void reset_transfer(hx *x)
     x->retry_ms = -1;
 }
 
-/* A POST the server refused: kept, without its transfer, until poll authorizes. */
+/* An exchange the server refused: kept, without its transfer, until poll authorizes. */
 static void park(hx *x, int http)
 {
+    size_t position = x->kind == HX_RESUME ? x->last_id_len : 0; /* it resumes from there */
     reset_transfer(x);
+    x->last_id_len = position;
     x->auth_http = http;
     x->await_auth = true;
 }
@@ -888,8 +891,9 @@ static void finalize(hc *t, hx *x, kamak_status res, int http)
        when it was read whole or the connection failed. */
     kamak_status err = res == KAMAK_OK || transport_failure(res) ? KAMAK_OK : res;
     kamak_status st = KAMAK_OK;
-    /* 401, or 403 with a Bearer challenge: authorize and send it again. */
-    if (res == KAMAK_OK && x->kind == HX_POST && t->o.oauth != NULL &&
+    /* 401, or 403 with a Bearer challenge: authorize and send it again. The session's stream
+       is tried again anyway, with the token held then. */
+    if (res == KAMAK_OK && x->kind != HX_LISTEN && t->o.oauth != NULL &&
         x->auth_attempts < HC_MAX_AUTH && (http == 401 || (http == 403 && x->challenge.len != 0))) {
         park(x, http);
         return;
@@ -1229,6 +1233,17 @@ static int start_due(hc *t)
     return next;
 }
 
+/* A POST waits for the HTTP+SSE stream to name its endpoint. */
+static bool held(const hc *t)
+{
+    for (const hx *x = t->xs; x != NULL; x = x->next) {
+        if (x->await_endpoint) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /*
  * Authorizes for each refused request, then starts it again (or ends its
  * exchange). The application's callbacks run meanwhile and may cancel any
@@ -1246,13 +1261,16 @@ static void run_auth(hc *t)
         unsigned attempt = x->auth_attempts++;
         uint64_t exchange = x->exchange;
         int http = x->auth_http;
+        bool stream = x->kind == HX_SSE;
+        uint64_t sse_gen = t->sse_gen;
         unlink_hx(t, x);
         kamak_status st = kamak__oauth_challenge(t->o.oauth, t->url, http,
                                                  (kamak_str){x->challenge.data, x->challenge.len},
-                                                 x->auth_gen, attempt);
+                                                 x->auth_gen, attempt, &x->auth_asked);
         kamak__buf_clear(&x->challenge);
-        if (exchange != 0 && !kamak_client_exchange_pending(t->client, exchange)) {
-            hx_free(t, x); /* cancelled */
+        if (stream ? sse_gen != t->sse_gen || !held(t)
+                   : exchange != 0 && !kamak_client_exchange_pending(t->client, exchange)) {
+            hx_free(t, x); /* cancelled, or a stream replaced or that nobody waits for */
             x = t->xs;
             continue;
         }
@@ -1263,9 +1281,11 @@ static void run_auth(hc *t)
         } else {
             hx_free(t, x);
         }
-        if (st != KAMAK_OK && exchange != 0) {
-            queue(t, exchange, true, st == KAMAK_ERR_NO_MEMORY ? st : KAMAK_ERR_UNAUTHORIZED, http,
-                  (kamak_str){NULL, 0});
+        kamak_status why = st == KAMAK_ERR_NO_MEMORY ? st : KAMAK_ERR_UNAUTHORIZED;
+        if (st != KAMAK_OK && stream) {
+            sse_lost(t, why, http); /* ends the POSTs held for it */
+        } else if (st != KAMAK_OK && exchange != 0) {
+            queue(t, exchange, true, why, http, (kamak_str){NULL, 0});
         }
         x = t->xs; /* the list may have changed */
     }

@@ -142,6 +142,28 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
   unknown or incomplete options rather than start without authorization.
 - HTTP client and `kamak_http_agent`: a connection closed by the server cannot raise SIGPIPE, and
   sockets above `FD_SETSIZE` no longer stall an external event loop with libcurl before 8.11.
+- HTTP server: a synchronous handler sees `kamak_call_is_cancelled()` when its client disconnects, and
+  when `drain_timeout_ms` has passed on stop. Before, only deferred handlers did, and stopping
+  waited for a handler that polls for its cancellation.
+- Stream resumption: a response that was written but not received can be resumed, until the client
+  names its last event. A response whose write fails is ended.
+- HTTP sessions: the idle time counts from the end of the last request. A session could expire right
+  after a request that took longer than `session_idle_timeout_ms`.
+- Tasks: a handler sees `kamak_call_is_cancelled()` once its task has outlived its TTL, also when no
+  other task request arrives.
+- Client: a 404 for an earlier session no longer ends a request when the new session is already
+  up, and a server that asks for input in answer to `tasks/get` fails the call instead of going
+  round without a limit.
+- HTTP client with OAuth: a 401 or 403 is also handled when it answers the GET that resumes a
+  stream or opens an HTTP+SSE stream, and requests refused at the same time for different scopes
+  each get their step-up authorization.
+- HTTP agent: `idle_timeout_ms` no longer ends a transfer whose data has arrived when the agent is
+  polled late.
+- stdio: `kamak_stdio_serve()` works with non-blocking streams. On Windows, the client survives the
+  end of the thread that polled it last.
+- JSON Schema: with an ignored keyword in `if`, the properties and items that `then` and `else`
+  evaluate both count for `unevaluatedProperties` and `unevaluatedItems`.
+- CMake: a project that adds libkamak with `add_subdirectory()` keeps its own build type.
 
 ## [0.2.0] - 2026-12-15
 

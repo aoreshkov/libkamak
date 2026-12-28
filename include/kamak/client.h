@@ -61,9 +61,13 @@
  *
  * Threads: a client is not synchronised. Use it, its requests and its
  * transport from one thread at a time, like a libcurl easy handle.
- * Callbacks run on the thread that drives the client (kamak_client_poll(),
- * kamak_client_wait()), or inside the call that started a request when the
- * result comes from the cache.
+ * Callbacks run on that thread, inside kamak_client_poll() and
+ * kamak_client_wait(), but also inside any other call that can complete a
+ * request: the functions that start one (the result comes from the cache, or
+ * the message cannot be sent), kamak_client_request_cancel(),
+ * kamak_client_input_respond() and kamak_client_input_fail(). A completion
+ * callback may free its request, so do not use the request after such a call
+ * unless your callbacks leave it alone.
  */
 #ifndef KAMAK_CLIENT_H
 #define KAMAK_CLIENT_H
@@ -648,7 +652,8 @@ KAMAK_API kamak_str kamak_client_request_task_id(const kamak_client_request *req
 /**
  * Cancels the request if it is still in flight (HTTP: closes the stream;
  * stdio: sends `notifications/cancelled`). It completes with
- * #KAMAK_ERR_CANCELLED.
+ * #KAMAK_ERR_CANCELLED: its completion callback runs before this returns, and
+ * may free the request.
  */
 KAMAK_API void kamak_client_request_cancel(kamak_client_request *request);
 
@@ -706,7 +711,8 @@ KAMAK_API kamak_client_request *kamak_client_input_request(const kamak_client_in
  * Consumes the handle, except on #KAMAK_ERR_INVALID_ARGUMENT for a result that
  * is not a JSON object: the caller may try again or call
  * kamak_client_input_fail(). Returns #KAMAK_ERR_CANCELLED if the request already
- * ended: the answer is dropped. Any other error fails the request.
+ * ended: the answer is dropped. Any other error fails the request, whose
+ * completion callback then runs before this returns.
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_client_input_respond(kamak_client_input *input,
                                                                   kamak_str result);
@@ -715,7 +721,8 @@ KAMAK_NODISCARD KAMAK_API kamak_status kamak_client_input_respond(kamak_client_i
  * Gives up on the input request: the request fails with @p status (a request
  * from the server gets a JSON-RPC error: -32601 for #KAMAK_ERR_UNSUPPORTED,
  * else -32603). Consumes the handle. If the request already ended, only the
- * handle is freed.
+ * handle is freed. The completion callback of the request runs before this
+ * returns.
  */
 KAMAK_API void kamak_client_input_fail(kamak_client_input *input, kamak_status status);
 

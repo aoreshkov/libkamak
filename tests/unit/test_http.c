@@ -129,6 +129,28 @@ static kamak_status h_slow(kamak_call *call, void *user)
     return kamak_call_add_text(call, KAMAK_STR("slow"));
 }
 
+static atomic_int g_watch_running;
+static atomic_int g_watch_cancelled;
+static atomic_int g_watch_timeouts;
+
+/* A synchronous handler that works until its call is cancelled, or for 10 s. */
+static kamak_status h_watch(kamak_call *call, void *user)
+{
+    (void)user;
+    kamak_status st = kamak_call_progress(call, 1, 2, KAMAK_STR("watching"));
+    (void)st;
+    atomic_fetch_add(&g_watch_running, 1);
+    for (int i = 0; i < 1000; i++) {
+        if (kamak_call_is_cancelled(call)) {
+            atomic_fetch_add(&g_watch_cancelled, 1);
+            return KAMAK_ERR_CANCELLED;
+        }
+        tsleep_ms(10);
+    }
+    atomic_fetch_add(&g_watch_timeouts, 1);
+    return KAMAK_OK;
+}
+
 static kamak_status h_text(kamak_call *call, void *user)
 {
     (void)user;
@@ -166,7 +188,11 @@ static kamak_server *make_server(void)
     static const struct {
         const char *name;
         kamak_handler_fn fn;
-    } tools[] = {{"text", h_text}, {"progress", h_progress}, {"defer", h_defer}, {"slow", h_slow}};
+    } tools[] = {{"text", h_text},
+                 {"progress", h_progress},
+                 {"defer", h_defer},
+                 {"slow", h_slow},
+                 {"watch", h_watch}};
     for (size_t i = 0; i < sizeof tools / sizeof tools[0]; i++) {
         kamak_tool_def t = KAMAK_TOOL_DEF_INIT;
         t.name = kamak_str_from_cstr(tools[i].name);
@@ -1181,7 +1207,16 @@ UTEST(http_adapter, a_resumed_stream_replays_and_carries_on)
     EXPECT_TRUE(strstr(r.body, "finished") == NULL);
     kamak_http_exchange_close(y2);
 
-    /* Delivered: nothing left to resume. */
+    /* Written, but maybe not received: replayed until the client names the last event. */
+    for (int i = 0; i < 2; i++) {
+        EXPECT_EQ(200, resume(ep, sid, last, &g, &y));
+        EXPECT_TRUE(y == NULL);
+        EXPECT_TRUE(strstr(g.body, "finished") != NULL);
+        EXPECT_EQ(1, g.ended);
+    }
+    char all[64];
+    (void)snprintf(all, sizeof all, "%llu-3", no);
+    EXPECT_EQ(400, resume(ep, sid, all, &g, &y));
     EXPECT_EQ(400, resume(ep, sid, last, &g, &y));
     EXPECT_EQ((size_t)0, kamak_http_endpoint_open_count(ep));
     kamak_http_endpoint_destroy(ep);
@@ -1256,6 +1291,11 @@ UTEST(http_adapter, a_response_stored_while_away_is_replayed_whole)
     EXPECT_TRUE(strstr(g.body, "finished") != NULL);
     EXPECT_TRUE(strstr(g.body, "one") == NULL);
     EXPECT_EQ(1, g.ended);
+    EXPECT_EQ(200, resume(ep, sid, last, &g, &y)); /* the replay may have been lost, too */
+    EXPECT_TRUE(strstr(g.body, "finished") != NULL);
+    (void)snprintf(last, sizeof last, "%llu-2", no);
+    EXPECT_EQ(400, resume(ep, sid, last, &g, &y)); /* the client has it all */
+    (void)snprintf(last, sizeof last, "%llu-1", no);
     EXPECT_EQ(400, resume(ep, sid, last, &g, &y));
 
     /* Another one never resumed: destroying the endpoint releases it. */
@@ -1532,6 +1572,162 @@ UTEST(http_adapter, a_resumed_stream_always_ends)
     EXPECT_EQ(1, count_in(&g, "\"one\""));
     EXPECT_EQ(1, g.ended);
     EXPECT_EQ(400, resume(ep, sid, last, &g, &y));
+    kamak_http_endpoint_destroy(ep);
+    kamak_server_destroy(srv);
+}
+
+static bool g_writes_fail;
+
+static kamak_status r_write_maybe(void *ctx, const void *data, size_t len)
+{
+    return g_writes_fail ? KAMAK_ERR_IO : r_write(ctx, data, len);
+}
+
+/* A response whose write fails ends, once, and its stream waits for the client. */
+UTEST(http_adapter, a_failed_write_ends_the_response_once)
+{
+    kamak_server *srv = make_server();
+    ASSERT_TRUE(srv != NULL);
+    kamak__mutex_init(&g_def.mu);
+    kamak_http_endpoint *ep = replay_endpoint(srv, 65536, 0);
+    ASSERT_TRUE(ep != NULL);
+    char sid[33];
+    ASSERT_TRUE(open_session(ep, sid));
+
+    /* The connection the request came on. */
+    req_builder b;
+    resp r;
+    rb_legacy(&b, LEGACY_CALL("7", "defer"), sid);
+    resp_init(&r);
+    kamak_http_responder res = {r_start, r_write_maybe, r_end, &r};
+    kamak_http_exchange *x = NULL;
+    g_writes_fail = false;
+    ASSERT_EQ(KAMAK_PENDING, kamak_http_handle(ep, &b.req, &res, &x));
+    ASSERT_TRUE(x != NULL && g_def.call != NULL);
+    char last[64];
+    (void)snprintf(last, sizeof last, "%llu-0", stream_of(r.body));
+    g_writes_fail = true;
+    ASSERT_EQ(KAMAK_OK, kamak_call_progress(g_def.call, 1, 3, KAMAK_STR("one")));
+    EXPECT_EQ(1, r.ended);
+    ASSERT_EQ(KAMAK_OK, kamak_call_progress(g_def.call, 2, 3, KAMAK_STR("two")));
+    kamak_http_exchange_close(x);
+    EXPECT_EQ(1, r.ended);
+    EXPECT_FALSE(kamak_call_is_cancelled(g_def.call));
+
+    /* A GET that resumes it. */
+    resp g;
+    rb_session(&b, "GET", sid, "2025-11-25", NULL);
+    rb_hdr(&b, "Last-Event-ID", last);
+    resp_init(&g);
+    kamak_http_responder again = {r_start, r_write_maybe, r_end, &g};
+    kamak_http_exchange *y = NULL;
+    g_writes_fail = false;
+    ASSERT_EQ(KAMAK_PENDING, kamak_http_handle(ep, &b.req, &again, &y));
+    ASSERT_TRUE(y != NULL);
+    EXPECT_EQ(1, count_in(&g, "\"two\""));
+    g_writes_fail = true;
+    ASSERT_EQ(KAMAK_OK, kamak_call_progress(g_def.call, 3, 3, KAMAK_STR("three")));
+    EXPECT_EQ(1, g.ended);
+    ASSERT_EQ(KAMAK_OK, kamak_call_add_text(g_def.call, KAMAK_STR("finished")));
+    kamak_call_complete(g_def.call, KAMAK_OK);
+    g_def.call = NULL;
+    kamak_http_exchange_close(y);
+    EXPECT_EQ(1, g.ended);
+    EXPECT_EQ(1, r.ended);
+    EXPECT_EQ(200, resume(ep, sid, last, &g, &y));
+    EXPECT_TRUE(y == NULL);
+    EXPECT_EQ(1, count_in(&g, "\"three\""));
+    EXPECT_EQ(1, count_in(&g, "finished"));
+
+    /* A synchronous call: nothing is pending afterwards. */
+    rb_legacy(&b, LEGACY_CALL("8", "progress"), sid);
+    resp_init(&r);
+    x = NULL;
+    EXPECT_EQ(KAMAK_OK, kamak_http_handle(ep, &b.req, &res, &x));
+    EXPECT_TRUE(x == NULL);
+    EXPECT_EQ(1, r.ended);
+    g_writes_fail = false;
+    kamak_http_endpoint_destroy(ep);
+    kamak_server_destroy(srv);
+}
+
+/* Streams with their response written wait for a resume as well, but never at the cost of a
+   request that goes on. */
+UTEST(http_adapter, answered_streams_give_way_first)
+{
+    kamak_server *srv = make_server();
+    ASSERT_TRUE(srv != NULL);
+    kamak__mutex_init(&g_def.mu);
+    kamak_http_endpoint *ep = replay_endpoint(srv, 65536, 0);
+    ASSERT_TRUE(ep != NULL);
+    char sid[33];
+    ASSERT_TRUE(open_session(ep, sid));
+    resp r;
+    kamak_http_exchange *x = start_deferred(ep, sid, &r);
+    ASSERT_TRUE(x != NULL && g_def.call != NULL);
+    char live[64];
+    (void)snprintf(live, sizeof live, "%llu-0", stream_of(r.body));
+    kamak_http_exchange_close(x);
+    enum { N = 12 };
+    unsigned long long no[N];
+    for (int i = 0; i < N; i++) {
+        req_builder b;
+        rb_legacy(&b, LEGACY_CALL("8", "progress"), sid);
+        resp_init(&r);
+        ASSERT_EQ(200, handle(ep, &b, &r));
+        EXPECT_EQ(1, r.ended);
+        no[i] = stream_of(r.body);
+        ASSERT_TRUE(no[i] != 0);
+        EXPECT_FALSE(kamak_call_is_cancelled(g_def.call));
+    }
+    /* 8 wait: the live one and the latest 7. */
+    resp g;
+    kamak_http_exchange *y = NULL;
+    for (int i = 0; i < N; i++) {
+        char last[64];
+        (void)snprintf(last, sizeof last, "%llu-1", no[i]);
+        EXPECT_EQ(i < N - 7 ? 400 : 200, resume(ep, sid, last, &g, &y));
+        EXPECT_TRUE(y == NULL);
+    }
+    EXPECT_EQ(200, resume(ep, sid, live, &g, &y));
+    ASSERT_TRUE(y != NULL);
+    kamak_call_complete(g_def.call, KAMAK_OK);
+    g_def.call = NULL;
+    EXPECT_EQ(1, g.ended);
+    kamak_http_exchange_close(y);
+    kamak_http_endpoint_destroy(ep);
+    kamak_server_destroy(srv);
+}
+
+/* A session's idle time counts from the end of its last request, not from its start. */
+UTEST(http_adapter, a_long_request_does_not_use_up_the_idle_time)
+{
+    kamak_server *srv = make_server();
+    ASSERT_TRUE(srv != NULL);
+    kamak__mutex_init(&g_def.mu);
+    kamak_http_options o = KAMAK_HTTP_OPTIONS_INIT;
+    o.session_idle_timeout_ms = 400;
+    kamak_http_endpoint *ep = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_http_endpoint_create(srv, &o, &ep));
+    char sid[33];
+    ASSERT_TRUE(open_session(ep, sid));
+    resp r;
+    kamak_http_exchange *x = start_deferred(ep, sid, &r);
+    ASSERT_TRUE(x != NULL && g_def.call != NULL);
+    tsleep_ms(500);
+    kamak_call_complete(g_def.call, KAMAK_OK);
+    g_def.call = NULL;
+    kamak_http_exchange_close(x);
+    kamak_http_endpoint_keepalive(ep); /* ends idle sessions */
+    req_builder b;
+    rb_legacy(&b, LEGACY_CALL("8", "text"), sid);
+    resp_init(&r);
+    EXPECT_EQ(200, handle(ep, &b, &r));
+    tsleep_ms(500);
+    kamak_http_endpoint_keepalive(ep);
+    rb_legacy(&b, LEGACY_CALL("9", "text"), sid);
+    resp_init(&r);
+    EXPECT_EQ(404, handle(ep, &b, &r));
     kamak_http_endpoint_destroy(ep);
     kamak_server_destroy(srv);
 }
@@ -2709,6 +2905,95 @@ UTEST(http_server, stop_gives_up_on_a_handler_after_the_drain_timeout)
     tclose(s);
     kamak_http_server_destroy(hs);
     kamak_server_destroy(srv);
+}
+
+static bool reaches(atomic_int *v, int want)
+{
+    for (int i = 0; i < 500 && atomic_load(v) < want; i++) {
+        tsleep_ms(10);
+    }
+    return atomic_load(v) >= want;
+}
+
+/* A handler that runs on a worker thread learns that nobody waits for its answer. */
+UTEST(http_server, running_handlers_see_the_cancellation)
+{
+    enum { DISCONNECT, QUEUED, DRAIN, RESUMABLE, CASES };
+    for (int mode = 0; mode < CASES; mode++) {
+        atomic_store(&g_watch_running, 0);
+        atomic_store(&g_watch_cancelled, 0);
+        atomic_store(&g_watch_timeouts, 0);
+        kamak_server *srv = make_server();
+        ASSERT_TRUE(srv != NULL);
+        kamak_http_server_options o = KAMAK_HTTP_SERVER_OPTIONS_INIT;
+        o.workers = 1;
+        o.drain_timeout_ms = mode == DRAIN || mode == RESUMABLE ? 50 : 8000;
+        kamak_http_options ho = KAMAK_HTTP_OPTIONS_INIT;
+        ho.sse_replay_bytes = mode == RESUMABLE ? 65536 : 0;
+        o.http = &ho;
+        kamak_http_server *hs = NULL;
+        ASSERT_EQ(KAMAK_OK, kamak_http_server_create(srv, &o, &hs));
+        kamak__thread th;
+        ASSERT_EQ(KAMAK_OK, kamak__thread_create(&th, run_server, hs));
+        uint16_t port = kamak_http_server_port(hs);
+        tsock s = tconnect(port);
+        ASSERT_TRUE(s != TBAD);
+        static char buf[4096];
+        if (mode == RESUMABLE) {
+            static const char head[] =
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+                "Accept: application/json, text/event-stream\r\n%s"
+                "Content-Length: %u\r\n\r\n%s";
+            static const char body[] = LEGACY_CALL("7", "watch");
+            char msg[1024];
+            (void)snprintf(msg, sizeof msg, head, "", (unsigned)strlen(INIT_BODY), INIT_BODY);
+            ASSERT_TRUE(tsend(s, msg));
+            trecv_until(s, buf, sizeof buf, "\"serverInfo\"");
+            const char *h = strstr(buf, "Mcp-Session-Id: ");
+            ASSERT_TRUE(h != NULL);
+            char session[128];
+            (void)snprintf(session, sizeof session,
+                           "MCP-Protocol-Version: 2025-11-25\r\nMcp-Session-Id: %.32s\r\n", h + 16);
+            tclose(s);
+            s = tconnect(port);
+            ASSERT_TRUE(s != TBAD);
+            (void)snprintf(msg, sizeof msg, head, session, (unsigned)strlen(body), body);
+            ASSERT_TRUE(tsend(s, msg));
+            trecv_until(s, buf, sizeof buf, "watching");
+        } else {
+            ASSERT_TRUE(tsend(s, post(TOOL_CALL("1", "watch"), "tools/call", "watch", "")));
+        }
+        ASSERT_TRUE(reaches(&g_watch_running, 1));
+        EXPECT_EQ(0, atomic_load(&g_watch_cancelled));
+        if (mode == QUEUED) {
+            /* Gone before the only worker got to it: its handler does not work for nothing. */
+            tsock q = tconnect(port);
+            ASSERT_TRUE(q != TBAD);
+            ASSERT_TRUE(tsend(q, post(TOOL_CALL("2", "watch"), "tools/call", "watch", "")));
+            tsleep_ms(100);
+            tclose(q);
+            tsleep_ms(100);
+        }
+        if (mode != DRAIN) {
+            tclose(s);
+        }
+        if (mode == RESUMABLE) {
+            tsleep_ms(200);
+            EXPECT_EQ(0, atomic_load(&g_watch_cancelled)); /* the client may come back */
+        } else if (mode != DRAIN) {
+            EXPECT_TRUE(reaches(&g_watch_cancelled, 1));
+        }
+        kamak_http_server_stop(hs);
+        kamak__thread_join(&th);
+        EXPECT_EQ(KAMAK_OK, g_run_status);
+        EXPECT_EQ(atomic_load(&g_watch_running), atomic_load(&g_watch_cancelled));
+        EXPECT_EQ(0, atomic_load(&g_watch_timeouts));
+        if (mode == DRAIN) {
+            tclose(s);
+        }
+        kamak_http_server_destroy(hs);
+        kamak_server_destroy(srv);
+    }
 }
 
 /* Every allocation failure is survived: each response still ends once, nothing leaks. */

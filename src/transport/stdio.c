@@ -17,10 +17,33 @@
 
 #if !defined(_WIN32)
 #  include <errno.h>
+#  include <poll.h>
 #  include <unistd.h>
 #endif
 
 /* ---- Default I/O on the process's standard streams --------------------------- */
+
+#if !defined(_WIN32)
+/*
+ * After a failed read or write: true to try again, after waiting if the
+ * descriptor is non-blocking (whoever started the server may have made it so).
+ */
+static bool retry_io(int fd, short events)
+{
+    if (errno == EINTR) {
+        return true;
+    }
+#  if EAGAIN != EWOULDBLOCK
+    if (errno != EAGAIN && errno != EWOULDBLOCK) {
+#  else
+    if (errno != EAGAIN) {
+#  endif
+        return false;
+    }
+    struct pollfd p = {fd, events, 0};
+    return poll(&p, 1, -1) >= 0 || errno == EINTR;
+}
+#endif
 
 static kamak_status std_read(void *user, void *buf, size_t cap, size_t *got)
 {
@@ -45,7 +68,7 @@ static kamak_status std_read(void *user, void *buf, size_t cap, size_t *got)
             *got = (size_t)n;
             return KAMAK_OK;
         }
-        if (errno != EINTR) {
+        if (!retry_io(STDIN_FILENO, POLLIN)) {
             return KAMAK_ERR_IO;
         }
     }
@@ -66,7 +89,7 @@ static kamak_status std_write(void *user, const void *buf, size_t len)
 #else
         ssize_t n = write(STDOUT_FILENO, p, len);
         if (n < 0) {
-            if (errno == EINTR) {
+            if (retry_io(STDOUT_FILENO, POLLOUT)) {
                 continue;
             }
             return KAMAK_ERR_IO;

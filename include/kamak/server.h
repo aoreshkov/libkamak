@@ -903,7 +903,11 @@ KAMAK_API bool kamak_call_completion_is_prompt(const kamak_call *call);
 /** For completions: the argument being completed. */
 KAMAK_API void kamak_call_completion_argument(const kamak_call *call, kamak_str *name,
                                               kamak_str *value);
-/** True once the client cancelled the request. Stop work; the response is dropped. */
+/**
+ * True once the request is cancelled: by the client, because its connection is
+ * gone, because the server stops, or because the task it became was cancelled
+ * or outlived its TTL. Stop work; the response is dropped.
+ */
 KAMAK_API bool kamak_call_is_cancelled(const kamak_call *call);
 /** The builder for values passed to the kamak_call_* functions. */
 KAMAK_API kamak_json_builder *kamak_call_builder(kamak_call *call);

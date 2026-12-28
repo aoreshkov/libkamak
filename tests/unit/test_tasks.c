@@ -891,6 +891,31 @@ UTEST(tasks, ttl_limits_and_connections)
     kamak_server_destroy(srv);
 }
 
+/* A handler learns of the expiry by itself: its client is gone, and no other task request comes. */
+UTEST(tasks, an_expired_task_is_cancelled_without_other_requests)
+{
+    g_now = 1785240000000ull;
+    kamak_task_options to = KAMAK_TASK_OPTIONS_INIT;
+    to.ttl_ms = 1000;
+    kamak_server *srv = task_server(&to);
+    ASSERT_TRUE(srv != NULL);
+    ctl pend = {M_PEND, NULL, KAMAK_OK, 0, {0}};
+    ASSERT_EQ(KAMAK_OK, add(srv, "pend", KAMAK_TASK_OPTIONAL, h_ctl, &pend));
+    ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
+    capture c = {0};
+    ASSERT_EQ(KAMAK_OK, dispatch(srv, &c, CALL_TASKS("pend")));
+    cap_reset(&c);
+    ASSERT_TRUE(pend.call != NULL);
+    g_now += 999;
+    EXPECT_FALSE(kamak_call_is_cancelled(pend.call));
+    g_now += 1;
+    EXPECT_TRUE(kamak_call_is_cancelled(pend.call));
+    kamak_call_complete(pend.call, KAMAK_OK);
+    g_now -= 1000; /* a sweep now would find the task young: completing it has dropped it */
+    EXPECT_EQ(0u, kamak_server_task_count(srv));
+    kamak_server_destroy(srv);
+}
+
 /* A task-capable call of @p t as @p principal: KAMAK_OK if it became a task (its id in out). */
 static kamak_status new_task(kamak_server *srv, ctl *t, const char *principal, char out[33])
 {

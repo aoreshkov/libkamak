@@ -104,6 +104,11 @@ typedef struct kamak_http_options {
      * At most 8 streams of one session, and `max_sessions` of all of them (at
      * least 8), wait for their clients at once. Beyond that the one that has
      * waited longest is given up as after `sse_replay_timeout_ms`.
+     *
+     * A stream whose response was written waits as well, because the client may
+     * not have received it, until the client names its last event in
+     * `Last-Event-ID` (answered with `400`: there is nothing left to resume).
+     * Such streams count for the limits and are given up first.
      */
     size_t sse_replay_bytes;
     /**

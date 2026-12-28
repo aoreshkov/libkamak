@@ -152,8 +152,11 @@ static kamak_status create_replicated_server(const uint8_t key[32], kamak_server
 }
 ```
 
-The first key seals; all of them open. To rotate, put a new key first and
-keep the old one until `state_ttl_ms` has passed.
+The first key seals; all of them open. A single instance rotates by putting a
+new key first and keeping the old one until `state_ttl_ms` has passed. With
+several instances, first append the new key on all of them, then move it to the
+front on all of them, and remove the old one after `state_ttl_ms`: an instance
+that does not have the new key yet refuses what the others seal with it.
 
 ### URL mode
 

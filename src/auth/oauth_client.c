@@ -290,7 +290,8 @@ const char *kamak__oauth_token(kamak_oauth_client *oc, const char *server_url, u
 }
 
 kamak_status kamak__oauth_challenge(kamak_oauth_client *oc, const char *server_url, int http_status,
-                                    kamak_str challenge, uint64_t gen, unsigned attempt)
+                                    kamak_str challenge, uint64_t gen, unsigned attempt,
+                                    bool *asked)
 {
     (void)oc;
     (void)server_url;
@@ -298,6 +299,7 @@ kamak_status kamak__oauth_challenge(kamak_oauth_client *oc, const char *server_u
     (void)challenge;
     (void)gen;
     (void)attempt;
+    (void)asked;
     return KAMAK_ERR_UNAUTHORIZED;
 }
 
@@ -2007,7 +2009,7 @@ static kamak_status leave(oc *c, kamak_status st)
 }
 
 static kamak_status challenge(oc *c, const char *server_url, int http_status, kamak_str header,
-                              uint64_t gen, unsigned attempt)
+                              uint64_t gen, unsigned attempt, bool *asked)
 {
     oc_bind *b = bind_for(c, server_url);
     if (b == NULL) {
@@ -2016,16 +2018,21 @@ static kamak_status challenge(oc *c, const char *server_url, int http_status, ka
     if (b->token != NULL && b->gen != gen) {
         return KAMAK_OK; /* a newer token arrived meanwhile: try it first */
     }
-    if (attempt > 0 && b->asked != 0 && b->asked == gen) {
-        /* The user just authorized this request, and the server refused the token. */
+    /* A 403 to a request that others were authorized before may ask for another scope:
+       step_up() asks for it unless it was granted. */
+    if (attempt > 0 && b->asked != 0 && b->asked == gen && (*asked || http_status != 403)) {
+        /* The user just authorized, and the server refused the token. */
         say(c, "%s refused the token just authorized (HTTP %d): not asking again", b->server,
             http_status);
         return KAMAK_ERR_UNAUTHORIZED;
     }
     kamak__bearer_challenge ch;
     kamak__oauth_parse_challenge(header, &ch);
+    uint64_t before = b->asked;
     if (http_status == 403) {
-        return outcome(step_up(c, b, &ch));
+        kamak_status st = step_up(c, b, &ch);
+        *asked = *asked || b->asked != before;
+        return outcome(st);
     }
     if (attempt == 0 && b->refresh != NULL && b->issuer != NULL && b->resource != NULL) {
         kamak_status st = refresh(c, b);
@@ -2033,17 +2040,19 @@ static kamak_status challenge(oc *c, const char *server_url, int http_status, ka
             return outcome(st); /* refused tokens only: an unreachable server is no reason to ask */
         }
     }
-    return outcome(full_flow(c, b, &ch));
+    kamak_status st = full_flow(c, b, &ch);
+    *asked = *asked || b->asked != before;
+    return outcome(st);
 }
 
 kamak_status kamak__oauth_challenge(kamak_oauth_client *c, const char *server_url, int http_status,
-                                    kamak_str header, uint64_t gen, unsigned attempt)
+                                    kamak_str header, uint64_t gen, unsigned attempt, bool *asked)
 {
     if (c->busy != 0) {
         return KAMAK_ERR_UNAUTHORIZED; /* a transport polled from one of this client's callbacks */
     }
     c->busy++;
-    return leave(c, challenge(c, server_url, http_status, header, gen, attempt));
+    return leave(c, challenge(c, server_url, http_status, header, gen, attempt, asked));
 }
 
 kamak_status kamak_oauth_client_authorize(kamak_oauth_client *c, const char *server_url)

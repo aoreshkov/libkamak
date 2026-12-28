@@ -30,6 +30,7 @@
 #  include <direct.h>
 #  include <windows.h>
 #else
+#  include <fcntl.h>
 #  include <time.h>
 #  include <unistd.h>
 #endif
@@ -260,6 +261,16 @@ int main(int argc, char **argv)
         strcmp(mode, "close-stdin") == 0) {
         return scripted(mode);
     }
+#if !defined(_WIN32)
+    if (strcmp(mode, "non-blocking") == 0) {
+        for (int fd = 0; fd < 2; fd++) {
+            if (fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) != 0) {
+                return 1;
+            }
+        }
+        return serve();
+    }
+#endif
     if (strcmp(mode, "stubborn") == 0) {
 #if defined(_WIN32)
         for (;;) {
