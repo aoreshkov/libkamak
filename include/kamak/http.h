@@ -66,8 +66,10 @@ typedef struct kamak_http_options {
     size_t max_body_bytes;     /**< Larger bodies get 413. 0: 4 MiB. */
     /**
      * Sessions of session-based revisions: at most this many at once. When
-     * full, the least recently used idle session is ended to make room, one
-     * of the same principal if it has any, else `initialize` gets 503. 0: 1024.
+     * full, the least recently used idle session is ended to make room, else
+     * `initialize` gets 503. If the principal has sessions, only one of those
+     * is ended: an idle one, or else one with an open stream that its client
+     * has left (see `sse_replay_bytes`). 0: 1024.
      */
     size_t max_sessions;
     /**
@@ -149,19 +151,26 @@ typedef struct kamak_http_request {
  * exchange, and never after kamak_http_exchange_close() has returned.
  *
  * They run with locks of the endpoint held: they must not block for long, and
- * must not call any `kamak_http_exchange_*` or `kamak_http_endpoint_*` function.
- * To close the exchange from one of them, have that done after it has returned.
+ * must not call kamak_http_handle(), any `kamak_http_exchange_*` or
+ * `kamak_http_endpoint_*` function, or the server behind the endpoint. To close
+ * the exchange or handle the next request from one of them, have that done
+ * after it has returned.
+ *
+ * kamak_http_handle() copies this struct. `ctx` must stay valid until `end` has
+ * run and kamak_http_handle() has returned #KAMAK_OK, or
+ * kamak_http_exchange_close() has returned.
  */
 typedef struct kamak_http_responder {
     /**
      * Starts the response. @p body_len is the exact length of the body that
      * follows, or #KAMAK_HTTP_STREAM for a stream whose writes must be flushed
      * as they come (Server-Sent Events). @p headers excludes framing headers
-     * (Content-Length, Transfer-Encoding, Connection).
+     * (Content-Length, Transfer-Encoding, Connection). They are borrowed for
+     * the call: copy them to write them later.
      */
     kamak_status (*start)(void *ctx, int status, const kamak_header *headers, size_t header_count,
                           size_t body_len);
-    /** Body bytes. */
+    /** Body bytes, borrowed for the call: copy them to write them later. */
     kamak_status (*write)(void *ctx, const void *data, size_t len);
     /** The response is complete. Called exactly once, last, also after `start` or `write` failed.
      */
@@ -175,8 +184,9 @@ typedef struct kamak_http_endpoint kamak_http_endpoint;
 typedef struct kamak_http_exchange kamak_http_exchange;
 
 /**
- * Creates an endpoint serving @p srv (already started), which is borrowed: destroy it only after
- * the endpoint. @p options may be NULL.
+ * Creates an endpoint serving @p srv, which is borrowed: destroy it only after the endpoint.
+ * @p options may be NULL. #KAMAK_ERR_INVALID_ARGUMENT if kamak_server_start() has not succeeded
+ * for @p srv.
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_http_endpoint_create(kamak_server *srv,
                                                                   const kamak_http_options *options,
@@ -278,7 +288,7 @@ typedef struct kamak_http_server_options {
 
 /**
  * Binds and listens. @p options may be NULL. @p srv is borrowed: destroy it only after the HTTP
- * server.
+ * server. #KAMAK_ERR_INVALID_ARGUMENT if kamak_server_start() has not succeeded for it.
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_http_server_create(
     kamak_server *srv, const kamak_http_server_options *options, kamak_http_server **out);
@@ -286,14 +296,18 @@ KAMAK_NODISCARD KAMAK_API kamak_status kamak_http_server_create(
 KAMAK_API uint16_t kamak_http_server_port(const kamak_http_server *hs);
 /**
  * Serves until kamak_http_server_stop(); then drains and returns #KAMAK_OK, or
- * #KAMAK_ERR_IO if waiting for socket events failed. A server runs once:
+ * #KAMAK_ERR_IO if waiting for socket events failed. #KAMAK_ERR_NO_MEMORY or, if no
+ * worker thread could be started, #KAMAK_ERR_IO: nothing was served, and it may be
+ * called again. A server that has served runs once:
  * stopping closes its listener, and a later call returns
  * #KAMAK_ERR_INVALID_ARGUMENT, as does a call while it is running.
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_http_server_run(kamak_http_server *hs);
 /**
  * Asks a running server to stop: it stops accepting, ends subscriptions
- * gracefully and drains. Safe from any thread and from a signal handler.
+ * gracefully and drains. Safe from any thread and from a signal handler, until
+ * kamak_http_server_run() returns: only calls that began before are waited for,
+ * so make sure that none starts while the server is destroyed.
  */
 KAMAK_API void kamak_http_server_stop(kamak_http_server *hs);
 /**
@@ -303,7 +317,8 @@ KAMAK_API void kamak_http_server_stop(kamak_http_server *hs);
 KAMAK_API void kamak_http_server_destroy(kamak_http_server *hs);
 
 /**
- * Creates, runs and destroys a server: serves until an error. For a server
+ * Creates, runs and destroys a server: serves until an error, which is one of
+ * kamak_http_server_create() or kamak_http_server_run(). For a server
  * that can be stopped, use kamak_http_server_create(), kamak_http_server_run()
  * and kamak_http_server_stop().
  */
