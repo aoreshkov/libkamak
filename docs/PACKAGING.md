@@ -96,7 +96,7 @@ A shared build on Debian, where debhelper sets `CMAKE_INSTALL_LIBDIR` to `lib/<m
 | `usr/lib/<multiarch>/pkgconfig/kamak.pc` | `-dev` |
 | `usr/lib/<multiarch>/cmake/kamak/` | `-dev` |
 | `usr/lib/<multiarch>/libkamak.a`, if shipped | `-dev` |
-| `usr/share/licenses/kamak/LICENSE`, `NOTICE` | Replace with the distribution's own mechanism (`debian/copyright`, `%license`). |
+| `usr/share/licenses/kamak/`: `LICENSE`, `NOTICE`, `monocypher/LICENCE.md` and, with the bundled yyjson, `yyjson/LICENSE` | Replace with the distribution's own mechanism (`debian/copyright`, `%license`). |
 
 `kamak.pc` finds its prefix from its own location, so the installed tree can be moved. An
 absolute `CMAKE_INSTALL_LIBDIR` or `CMAKE_INSTALL_INCLUDEDIR` is written into it as it is.
@@ -134,8 +134,9 @@ On Windows, install each variant into its own prefix, because `kamak/config.h` d
 | yyjson | 0.13.0 | yes, with internal linkage | `KAMAK_USE_SYSTEM_YYJSON=ON` (0.10.0 or later) |
 | Monocypher | 4.0.3 | yes, symbols renamed to `kamak__crypto_*` | no; see [why](../DEPENDENCY_POLICY.md#why-monocypher-is-bundled) |
 | utest.h | pinned commit | no, tests only | not needed |
+| JSON Schema Test Suite | pinned commit | no, tests only | not needed |
 
-- **Pinned commits** of all three are listed in [third_party/README.md](../third_party/README.md),
+- **Pinned commits** of all four are listed in [third_party/README.md](../third_party/README.md),
   and the copies are unmodified.
 - **Licences:** each component's licence is in its `third_party/<name>/` directory and in
   `NOTICE`.

@@ -83,3 +83,10 @@ install(FILES "${PROJECT_BINARY_DIR}/kamak.pc" DESTINATION ${CMAKE_INSTALL_LIBDI
 
 install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" "${PROJECT_SOURCE_DIR}/NOTICE"
   DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/kamak)
+# The licences of the code that is built into the library.
+install(FILES "${PROJECT_SOURCE_DIR}/third_party/monocypher/LICENCE.md"
+  DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/kamak/monocypher)
+if(NOT KAMAK_USE_SYSTEM_YYJSON)
+  install(FILES "${PROJECT_SOURCE_DIR}/third_party/yyjson/LICENSE"
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/kamak/yyjson)
+endif()

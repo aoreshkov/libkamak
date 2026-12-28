@@ -2,6 +2,7 @@
 # Warning, hardening, sanitizer and coverage configuration.
 include_guard(GLOBAL)
 include(CheckCCompilerFlag)
+include(CheckCSourceCompiles)
 include(CheckLinkerFlag)
 include(CheckPIESupported)
 
@@ -100,9 +101,15 @@ if(KAMAK_ENABLE_HARDENING)
         "$<$<NOT:$<CONFIG:Debug>>:-D_FORTIFY_SOURCE=3>")
     endif()
     # -Werror: Apple clang accepts some flags it ignores (-fstack-clash-protection on arm64)
-    # with only an "unused argument" warning, which CMake does not treat as a failure.
+    # with only an "unused argument" warning, which CMake does not treat as a failure. Not if the
+    # user's own flags already cause a warning (a linker flag in CFLAGS does with Clang): then
+    # every probe would fail.
     set(_kamak_saved_required_flags "${CMAKE_REQUIRED_FLAGS}")
     string(APPEND CMAKE_REQUIRED_FLAGS " -Werror")
+    check_c_source_compiles("int main(void) { return 0; }" KAMAK_CFLAGS_ALLOW_WERROR)
+    if(NOT KAMAK_CFLAGS_ALLOW_WERROR)
+      set(CMAKE_REQUIRED_FLAGS "${_kamak_saved_required_flags}")
+    endif()
     set(_kamak_hardening_flags -fstack-protector-strong -fstack-clash-protection
       -ftrivial-auto-var-init=zero -fcf-protection=full -mbranch-protection=standard
       -fno-delete-null-pointer-checks -fno-strict-overflow -fno-strict-aliasing)
@@ -115,6 +122,9 @@ if(KAMAK_ENABLE_HARDENING)
       check_c_compiler_flag(${flag} ${_var})
       if(${_var})
         list(APPEND KAMAK_HARDENING_COMPILE ${flag})
+      elseif(flag STREQUAL "-fstack-protector-strong")
+        message(WARNING "KAMAK_ENABLE_HARDENING: the compiler refuses ${flag}, so libkamak is "
+          "built without stack protection. See CMakeFiles/CMakeConfigureLog.yaml.")
       endif()
     endforeach()
     set(CMAKE_REQUIRED_FLAGS "${_kamak_saved_required_flags}")
