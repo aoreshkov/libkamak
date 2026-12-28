@@ -31,6 +31,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
   Identifier URLs in draft-ietf-oauth-client-id-metadata-document-03, which the draft of the next
   MCP revision requires. `http` to a loopback host, a URL without a path or with the path `/`, and
   `.` or `..` path segments now give `KAMAK_ERR_INVALID_ARGUMENT`; they were accepted before.
+- `kamak_oauth_client_create()` refuses a `client_name` or `redirect_uri` that is not UTF-8.
+- `kamak_client_input_respond()` returns `KAMAK_ERR_CANCELLED` for a request that the server has
+  cancelled; it returned `KAMAK_OK` and dropped the answer.
+- A session gets notifications from the server only once its handshake has ended: after
+  `notifications/initialized`, or any request other than `ping`.
+- `kamak_protocol_version_era()` knows `2024-11-05`. Servers still refuse that revision.
+- `kamak_json_write()` sets its output to NULL whenever it fails.
+- The licences of Monocypher and of the bundled yyjson are installed with the library's own.
 
 ### Fixed
 
@@ -164,6 +172,34 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
 - JSON Schema: with an ignored keyword in `if`, the properties and items that `then` and `else`
   evaluate both count for `unevaluatedProperties` and `unevaluatedItems`.
 - CMake: a project that adds libkamak with `add_subdirectory()` keeps its own build type.
+- CMake: hardening flags are no longer dropped without a word when the compiler warns about the
+  user's own `CFLAGS`, as Clang does about `-fuse-ld=lld`. A compiler that refuses
+  `-fstack-protector-strong` gives a warning.
+- HTTP sessions: a new session makes room only at the cost of its own principal's sessions, a
+  resume never skips an event that was lost, and `kamak_http_server_run()` waits for calls of
+  `kamak_http_server_stop()` that are under way.
+- HTTP client: resumptions are paced by the server's `retry` time also after a message, an exchange
+  that cannot be resumed or authorized ends the requests that wait for it, and running out of memory
+  is reported as such.
+- stdio client: what the server still writes while it exits is read, and a line of exactly
+  `max_line_bytes` is accepted also when its CRLF arrives in two parts.
+- `kamak_stdio_serve()` refuses a server that is not started before it reads any input. The stdio
+  and in-memory transports pass on the status of a session that failed.
+- OAuth loopback helper: a browser can read the answer to a request that was refused, and a
+  cancellation no longer reaches a later wait.
+- Resource servers accept a documentation URL with a query and a fragment.
+- Servers report messages lost for lack of memory: an input request fails its call, a subscription
+  ends, and the notify functions return `KAMAK_ERR_NO_MEMORY`. A session becomes active only when
+  the response to its `initialize` could be built.
+- Integers beyond the range of `int64_t` count exactly when a `requestState` is bound to the
+  arguments of its call.
+- JSON Schema: `anyOf` and `contains` no longer refuse a value for certain when one of their
+  matches is uncertain.
+- Examples: on Windows, `stdio_client` takes arguments outside the ANSI code page, and
+  `http_stream` writes a body unchanged.
+- Documentation: `random_fn` and `now_ms_fn` must be thread-safe, the arguments of the client's
+  callbacks last only for the call, and custom notifications can be refused over HTTP. The threat
+  model covers the HTTP agent and the optional validation of tool arguments.
 
 ## [0.2.0] - 2026-12-15
 

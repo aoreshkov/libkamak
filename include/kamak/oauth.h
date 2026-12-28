@@ -3,7 +3,9 @@
  * @file oauth.h
  * @brief Authorization: the MCP client as an OAuth 2.1 client.
  *
- * Available when #KAMAK_HAS_HTTP_CLIENT is 1. Pass an ::kamak_oauth_client in
+ * Available when #KAMAK_HAS_HTTP_CLIENT is 1. It uses libcurl: a multi-threaded
+ * program calls `curl_global_init()` once at startup, before any thread
+ * authorizes. Pass an ::kamak_oauth_client in
  * ::kamak_http_client_options.oauth: the transport then sends its access token
  * with every request and, when the server answers `401` or `403` with a Bearer
  * challenge, authorizes and sends the request again. Authorizing means:

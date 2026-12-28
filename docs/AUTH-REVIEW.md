@@ -123,8 +123,8 @@ against it. The main points:
   URI would not help a native client, whose loopback redirect URI anyone can register.
   `require_iss` refuses such servers; it is off by default because many do not support RFC 9207.
 - **Fuzzing:** `fuzz_oauth` covers the `WWW-Authenticate` parser, the PRM `resource` check, the
-  PRM and authorization server metadata, and the resource server's bearer and scope checks. The
-  redirect parser and the token and registration responses are covered by unit tests only.
+  PRM and authorization server metadata, the registration and token responses, the redirect (in
+  the client and in the loopback helper), and the resource server's bearer and scope checks.
 
 ## How to build and test
 

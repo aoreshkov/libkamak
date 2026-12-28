@@ -1,7 +1,7 @@
 # libkamak API reference {#mainpage}
 
-libkamak is a C11 implementation of the Model Context Protocol (MCP): servers,
-clients, and their stdio and Streamable HTTP transports.
+libkamak is a C17 implementation of the Model Context Protocol (MCP) with C11
+public headers: servers, clients, and their stdio and Streamable HTTP transports.
 
 Include `kamak/kamak.h` for everything, or a single header:
 
