@@ -106,6 +106,7 @@ typedef struct kamak_http_callbacks {
      *           or kamak_http_agent_destroy(); #KAMAK_ERR_TIMEOUT when a
      *           timeout passed; #KAMAK_ERR_LIMIT_EXCEEDED when the body, an
      *           event or the header block was too large;
+     *           #KAMAK_ERR_PROTOCOL when the header block is malformed;
      *           #KAMAK_ERR_UNSUPPORTED when libcurl cannot speak to the URL;
      *           #KAMAK_ERR_NO_MEMORY; the status a callback stopped it with; or
      *           #KAMAK_ERR_IO for any other failure (no connection, TLS, a

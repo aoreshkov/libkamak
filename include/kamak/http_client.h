@@ -32,7 +32,8 @@ KAMAK_BEGIN_DECLS
 /** Options for kamak_http_client_transport_create(). */
 typedef struct kamak_http_client_options {
     uint32_t struct_size; /**< sizeof(kamak_http_client_options); set by the INIT macro. */
-    const char *url;      /**< Required: the MCP endpoint, `http://` or `https://` (see `oauth`). */
+    const char
+        *url; /**< Required: the MCP endpoint, `http://` or `https://` (see `oauth`). Copied. */
     /**
      * Extra header fields on every request (e.g. `Authorization`). Copied. A
      * name must be an HTTP token and a value free of CR, LF and NUL;

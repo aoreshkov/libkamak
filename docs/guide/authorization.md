@@ -191,7 +191,9 @@ should leave the user time to sign in (minutes, not seconds).
 
 The flow runs inside `kamak_client_poll()` and blocks it until the user is
 done. An application that must stay responsive authorizes first, on a
-worker thread, with `kamak_oauth_client_authorize()`, then connects.
+worker thread, with `kamak_oauth_client_authorize()`, then connects. It calls
+`curl_global_init()` once at startup, before it starts that thread: libcurl's
+global initialization is not safe while other threads use libcurl.
 
 ### The client's identity
 
