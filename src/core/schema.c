@@ -2956,10 +2956,11 @@ static bool check_in_place(vctx *vc, const node *n, const kamak_json *inst, cons
         verdict cond = probe(vc, n->if_, inst, at, m);
         const node *branch = cond != FAILS ? n->then_ : n->else_;
         if (cond == MAYBE) {
-            /* Either branch might apply. Only a value that both refuse is certainly wrong. */
-            const node *other = n->else_;
-            if (branch == NULL || other == NULL || probe(vc, branch, inst, at, m) != FAILS ||
-                probe(vc, other, inst, at, m) != FAILS) {
+            /* Either branch might apply, so both annotate. Only a value that both refuse is
+               certainly wrong. */
+            bool then_ok = n->then_ == NULL || probe(vc, n->then_, inst, at, m) != FAILS;
+            bool else_ok = n->else_ == NULL || probe(vc, n->else_, inst, at, m) != FAILS;
+            if (then_ok || else_ok) {
                 branch = NULL;
             }
             vc->unsure = true;

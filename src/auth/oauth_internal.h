@@ -18,13 +18,14 @@ KAMAK__HIDDEN const char *kamak__oauth_token(kamak_oauth_client *oc, const char 
 /*
  * The server refused a request sent with token generation @p gen (0: none):
  * @p http_status 401 or 403, @p challenge its WWW-Authenticate values joined
- * by ", ". @p attempt counts the earlier refusals of the same request.
+ * by ", ". @p attempt counts the earlier refusals of the same request. *asked
+ * is kept per request, first false: set once the user was asked on its behalf.
  * KAMAK_OK: a newer token is held; send the request again. Otherwise
  * KAMAK_ERR_UNAUTHORIZED or KAMAK_ERR_NO_MEMORY.
  */
 KAMAK__HIDDEN kamak_status kamak__oauth_challenge(kamak_oauth_client *oc, const char *server_url,
                                                   int http_status, kamak_str challenge,
-                                                  uint64_t gen, unsigned attempt);
+                                                  uint64_t gen, unsigned attempt, bool *asked);
 
 /* The parameters of the first Bearer challenge in a WWW-Authenticate value. */
 typedef struct kamak__bearer_challenge {

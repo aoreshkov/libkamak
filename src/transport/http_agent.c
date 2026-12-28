@@ -567,8 +567,12 @@ static void reap(kamak_http_agent *a)
     }
 }
 
-/* Adds the requests started from callbacks, ends cancelled and idle ones. */
-static void tend(kamak_http_agent *a)
+/*
+ * Adds the requests started from callbacks, ends cancelled ones and, with
+ * @p idle, idle ones: only right after libcurl has looked at the sockets, or a
+ * caller that polls late would lose a transfer whose bytes are waiting there.
+ */
+static void tend(kamak_http_agent *a, bool idle)
 {
     uint64_t now = kamak__os_mono_ms();
     for (kamak_http_transfer *r = a->reqs; r != NULL; r = r->next) {
@@ -584,7 +588,8 @@ static void tend(kamak_http_agent *a)
             } else {
                 finish(a, r, KAMAK_ERR_IO);
             }
-        } else if (r->idle_ms != 0 && now >= r->active_at && now - r->active_at >= r->idle_ms) {
+        } else if (idle && r->idle_ms != 0 && now >= r->active_at &&
+                   now - r->active_at >= r->idle_ms) {
             finish(a, r, KAMAK_ERR_TIMEOUT);
         }
     }
@@ -592,7 +597,7 @@ static void tend(kamak_http_agent *a)
 
 static kamak_status step(kamak_http_agent *a)
 {
-    tend(a);
+    tend(a, false);
     int running = 0;
     a->in_curl = true;
     kamak__sigpipe sp;
@@ -601,7 +606,7 @@ static kamak_status step(kamak_http_agent *a)
     kamak__os_sigpipe_restore(&sp);
     a->in_curl = false;
     reap(a);
-    tend(a);
+    tend(a, true);
     return map_multi(mc);
 }
 

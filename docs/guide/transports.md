@@ -230,7 +230,9 @@ an event that has an id and no data, so they can be resumed from the start.
 The libkamak HTTP client resumes such streams by itself. Each stream can hold up
 to `sse_replay_bytes`. At most `max_sessions` streams, 8 of one session, wait
 for their clients at once; beyond that the one that has waited longest is given
-up. Budget memory for those besides the open streams.
+up. Budget memory for those besides the open streams. A stream also waits after
+its response was written, since the connection may have failed before the client
+received it; those are given up first.
 
 ## Writing a server transport
 

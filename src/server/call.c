@@ -740,7 +740,8 @@ void kamak_call_completion_argument(const kamak_call *call, kamak_str *name, kam
 
 bool kamak_call_is_cancelled(const kamak_call *call)
 {
-    return call != NULL && kamak__atomic_load(&call->cancelled) != 0;
+    return call != NULL && (kamak__atomic_load(&call->cancelled) != 0 ||
+                            (call->task != NULL && kamak__task_expired(call->task)));
 }
 
 kamak_json_builder *kamak_call_builder(kamak_call *call)

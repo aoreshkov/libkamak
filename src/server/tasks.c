@@ -195,17 +195,25 @@ static void unlist_locked(kamak_server *srv, kamak__task *t, release_list *r)
     r->tasks = t;
 }
 
+/* Reads only what is fixed once the task is listed: no lock needed. */
+static bool expired(const kamak__task *t, uint64_t now)
+{
+    int64_t ttl = t->srv->task_opts.ttl_ms;
+    return ttl >= 0 && now >= t->created_ms && now - t->created_ms >= (uint64_t)ttl;
+}
+
+bool kamak__task_expired(const kamak__task *t)
+{
+    return t->srv->task_opts.ttl_ms >= 0 && expired(t, kamak__server_now(t->srv));
+}
+
 /* Under the lock: forgets the tasks whose time to live has passed. */
 static void sweep_locked(kamak_server *srv, uint64_t now, release_list *r)
 {
-    int64_t ttl = srv->task_opts.ttl_ms;
-    if (ttl < 0) {
-        return;
-    }
     kamak__task *t = srv->tasks;
     while (t != NULL) {
         kamak__task *next = t->next;
-        if (now >= t->created_ms && now - t->created_ms >= (uint64_t)ttl) {
+        if (expired(t, now)) {
             unlist_locked(srv, t, r);
         }
         t = next;
@@ -404,11 +412,9 @@ static kamak__task *find_live_locked(kamak_server *srv, kamak_str id, uint64_t n
     if (id.len != 32) {
         return NULL;
     }
-    int64_t ttl = srv->task_opts.ttl_ms;
     for (kamak__task *t = srv->tasks; t != NULL; t = t->next) {
         if (memcmp(t->id, id.ptr, 32) == 0) {
-            bool expired = ttl >= 0 && now >= t->created_ms && now - t->created_ms >= (uint64_t)ttl;
-            return expired ? NULL : t;
+            return expired(t, now) ? NULL : t;
         }
     }
     return NULL;
@@ -893,7 +899,9 @@ void kamak__task_settle(kamak_call *call, kamak_status st)
     }
     uint64_t now = kamak__server_now(srv);
     bool settled = false;
+    release_list r = {NULL, NULL};
     kamak__spin_lock(&srv->tasks_lock);
+    sweep_locked(srv, now, &r); /* no other task request may follow, also not for this one */
     if (t->listed && !is_terminal(t->status) && kamak__atomic_load(&call->cancelled) == 0) {
         settled = true;
         t->status = failed ? TS_FAILED : TS_COMPLETED;
@@ -910,10 +918,11 @@ void kamak__task_settle(kamak_call *call, kamak_status st)
     }
     t->call = NULL;
     kamak__spin_unlock(&srv->tasks_lock);
+    release_all(&r); /* the call still holds the task */
     kamak_free(alloc, payload);
     kamak__free(alloc, message);
     if (settled) {
-        notify(srv, t->id); /* the call still holds the task */
+        notify(srv, t->id);
     }
     kamak__call_release(call);
 }

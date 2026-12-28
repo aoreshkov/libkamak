@@ -626,7 +626,10 @@ static void serve_conn(void *arg)
     (void)sscanf(head, "%15s %127s", method, path);
     if (strcmp(path, "/sse") == 0) {
         serve_sse_bytewise(s, fd);
-    } else if (strcmp(path, "/json404") == 0) {
+    } else if (strcmp(path, "/json404") == 0 || strcmp(path, "/late404") == 0) {
+        if (path[1] == 'l') {
+            sleep_ms(100);
+        }
         char r[256];
         (void)snprintf(
             r, sizeof r,
@@ -1084,6 +1087,21 @@ UTEST(http_agent, timeouts)
     EXPECT_EQ(KAMAK_ERR_TIMEOUT, r1.st);
     EXPECT_EQ(200, r1.http);
     EXPECT_GE(kamak__os_mono_ms() - t0, (uint64_t)400);
+    /* Polled late, with the whole answer waiting in the socket: that is not silence. */
+    rec r3;
+    rec_init(&r3);
+    o.url = url(s, "/late404");
+    o.idle_timeout_ms = 300;
+    o.callbacks = &r3.cb;
+    ASSERT_EQ(KAMAK_OK, kamak_http_transfer_start(a, &o, &r3.t));
+    for (int i = 0; i < 10; i++) {
+        ASSERT_EQ(KAMAK_OK, kamak_http_agent_poll(a, 0)); /* connect and send */
+        sleep_ms(2);
+    }
+    sleep_ms(500);
+    ASSERT_TRUE(run1(a, &r3));
+    EXPECT_EQ(KAMAK_OK, r3.st);
+    EXPECT_EQ(404, r3.http);
     /* Total. */
     rec r2;
     rec_init(&r2);

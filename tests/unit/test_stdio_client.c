@@ -28,6 +28,7 @@
 #include "kamak/client.h"
 #include "kamak/server.h"
 #include "kamak/stdio.h"
+#include "sys.h"
 #include "utest.h"
 
 static kamak_status accept_all(kamak_client_input *in, void *user)
@@ -47,6 +48,16 @@ static void on_progress(kamak_client_request *rq, double progress, double total,
     (void)message;
     (void)user;
     g_progress++;
+}
+
+static void sleep_ms(unsigned ms)
+{
+#if defined(_WIN32)
+    Sleep(ms);
+#else
+    struct timespec ts = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000L};
+    (void)nanosleep(&ts, NULL);
+#endif
 }
 
 static kamak_client *client_for(kamak_client_transport *tr)
@@ -184,12 +195,9 @@ UTEST(stdio_client, calls_rounds_progress_and_cancel)
     kamak_client_destroy(c);
 }
 
-UTEST(stdio_client, large_messages_both_ways)
+/* Echoes a text larger than any pipe buffer, so writes and reads take several rounds. */
+static void echo_big(int *utest_result, kamak_client *c)
 {
-    /* Larger than any pipe buffer, so writes and reads take several rounds. */
-    static const char *const argv[] = {KAMAK_TEST_STDIO_PEER, NULL};
-    kamak_client *c = launch(argv);
-    ASSERT_TRUE(c != NULL);
     enum { BIG = 300000 };
     static char args[BIG + 16];
     static const char head[] = "{\"text\":\"";
@@ -207,6 +215,65 @@ UTEST(stdio_client, large_messages_both_ways)
     EXPECT_EQ((size_t)BIG, t.len);
     EXPECT_TRUE(t.len == BIG && t.ptr[0] == 'x' && t.ptr[BIG - 1] == 'x');
     kamak_client_request_free(rq);
+}
+
+UTEST(stdio_client, large_messages_both_ways)
+{
+    static const char *const argv[] = {KAMAK_TEST_STDIO_PEER, NULL};
+    kamak_client *c = launch(argv);
+    ASSERT_TRUE(c != NULL);
+    echo_big(utest_result, c);
+    kamak_client_destroy(c);
+}
+
+#if !defined(_WIN32)
+/* The server's own streams may be non-blocking: it waits for input, and for a full pipe to drain.
+ */
+UTEST(stdio_client, a_server_with_non_blocking_streams)
+{
+    static const char *const argv[] = {KAMAK_TEST_STDIO_PEER, "non-blocking", NULL};
+    kamak_client *c = launch(argv);
+    ASSERT_TRUE(c != NULL);
+    echo_big(utest_result, c);
+    sleep_ms(50); /* the server's stdin is empty meanwhile */
+    kamak_client_request *rq = NULL;
+    static char args[300000];
+    int n = snprintf(args, sizeof args, "{\"text\":\"%0*d\"}", 250000, 0);
+    ASSERT_EQ(KAMAK_OK, kamak_client_call_tool(c, KAMAK_STR("echo"), (kamak_str){args, (size_t)n},
+                                               NULL, &rq));
+    /* Write the request, then leave the answer in the pipe for a while. */
+    for (int i = 0; i < 20 && !kamak_client_request_done(rq); i++) {
+        EXPECT_EQ(KAMAK_OK, kamak_client_poll(c, 1));
+        sleep_ms(5);
+    }
+    EXPECT_EQ(KAMAK_OK, kamak_client_wait(rq));
+    EXPECT_EQ((size_t)250000, nth_text(rq, 0).len);
+    kamak_client_request_free(rq);
+    kamak_client_destroy(c);
+}
+#endif
+
+static void poll_once(void *arg)
+{
+    kamak_status st = kamak_client_poll(arg, 100);
+    (void)st;
+}
+
+/* The client moves to another thread, and the one that polled it last has ended. */
+UTEST(stdio_client, a_client_outlives_the_thread_that_polled_it)
+{
+    static const char *const argv[] = {KAMAK_TEST_STDIO_PEER, NULL};
+    kamak_client *c = launch(argv);
+    ASSERT_TRUE(c != NULL);
+    for (int i = 0; i < 3; i++) {
+        kamak_client_request *rq = call(c, "echo");
+        kamak_client_request_free(rq);
+        kamak__thread th;
+        ASSERT_EQ(KAMAK_OK, kamak__thread_create(&th, poll_once, c));
+        kamak__thread_join(&th);
+        sleep_ms(20);
+        echo_big(utest_result, c);
+    }
     kamak_client_destroy(c);
 }
 
@@ -562,16 +629,6 @@ UTEST(stdio_client, windows_refuses_batch_files_and_descriptors)
     EXPECT_EQ(KAMAK_ERR_UNSUPPORTED, kamak_stdio_client_transport_create(&fds, &tr));
 }
 #endif
-
-static void sleep_ms(unsigned ms)
-{
-#if defined(_WIN32)
-    Sleep(ms);
-#else
-    struct timespec ts = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000L};
-    (void)nanosleep(&ts, NULL);
-#endif
-}
 
 /* A client that speaks 2025-11-25 only: it initializes without a probe. */
 static kamak_client *legacy_client(kamak_client_transport *tr, uint32_t timeout_ms)

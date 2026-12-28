@@ -32,6 +32,7 @@
 #include "kamak/http.h"
 
 #include "atomic.h"
+#include "http_internal.h"
 #include "http_parser.h"
 #include "internal.h"
 #include "server_internal.h"
@@ -102,6 +103,8 @@ struct hconn {
     bool peer_gone;
     bool overflow;
     kamak_http_exchange *x;
+    kamak_http_exchange *running; /* the one a worker handles, with a reference, or NULL */
+    bool force;                   /* with peer_gone: also cancel a request that could be resumed */
 };
 
 struct kamak_http_server {
@@ -326,6 +329,21 @@ static void respond_now(hconn *c, int status, const char *ctype, const char *bod
 /* Workers                                                                   */
 /* ------------------------------------------------------------------------- */
 
+/* kamak__http_watch: conn_abort() can cancel the request from now on, while its handler runs. */
+static void job_begun(void *ctx, kamak_http_exchange *x)
+{
+    hconn *c = ctx;
+    kamak__http_exchange_ref(x);
+    kamak__mutex_lock(&c->mu);
+    c->running = x;
+    bool gone = c->peer_gone;
+    bool force = c->force;
+    kamak__mutex_unlock(&c->mu);
+    if (gone) {
+        kamak__http_exchange_abort(x, force);
+    }
+}
+
 static void run_job(kamak_http_server *hs, job *j)
 {
     hconn *c = j->c;
@@ -345,7 +363,8 @@ static void run_job(kamak_http_server *hs, job *j)
             !kamak_str_eq(head->path, kamak_str_from_cstr(hs->path))) {
             st = kamak_http_endpoint_metadata(hs->ep, &req, &res);
         } else {
-            st = kamak_http_handle(hs->ep, &req, &res, &x);
+            kamak__http_watch watch = {job_begun, c};
+            st = kamak__http_handle(hs->ep, &req, &res, &watch, &x);
         }
     }
     kamak__free(hs->alloc, head);
@@ -365,7 +384,12 @@ static void run_job(kamak_http_server *hs, job *j)
     if (!gone) {
         c->x = x;
     }
+    kamak_http_exchange *running = c->running;
+    c->running = NULL;
     kamak__mutex_unlock(&c->mu);
+    if (running != NULL) {
+        kamak__http_exchange_unref(running);
+    }
     if (gone && x != NULL) {
         kamak_http_exchange_close(x); /* cancels; the responder is not called again */
     }
@@ -668,19 +692,31 @@ static bool conn_has_output(hconn *c)
 }
 
 /*
- * The peer is gone (or must be dropped). Returns true if the connection can be
- * freed now; otherwise the worker still runs and the loop retries later.
+ * The peer is gone (or must be dropped): cancels its request, but unless force
+ * is set not one whose stream the client can resume. Returns true if the
+ * connection can be freed now; otherwise the worker still runs and the loop
+ * retries later.
  */
-static bool conn_abort(hconn *c)
+static bool conn_abort(hconn *c, bool force)
 {
     kamak__mutex_lock(&c->mu);
+    bool first = !c->peer_gone || (force && !c->force);
     c->peer_gone = true;
+    c->force = c->force || force;
     bool busy = c->phase == PH_BUSY && !c->worker_done;
     kamak_http_exchange *x = busy ? NULL : c->x;
     c->x = busy ? c->x : NULL;
+    kamak_http_exchange *running = busy && first ? c->running : NULL;
+    if (running != NULL) {
+        kamak__http_exchange_ref(running);
+    }
     kamak__mutex_unlock(&c->mu);
     if (x != NULL) {
         kamak_http_exchange_close(x);
+    }
+    if (running != NULL) {
+        kamak__http_exchange_abort(running, force);
+        kamak__http_exchange_unref(running);
     }
     return !busy;
 }
@@ -1146,7 +1182,7 @@ kamak_status kamak_http_server_run(kamak_http_server *hs)
             if (keep && stopping && now >= drain_deadline) {
                 keep = false; /* drain timed out: cancel */
             }
-            if (!keep && conn_abort(c)) {
+            if (!keep && conn_abort(c, stopping && now >= drain_deadline)) {
                 remove_conn(hs, i);
                 continue;
             }
@@ -1227,13 +1263,13 @@ kamak_status kamak_http_server_run(kamak_http_server *hs)
                 kamak__mutex_lock(&c->mu);
                 c->out_off = c->out_len = 0; /* nothing more can be sent */
                 kamak__mutex_unlock(&c->mu);
-                (void)conn_abort(c);
+                (void)conn_abort(c, false);
                 continue;
             }
             if (rev & POLLOUT) {
                 if (!conn_flush(c, now)) {
                     c->read_closed = true;
-                    (void)conn_abort(c);
+                    (void)conn_abort(c, false);
                     kamak__mutex_lock(&c->mu);
                     c->out_off = c->out_len = 0;
                     kamak__mutex_unlock(&c->mu);
@@ -1251,7 +1287,7 @@ kamak_status kamak_http_server_run(kamak_http_server *hs)
                 if (!conn_read(hs, c)) {
                     c->read_closed = true;
                     if (c->phase == PH_BUSY) {
-                        (void)conn_abort(c); /* closing the stream cancels the request */
+                        (void)conn_abort(c, false); /* closing the stream cancels the request */
                     }
                 }
                 conn_parse(hs, c, now);
@@ -1267,7 +1303,7 @@ kamak_status kamak_http_server_run(kamak_http_server *hs)
             if (!hs->conns[i]->peer_gone && conn_has_output(hs->conns[i])) {
                 if (!conn_flush(hs->conns[i], now)) {
                     hs->conns[i]->read_closed = true;
-                    (void)conn_abort(hs->conns[i]);
+                    (void)conn_abort(hs->conns[i], false);
                 }
             }
         }
@@ -1275,11 +1311,11 @@ kamak_status kamak_http_server_run(kamak_http_server *hs)
 
     /* Drained (or failed): cancel what is left and stop the workers. */
     for (size_t i = 0; i < hs->nconns; i++) {
-        (void)conn_abort(hs->conns[i]);
+        (void)conn_abort(hs->conns[i], true);
     }
     stop_workers(hs);
     for (size_t i = 0; i < hs->nconns; i++) {
-        (void)conn_abort(hs->conns[i]); /* workers done: close their exchanges */
+        (void)conn_abort(hs->conns[i], true); /* workers done: close their exchanges */
     }
     while (hs->nconns != 0) {
         remove_conn(hs, hs->nconns - 1);

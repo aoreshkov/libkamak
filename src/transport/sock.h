@@ -234,6 +234,11 @@ static inline bool kamak__wake_pair(kamak__sock *r, kamak__sock *w)
              peer.sin_addr.s_addr == mine.sin_addr.s_addr;
     }
     kamak__sock_close(l);
+    if (ok) {
+        /* Else a second wake-up waits until the first is acknowledged, up to 200 ms. */
+        int one = 1;
+        (void)setsockopt(*w, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof one);
+    }
     if (ok && kamak__sock_nonblocking(*r) && kamak__sock_nonblocking(*w)) {
         return true;
     }

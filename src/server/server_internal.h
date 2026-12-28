@@ -417,6 +417,8 @@ KAMAK__HIDDEN void kamak__conn_remove(kamak_conn *conn, kamak_call *call);
    call was cancelled first. Drops the call's reference to the connection. */
 KAMAK__HIDDEN bool kamak__conn_detach(kamak_call *call);
 KAMAK__HIDDEN void kamak__conn_unref(kamak_conn *conn);
+/* Like kamak_conn_cancel_all(), and what is dispatched on it later starts cancelled. */
+KAMAK__HIDDEN void kamak__conn_close(kamak_conn *conn);
 
 /* Whether the caller may watch @p uri (kamak_server_options.subscribe_check; none: yes). */
 static inline bool kamak__subscribe_allowed(const kamak_server *srv, kamak_str uri,
@@ -494,6 +496,8 @@ KAMAK__HIDDEN void kamak__task_resume(kamak_call *call);
 /* A task's call settled with the handler's status; takes over the handler's reference. */
 KAMAK__HIDDEN void kamak__task_settle(kamak_call *call, kamak_status status);
 KAMAK__HIDDEN void kamak__task_unref(kamak__task *t);
+/* Whether the task's time to live has passed, also if nothing has dropped it yet. */
+KAMAK__HIDDEN bool kamak__task_expired(const kamak__task *t);
 /* Whether the task exists, has not expired and belongs to @p principal. */
 KAMAK__HIDDEN bool kamak__task_owned(kamak_server *srv, kamak_str id, kamak_str principal);
 /* Renders the task's DetailedTask into a new object of @p b, with its version.

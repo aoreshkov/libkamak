@@ -47,8 +47,8 @@ if (kamak_http_server_create(srv, &o, &hs) == KAMAK_OK) {
 | `header_timeout_ms` | 10 s | Time allowed to receive a complete request (head and body). On expiry: `408`. |
 | `idle_timeout_ms` | 60 s | Keep-alive idle time between requests. |
 | `sse_keepalive_ms` | 15 s | Interval of SSE comment lines on open streams. Keep it below the proxy's read timeout. |
-| `drain_timeout_ms` | 10 s | On stop, open subscriptions end with their final response and in-flight requests get this long to finish. After that they are cancelled. |
-| `http.sse_replay_bytes` | 0 (off) | Sessions (2025-03-26 to 2025-11-25) only: SSE events carry ids, and each response stream and each session's GET stream keeps its latest events up to this many bytes. A client that loses the connection resumes the stream with `Last-Event-ID` instead of losing the request or the notifications sent meanwhile. Budget memory for up to `max_sessions` disconnected streams (at most 8 of one session; beyond that the one that has waited longest is given up) plus the open streams. |
+| `drain_timeout_ms` | 10 s | On stop, open subscriptions end with their final response and in-flight requests get this long to finish. After that they are cancelled: a running handler sees `kamak_call_is_cancelled()`, and the server waits for it to return. |
+| `http.sse_replay_bytes` | 0 (off) | Sessions (2025-03-26 to 2025-11-25) only: SSE events carry ids, and each response stream and each session's GET stream keeps its latest events up to this many bytes. A client that loses the connection resumes the stream with `Last-Event-ID` instead of losing the request or the notifications sent meanwhile. Budget memory for up to `max_sessions` disconnected streams (at most 8 of one session; beyond that the one that has waited longest is given up) plus the open streams. A stream whose response was written also waits, in case the client did not receive it, and is given up before any other. |
 | `http.sse_replay_timeout_ms` | 60 s | How long a disconnected stream waits to be resumed before its request is cancelled (a GET stream just ends). |
 
 Set `allowed_hosts` to `"*"` only if the proxy validates `Host` itself.
@@ -227,8 +227,10 @@ without sticky sessions. Four things need care:
 - **Multi round-trip state.** `requestState` is sealed with the server's key.
   Give every instance the same key ring (`kamak_server_options.state_keys`),
   otherwise a retry that reaches another instance fails with `-32602`. Rotate
-  keys by prepending a new key and keeping the old one until
-  `state_ttl_ms` has passed.
+  keys in three steps, each finished on every instance before the next: append
+  the new key to the ring, so that all instances can open what it seals; move
+  it to the front, so that it seals; and once `state_ttl_ms` has passed, remove
+  the old key.
 - **Subscriptions.** A `subscriptions/listen` stream lives on one instance.
   Call `kamak_server_notify_list_changed()` and
   `kamak_server_notify_resource_updated()` on every instance (for example from a

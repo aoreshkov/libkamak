@@ -1114,6 +1114,7 @@ static void send_round(kamak_client_request *rq)
     rq->id = ++c->next_id;
     rq->exchange = ++c->next_exchange;
     rq->legacy = c->era == KAMAK__ERA_LEGACY || rq->kind == KAMAK__RQ_INIT;
+    rq->session = c->sessions;
     if (rq->cacheable && rq->rounds == 0) {
         /* A private result is cached for the context it was asked under. */
         rq->auth = kamak_arena_strdup(rq->arena, (kamak_str){c->auth, c->auth_len});
@@ -1583,6 +1584,7 @@ static void init_done(kamak_client_request *rq)
     }
     c->version = version;
     c->era = KAMAK__ERA_LEGACY;
+    c->sessions++;
     store_server(c, rq->result, false);
     static const char note[] =
         "{\"jsonrpc\":\"2.0\",\"method\":\"" KAMAK_NOTIFICATION_INITIALIZED "\"}";
@@ -2764,8 +2766,9 @@ static void handle_response(kamak_client_request *rq, kamak_json_doc *doc, const
     const kamak_json *rt = kamak_json_obj_get(m->result, KAMAK_STR("resultType"));
     kamak_str type = rt != NULL ? json_str(rt) : KAMAK_STR(KAMAK_RESULT_TYPE_COMPLETE);
     if (str_is(type, KAMAK_RESULT_TYPE_INPUT_REQUIRED)) {
-        if (rq->legacy) {
-            /* Not in this era: the answers could not be sent. */
+        if (rq->legacy || rq->kind != KAMAK__RQ_USER) {
+            /* Not in this era: the answers could not be sent. Nor for the engine's own requests:
+               a task asks through its state, whose rounds are counted on the task's request. */
             kamak_json_doc_free(doc);
             finish(rq, KAMAK_ERR_PROTOCOL);
             return;
@@ -3225,6 +3228,16 @@ static void exchange_end(kamak_client *c, uint64_t exchange, kamak_status status
     }
     rq->http_status = http_status;
     rq->exchange = 0;
+    /* The session it was sent in expired, and another request already got a new one: use that. */
+    if (http_status == 404 && rq->legacy && rq->kind == KAMAK__RQ_USER && rq->reinits == 0 &&
+        c->era == KAMAK__ERA_LEGACY && rq->session != c->sessions) {
+        rq->reinits++;
+        rq->state = KAMAK__RQ_QUEUED;
+        rq_enter(rq);
+        send_round(rq);
+        (void)rq_leave(rq);
+        return;
+    }
     /* The session expired: start a new one and send the request again, once. */
     if (http_status == 404 && rq->legacy && rq->kind == KAMAK__RQ_USER && rq->reinits == 0 &&
         c->era == KAMAK__ERA_LEGACY) {

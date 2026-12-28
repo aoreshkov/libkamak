@@ -210,6 +210,16 @@ static void close_write(stdio_tr *t)
 }
 
 /*
+ * After an operation failed: true if it was only cancelled. Windows does
+ * that to the operations of a thread that exits, and the client may be driven
+ * by another thread next: the operation is started again there.
+ */
+static bool io_aborted(void)
+{
+    return GetLastError() == ERROR_OPERATION_ABORTED;
+}
+
+/*
  * Completes the write in flight if it is done and starts the next one, until
  * a write is pending or nothing is left, or MAX_WRITES_PER_FLUSH writes. A
  * failed write closes the write side.
@@ -223,10 +233,13 @@ static kamak_status flush_out(stdio_tr *t)
                 if (GetLastError() == ERROR_IO_INCOMPLETE) {
                     return KAMAK_OK;
                 }
+                bool again = io_aborted();
                 t->writing = false;
-                close_write(t);
-                return KAMAK_ERR_IO;
-            }
+                if (!again) {
+                    close_write(t);
+                    return KAMAK_ERR_IO;
+                }
+            } /* n: the bytes written, also by one that was cut short */
             t->writing = false;
             t->wr_start += n;
             if (t->wr_start >= t->wr.len) {
@@ -276,9 +289,11 @@ static kamak_status pump_read(stdio_tr *t, bool *got)
                 if (GetLastError() == ERROR_IO_INCOMPLETE) {
                     return KAMAK_OK;
                 }
-                t->reading = false; /* ERROR_BROKEN_PIPE: the server closed its stdout */
-                t->eof = true;
-                return KAMAK_ERR_IO;
+                if (!io_aborted()) {
+                    t->reading = false; /* ERROR_BROKEN_PIPE: the server closed its stdout */
+                    t->eof = true;
+                    return KAMAK_ERR_IO;
+                }
             }
             t->reading = false;
             if (n != 0) {
