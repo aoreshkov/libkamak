@@ -59,6 +59,21 @@ KAMAK__HIDDEN kamak_status kamak__oauth_take_metadata(kamak_oauth_client *oc,
                                                       const char *server_url, kamak_str prm,
                                                       kamak_str as);
 
+/*
+ * For fuzzing, after kamak__oauth_take_metadata() accepted the metadata: takes
+ * @p registration as the response to a registration, @p redirect as the
+ * redirect URL to check against @p state, and @p token as the response to a
+ * token request; each whatever became of the ones before. KAMAK_OK if all are
+ * accepted, else the status of the first that is not.
+ */
+KAMAK__HIDDEN kamak_status kamak__oauth_take_grant(kamak_oauth_client *oc, const char *server_url,
+                                                   kamak_str registration, const char *redirect,
+                                                   const char *state, kamak_str token);
+
+/* Whether the first `state` in the query of the request target @p target is @p state (both
+   form-encoded): the loopback helper takes such a request as the authorization response. */
+KAMAK__HIDDEN bool kamak__oauth_loopback_expects(kamak_str target, kamak_str state);
+
 /* Whether bearer tokens may be sent to @p url: https, or http on a loopback host. */
 KAMAK__HIDDEN bool kamak__oauth_url_secure(const char *url);
 

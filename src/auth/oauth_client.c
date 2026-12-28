@@ -313,6 +313,19 @@ kamak_status kamak__oauth_take_metadata(kamak_oauth_client *oc, const char *serv
     return KAMAK_ERR_UNSUPPORTED;
 }
 
+kamak_status kamak__oauth_take_grant(kamak_oauth_client *oc, const char *server_url,
+                                     kamak_str registration, const char *redirect,
+                                     const char *state, kamak_str token)
+{
+    (void)oc;
+    (void)server_url;
+    (void)registration;
+    (void)redirect;
+    (void)state;
+    (void)token;
+    return KAMAK_ERR_UNSUPPORTED;
+}
+
 #else
 
 #  include <curl/curl.h>
@@ -1435,6 +1448,37 @@ static const char *granted_method(kamak_str given, const char *asked, bool secre
     return NULL;
 }
 
+/* Keeps the registration in @p root, the response to a request that asked for @p method. */
+static kamak_status take_registration(oc *c, const oc_bind *b, const char *method,
+                                      const kamak_json *root, oc_reg **out)
+{
+    const char *url = b->as.register_ep != NULL ? b->as.register_ep : b->as.issuer;
+    kamak_str id = jstr(root, "client_id");
+    kamak_str secret = jstr(root, "client_secret");
+    const char *m =
+        granted_method(jstr(root, "token_endpoint_auth_method"), method, secret.len != 0);
+    int64_t expires = 0; /* 0 also in the response: the secret does not expire */
+    if (kamak_json_get_int64(kamak_json_obj_get(root, KAMAK_STR("client_secret_expires_at")),
+                             &expires) != KAMAK_OK ||
+        expires < 0 || secret.len == 0) {
+        expires = 0;
+    }
+    if (id.len == 0) {
+        say(c, "%s: the registration has no client_id", url);
+        return KAMAK_ERR_UNAUTHORIZED;
+    }
+    if (!credential_valid(id) || !credential_valid(secret)) {
+        say(c, "%s: the registration's client_id or client_secret is malformed", url);
+        return KAMAK_ERR_UNAUTHORIZED;
+    }
+    if (m == NULL) {
+        say(c, "%s: no supported token endpoint authentication in the registration", url);
+        return KAMAK_ERR_UNAUTHORIZED;
+    }
+    return add_reg(c, OC_REG_OWN, b->as.issuer, id, secret.len != 0 ? secret : (kamak_str){NULL, 0},
+                   m, expires, out);
+}
+
 /* Dynamic Client Registration (RFC 7591) as a native application (SEP-837). */
 static kamak_status register_client(oc *c, oc_bind *b, oc_reg **out)
 {
@@ -1495,32 +1539,7 @@ static kamak_status register_client(oc *c, oc_bind *b, oc_reg **out)
         st = KAMAK_ERR_UNAUTHORIZED;
     }
     if (st == KAMAK_OK) {
-        const kamak_json *root = kamak_json_doc_root(doc);
-        kamak_str id = jstr(root, "client_id");
-        kamak_str secret = jstr(root, "client_secret");
-        const char *m =
-            granted_method(jstr(root, "token_endpoint_auth_method"), method, secret.len != 0);
-        int64_t expires = 0; /* 0 also in the response: the secret does not expire */
-        if (kamak_json_get_int64(kamak_json_obj_get(root, KAMAK_STR("client_secret_expires_at")),
-                                 &expires) != KAMAK_OK ||
-            expires < 0 || secret.len == 0) {
-            expires = 0;
-        }
-        if (id.len == 0) {
-            say(c, "%s: the registration has no client_id", b->as.register_ep);
-            st = KAMAK_ERR_UNAUTHORIZED;
-        } else if (!credential_valid(id) || !credential_valid(secret)) {
-            say(c, "%s: the registration's client_id or client_secret is malformed",
-                b->as.register_ep);
-            st = KAMAK_ERR_UNAUTHORIZED;
-        } else if (m == NULL) {
-            say(c, "%s: no supported token endpoint authentication in the registration",
-                b->as.register_ep);
-            st = KAMAK_ERR_UNAUTHORIZED;
-        } else {
-            st = add_reg(c, OC_REG_OWN, b->as.issuer, id,
-                         secret.len != 0 ? secret : (kamak_str){NULL, 0}, m, expires, out);
-        }
+        st = take_registration(c, b, method, kamak_json_doc_root(doc), out);
         if (st == KAMAK_OK && c->o.save_registration != NULL) {
             const oc_reg *r = *out;
             kamak_oauth_credentials saved = KAMAK_OAUTH_CREDENTIALS_INIT;
@@ -1604,6 +1623,39 @@ static int64_t expiry(const kamak_json *root)
     return (int64_t)time(NULL) + in;
 }
 
+/* Keeps the token in @p root, a token response. */
+static kamak_status take_token(oc *c, oc_bind *b, const kamak_json *root, bool new_grant)
+{
+    kamak_str token = jstr(root, "access_token");
+    kamak_str type = jstr(root, "token_type");
+    kamak_str refresh = jstr(root, "refresh_token");
+    if (!token_valid(token) || !ci_eq(type, KAMAK_STR("Bearer"))) {
+        say(c, "%s: no Bearer access token in the response", b->as.token);
+        return KAMAK_ERR_UNAUTHORIZED;
+    }
+    if (refresh.len != 0 && !token_valid(refresh)) {
+        refresh = (kamak_str){NULL, 0}; /* unusable: keep the access token, not this */
+    }
+    char *t = dup_str(c, token);
+    char *rt = refresh.len != 0 ? dup_str(c, refresh) : NULL;
+    if (t == NULL || (refresh.len != 0 && rt == NULL)) {
+        kamak__free(c->alloc, t);
+        kamak__free(c->alloc, rt);
+        return KAMAK_ERR_NO_MEMORY;
+    }
+    drop(c, &b->token);
+    b->token = t;
+    b->expires = expiry(root);
+    if (rt != NULL || new_grant) {
+        /* A refresh response without one keeps the old (not rotated, RFC 6749 §6); a new
+         * grant without one must not leave the previous grant's behind. */
+        drop(c, &b->refresh);
+        b->refresh = rt;
+    }
+    b->gen = ++c->gen;
+    return KAMAK_OK;
+}
+
 /*
  * Sends the token request in @p form, with the client's authentication, and
  * keeps the token. KAMAK_ERR_UNAUTHORIZED: refused (an RFC 6749 §5.2 error
@@ -1668,38 +1720,9 @@ static kamak_status token_request(oc *c, oc_bind *b, const oc_reg *r, kamak__buf
         }
         return status == 400 || status == 401 ? KAMAK_ERR_UNAUTHORIZED : KAMAK_ERR_IO;
     }
-    const kamak_json *root = kamak_json_doc_root(doc);
-    kamak_str token = jstr(root, "access_token");
-    kamak_str type = jstr(root, "token_type");
-    kamak_str refresh = jstr(root, "refresh_token");
-    if (!token_valid(token) || !ci_eq(type, KAMAK_STR("Bearer"))) {
-        say(c, "%s: no Bearer access token in the response", b->as.token);
-        kamak_json_doc_free(doc);
-        return KAMAK_ERR_UNAUTHORIZED;
-    }
-    if (refresh.len != 0 && !token_valid(refresh)) {
-        refresh = (kamak_str){NULL, 0}; /* unusable: keep the access token, not this */
-    }
-    int64_t expires = expiry(root);
-    char *t = dup_str(c, token);
-    char *rt = refresh.len != 0 ? dup_str(c, refresh) : NULL;
+    st = take_token(c, b, kamak_json_doc_root(doc), new_grant);
     kamak_json_doc_free(doc);
-    if (t == NULL || (refresh.len != 0 && rt == NULL)) {
-        kamak__free(c->alloc, t);
-        kamak__free(c->alloc, rt);
-        return KAMAK_ERR_NO_MEMORY;
-    }
-    drop(c, &b->token);
-    b->token = t;
-    b->expires = expires;
-    if (rt != NULL || new_grant) {
-        /* A refresh response without one keeps the old (not rotated, RFC 6749 §6); a new
-         * grant without one must not leave the previous grant's behind. */
-        drop(c, &b->refresh);
-        b->refresh = rt;
-    }
-    b->gen = ++c->gen;
-    return KAMAK_OK;
+    return st;
 }
 
 /*
@@ -1818,6 +1841,37 @@ static kamak_status check_redirect(oc *c, const oc_bind *b, const char *url, con
     kamak__buf_dispose(&error);
     kamak__buf_dispose(&desc);
     return st;
+}
+
+/* take_json() callbacks for kamak__oauth_take_grant(). */
+static kamak_status fuzz_registration(oc *c, oc_bind *b, const char *url, const kamak_json *root)
+{
+    (void)url;
+    oc_reg *r = NULL;
+    return take_registration(c, b, "none", root, &r);
+}
+
+static kamak_status fuzz_token(oc *c, oc_bind *b, const char *url, const kamak_json *root)
+{
+    (void)url;
+    return take_token(c, b, root, true);
+}
+
+kamak_status kamak__oauth_take_grant(kamak_oauth_client *client, const char *server_url,
+                                     kamak_str registration, const char *redirect,
+                                     const char *state, kamak_str token)
+{
+    oc_bind *b = bind_for(client, server_url);
+    if (b == NULL) {
+        return KAMAK_ERR_NO_MEMORY;
+    }
+    kamak_status reg = take_json(client, b, registration, fuzz_registration);
+    kamak__buf code;
+    kamak__buf_init(&code, client->alloc, 0);
+    kamak_status st = check_redirect(client, b, redirect, state, &code);
+    kamak__buf_dispose(&code);
+    kamak_status tok = take_json(client, b, token, fuzz_token);
+    return reg != KAMAK_OK ? reg : (st != KAMAK_OK ? st : tok);
 }
 
 /* 32 random bytes, base64url: a PKCE verifier (RFC 7636 §4.1) or a state. */

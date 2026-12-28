@@ -35,6 +35,7 @@
 #include "crypto.h"
 #include "http_parser.h"
 #include "internal.h"
+#include "oauth_internal.h"
 #include "sock.h"
 #include "sys.h"
 
@@ -181,6 +182,12 @@ static bool decoded_eq(kamak_str a, kamak_str b)
     return i == a.len && j == b.len;
 }
 
+bool kamak__oauth_loopback_expects(kamak_str target, kamak_str state)
+{
+    kamak_str got;
+    return query_value(query_of(target), "state", &got) && decoded_eq(got, state);
+}
+
 /* ---- Answers --------------------------------------------------------------------------- */
 
 static void send_all(kamak__sock s, const char *data, size_t len)
@@ -303,9 +310,7 @@ static bool serve(const kamak_oauth_loopback *lb, const lb_conn *c,
         answer(c->s, 400, "", "Bad request", "This request was not sent to this redirect URI.");
         return false;
     }
-    kamak_str q = query_of(h->target);
-    kamak_str got;
-    if (!query_value(q, "state", &got) || !decoded_eq(got, state)) {
+    if (!kamak__oauth_loopback_expects(h->target, state)) {
         answer(c->s, 400, "", "Unexpected request",
                "This is not the authorization response the application is waiting for.");
         return false;
@@ -323,7 +328,7 @@ static bool serve(const kamak_oauth_loopback *lb, const lb_conn *c,
     memcpy(out + 7 + hl, h->target.ptr, h->target.len);
     out[7 + hl + h->target.len] = '\0';
     kamak_str ignored;
-    if (query_value(q, "error", &ignored)) {
+    if (query_value(query_of(h->target), "error", &ignored)) {
         answer(c->s, 200, "", "Authorization not granted",
                "Access was not granted. You can close this window and return to the "
                "application.");

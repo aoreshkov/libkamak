@@ -1,0 +1,8 @@
+m{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"s","version":"1"}}}
+0{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":1,"progress":1,"total":4,"message":"one"}}
+0{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":2,"progress":0.5}}
+m{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","logger":"l","data":{"a":[1,"x"]}}}
+0{"jsonrpc":"2.0","id":9,"method":"sampling/createMessage","params":{"messages":[{"role":"user","content":{"type":"text","text":"hi"}}],"maxTokens":5}}
+0{"jsonrpc":"2.0","id":10,"method":"roots/list"}
+0{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}
+0{"jsonrpc":"2.0","id":3,"error":{"code":-32000,"message":"no","data":{"why":"x"}}}
