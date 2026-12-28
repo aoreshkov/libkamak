@@ -18,7 +18,10 @@
  * Each input gets a fresh endpoint with one session of a session-based
  * revision, started by a fixed `initialize`. The literal "@SID@" in the input
  * is replaced with that session's Mcp-Session-Id, so the fuzzer reaches the
- * session-bound POST, GET and DELETE paths. Random bytes come from a counter
+ * session-bound POST, GET and DELETE paths. A complete request also goes to a
+ * second endpoint, which keeps streams for resumption: its session has one
+ * whose client has left, and "@EID@" stands for the id of that stream's first
+ * event (without resumption for "1-1"). Random bytes come from a counter
  * reset for each input, so every run is reproducible.
  */
 #include <stdlib.h>
@@ -93,6 +96,7 @@ typedef struct resp {
     size_t announced;
     size_t written;
     char sid[64]; /* Mcp-Session-Id of the response, if any */
+    char eid[64]; /* the first event id written, if any */
 } resp;
 
 static kamak_status r_start(void *ctx, int status, const kamak_header *h, size_t n, size_t len)
@@ -116,8 +120,13 @@ static kamak_status r_start(void *ctx, int status, const kamak_header *h, size_t
 static kamak_status r_write(void *ctx, const void *data, size_t len)
 {
     resp *r = ctx;
-    (void)data;
     CHECK(r->starts == 1 && r->ends == 0);
+    const char *p = data;
+    if (r->eid[0] == '\0' && len > 4 && memcmp(p, "id: ", 4) == 0) {
+        for (size_t i = 4; i < len && p[i] != '\n' && i - 4 < sizeof r->eid - 1; i++) {
+            r->eid[i - 4] = p[i];
+        }
+    }
     r->written += len;
     return KAMAK_OK;
 }
@@ -155,6 +164,7 @@ static kamak_status fuzz_random(void *user, void *buf, size_t len)
 static kamak_server *g_srv;
 static kamak_http_endpoint *g_ep;
 static char g_sid[64];
+static char g_eid[64];
 
 static void setup(void)
 {
@@ -177,14 +187,37 @@ static void setup(void)
     CHECK(kamak_server_start(g_srv) == KAMAK_OK);
 }
 
-/* A fresh endpoint with one active session, whose id goes to g_sid. */
-static void open_endpoint(void)
+/* Sends a fixed request in the session g_sid. */
+static kamak_status in_session(const char *method, const char *body, resp *r,
+                               const kamak_http_responder *res, kamak_http_exchange **x)
+{
+    const kamak_header hdrs[] = {
+        {KAMAK_STR("Host"), KAMAK_STR("localhost")},
+        {KAMAK_STR("Content-Type"), KAMAK_STR("application/json")},
+        {KAMAK_STR("Accept"), KAMAK_STR("application/json, text/event-stream")},
+        {KAMAK_STR("Mcp-Session-Id"), kamak_str_from_cstr(g_sid)},
+        {KAMAK_STR("MCP-Protocol-Version"), KAMAK_STR("2025-11-25")},
+    };
+    kamak_http_request req = KAMAK_HTTP_REQUEST_INIT;
+    req.method = kamak_str_from_cstr(method);
+    req.headers = hdrs;
+    req.header_count = sizeof hdrs / sizeof hdrs[0];
+    req.body = kamak_str_from_cstr(body);
+    memset(r, 0, sizeof *r);
+    return kamak_http_handle(g_ep, &req, res, x);
+}
+
+/* A fresh endpoint with one active session, whose id goes to g_sid. With @p resumable, its
+   stream holds two events, and g_eid is the id of the first. */
+static void open_endpoint(bool resumable)
 {
     if (g_srv == NULL) {
         setup();
     }
     g_rng = 0;
-    CHECK(kamak_http_endpoint_create(g_srv, NULL, &g_ep) == KAMAK_OK);
+    kamak_http_options o = KAMAK_HTTP_OPTIONS_INIT;
+    o.sse_replay_bytes = resumable ? 4096 : 0;
+    CHECK(kamak_http_endpoint_create(g_srv, &o, &g_ep) == KAMAK_OK);
     static const char init[] =
         "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{"
         "\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},"
@@ -206,6 +239,17 @@ static void open_endpoint(void)
     CHECK(r.status == 200 && r.ends == 1 && r.sid[0] != '\0');
     CHECK(kamak_http_endpoint_session_count(g_ep) == 1);
     memcpy(g_sid, r.sid, sizeof g_sid);
+    CHECK(in_session("POST", "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", &r,
+                     &res, &x) == KAMAK_OK);
+    memcpy(g_eid, "1-1", sizeof "1-1");
+    if (resumable) {
+        CHECK(in_session("GET", "", &r, &res, &x) == KAMAK_PENDING);
+        CHECK(kamak_server_notify_list_changed(g_srv, KAMAK_LIST_TOOLS) == KAMAK_OK);
+        CHECK(kamak_server_notify_list_changed(g_srv, KAMAK_LIST_TOOLS) == KAMAK_OK);
+        kamak_http_exchange_close(x);
+        CHECK(r.eid[0] != '\0');
+        memcpy(g_eid, r.eid, sizeof g_eid);
+    }
 }
 
 static void run_adapter(const char *p, size_t size, const kamak__http_request_head *h)
@@ -235,26 +279,33 @@ static void run_adapter(const char *p, size_t size, const kamak__http_request_he
     }
 }
 
-/* An exact-size copy of the input with "@SID@" replaced, so out-of-bounds reads are caught. */
+/* What a token at the start of the n bytes at p stands for; NULL if none is there. */
+static const char *token_value(const uint8_t *p, size_t n)
+{
+    if (n < 5 || p[0] != '@') {
+        return NULL;
+    }
+    return memcmp(p, "@SID@", 5) == 0 ? g_sid : (memcmp(p, "@EID@", 5) == 0 ? g_eid : NULL);
+}
+
+/* An exact-size copy of the input with its tokens replaced, so out-of-bounds reads are caught. */
 static char *expand(const uint8_t *data, size_t size, size_t *out_len)
 {
-    static const char token[] = "@SID@";
-    const size_t tlen = sizeof token - 1;
-    const size_t slen = strlen(g_sid);
-    size_t n = size;
-    for (size_t i = 0; i + tlen <= size; i++) {
-        if (memcmp(data + i, token, tlen) == 0) {
-            n = n - tlen + slen;
-        }
+    size_t n = 0;
+    for (size_t i = 0; i < size;) {
+        const char *v = token_value(data + i, size - i);
+        n += v != NULL ? strlen(v) : 1;
+        i += v != NULL ? 5 : 1;
     }
     char *p = malloc(n != 0 ? n : 1);
     CHECK(p != NULL);
     size_t len = 0;
     for (size_t i = 0; i < size;) {
-        if (i + tlen <= size && memcmp(data + i, token, tlen) == 0) {
-            memcpy(p + len, g_sid, slen);
-            len += slen;
-            i += tlen;
+        const char *v = token_value(data + i, size - i);
+        if (v != NULL) {
+            memcpy(p + len, v, strlen(v));
+            len += strlen(v);
+            i += 5;
         } else {
             p[len++] = (char)data[i++];
         }
@@ -263,12 +314,36 @@ static char *expand(const uint8_t *data, size_t size, size_t *out_len)
     return p;
 }
 
+/* At most @p kept streams still wait for their clients. */
+static void close_endpoint(size_t kept)
+{
+    CHECK(kamak_http_endpoint_open_count(g_ep) <= kept);
+    kamak_http_endpoint_destroy(g_ep);
+    g_ep = NULL;
+}
+
+/* The same request, at an endpoint with a stream to resume. */
+static void run_resumable(const uint8_t *data, size_t in_size)
+{
+    open_endpoint(true);
+    size_t size = 0;
+    char *p = expand(data, in_size, &size);
+    kamak__http_request_head *h = malloc(sizeof *h);
+    CHECK(h != NULL);
+    if (kamak__http_parse_head(p, size, &LIMITS, h) == KAMAK__HTTP_DONE) {
+        run_adapter(p, size, h);
+    }
+    free(h);
+    free(p);
+    close_endpoint(2); /* the one from open_endpoint(), and the request's */
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t in_size)
 {
     if (in_size > (1u << 20)) {
         return 0;
     }
-    open_endpoint();
+    open_endpoint(false);
     size_t size = 0;
     char *p = expand(data, in_size, &size);
     kamak__http_request_head *h = malloc(sizeof *h);
@@ -296,8 +371,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t in_size)
     free(again);
     free(h);
     free(p);
-    CHECK(kamak_http_endpoint_open_count(g_ep) == 0);
-    kamak_http_endpoint_destroy(g_ep);
-    g_ep = NULL;
+    close_endpoint(0);
+    if (r == KAMAK__HTTP_DONE) {
+        run_resumable(data, in_size);
+    }
     return 0;
 }

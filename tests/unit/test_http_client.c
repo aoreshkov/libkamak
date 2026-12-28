@@ -525,16 +525,20 @@ typedef struct fake {
     char last_event_id[64]; /* the Last-Event-ID of the latest GET; written before gets grows */
     atomic_int armed;       /* the broken tools/call stream was sent */
     /* More behaviors, set between fake_init() and fake_run(). */
-    const char *long_sid; /* the id of the first session, instead of s1 */
-    int polls;            /* tools/call: this many streams with a new event id and no message */
-    bool empty_listen;    /* each GET without Last-Event-ID: a stream that ends at once */
-    int asks;             /* the first GET: a stream with this many pings; POSTs of their
-                             answers get no response */
-    bool keep_open;       /* tools/call: the response on a stream the server leaves open */
-    atomic_int long_ids;  /* requests with long_sid */
-    atomic_int answers;   /* answers to pings received */
-    atomic_int closed;    /* the client closed the stream left open */
-    CURLM *other;         /* configure_fail adds the armed easy handle here */
+    const char *long_sid;  /* the id of the first session, instead of s1 */
+    int polls;             /* tools/call: this many streams with a new event id and no message */
+    bool chatty;           /* those streams have a message, and `retry: 0` */
+    bool retry_once;       /* only the first listen stream has a `retry` */
+    atomic_llong last_get; /* when the latest GET was answered (monotonic ms) */
+    atomic_llong get_gap;  /* the time between the last two */
+    bool empty_listen;     /* each GET without Last-Event-ID: a stream that ends at once */
+    int asks;              /* the first GET: a stream with this many pings; POSTs of their
+                              answers get no response */
+    bool keep_open;        /* tools/call: the response on a stream the server leaves open */
+    atomic_int long_ids;   /* requests with long_sid */
+    atomic_int answers;    /* answers to pings received */
+    atomic_int closed;     /* the client closed the stream left open */
+    CURLM *other;          /* configure_fail adds the armed easy handle here */
     int failed_adds;
     char req[16384];
 } fake;
@@ -661,7 +665,10 @@ static void serve_fake(void *arg)
                 /* The call's stream, continued: no message until the last one. */
                 polled++;
                 if (polled < f->polls) {
-                    (void)snprintf(body, sizeof body, "id: p%d\nretry: 1\ndata:\n\n", polled);
+                    (void)snprintf(body, sizeof body,
+                                   f->chatty ? "id: p%d\nretry: 0\ndata: " NOTE "\n\n"
+                                             : "id: p%d\nretry: 1\ndata:\n\n",
+                                   polled);
                 } else {
                     (void)snprintf(
                         body, sizeof body,
@@ -672,6 +679,8 @@ static void serve_fake(void *arg)
                 tclose(s);
                 continue;
             }
+            long long now = (long long)kamak__mono_ms();
+            atomic_store(&f->get_gap, now - atomic_exchange(&f->last_get, now));
             /* Counted before the reply, so a test that has its answer sees the count. */
             if (atomic_fetch_add(&f->gets, 1) + 1 == f->bad_get) {
                 if (f->bad_status == 404) {
@@ -692,8 +701,12 @@ static void serve_fake(void *arg)
                 reply(s, 200, "", "text/event-stream", asked);
             } else if (streams < f->listen_streams) {
                 streams++;
-                (void)snprintf(body, sizeof body, "id: abc\nretry: %d\ndata: " NOTE "\n\n",
-                               f->retry_ms != 0 ? f->retry_ms : 1);
+                if (f->retry_once && streams > 1) {
+                    (void)snprintf(body, sizeof body, "id: abc\ndata: " NOTE "\n\n");
+                } else {
+                    (void)snprintf(body, sizeof body, "id: abc\nretry: %d\ndata: " NOTE "\n\n",
+                                   f->retry_ms != 0 ? f->retry_ms : 1);
+                }
                 reply(s, 200, "", "text/event-stream", body);
             } else {
                 reply(s, 405, "", "text/plain", "");
@@ -1017,6 +1030,49 @@ UTEST(http_client, a_server_may_have_the_client_poll_for_a_response)
     EXPECT_EQ(KAMAK_OK, kamak_client_wait(rq));
     EXPECT_STREQ("p19", f->last_event_id);
     kamak_client_request_free(rq);
+    kamak_client_destroy(c);
+    fake_stop(f);
+}
+
+/* A stream that goes on in many short pieces is followed, but not as fast as the server likes. */
+UTEST(http_client, resumptions_after_a_message_are_paced)
+{
+    fake *f = fake_init();
+    ASSERT_TRUE(f != NULL);
+    f->polls = 7;
+    f->chatty = true;
+    ASSERT_TRUE(fake_run(f));
+    kamak_client *c = fake_client(f, 2000, false);
+    ASSERT_TRUE(c != NULL);
+    ASSERT_TRUE(ping_ok(c));
+    kamak_client_request *rq = NULL;
+    uint64_t start = kamak__mono_ms();
+    ASSERT_EQ(KAMAK_OK, kamak_client_call_tool(c, KAMAK_STR("t"), KAMAK_STR(""), NULL, &rq));
+    EXPECT_EQ(KAMAK_OK, kamak_client_wait(rq));
+    EXPECT_GE(kamak__mono_ms() - start, (uint64_t)550); /* 6 of the 7 follow a message */
+    kamak_client_request_free(rq);
+    kamak_client_destroy(c);
+    fake_stop(f);
+}
+
+/* The time a server asked for holds until it asks for another one. */
+UTEST(http_client, the_retry_time_outlives_a_reconnection)
+{
+    fake *f = fake_init();
+    ASSERT_TRUE(f != NULL);
+    f->listen_streams = 2;
+    f->retry_ms = 1500; /* the default is 1000 */
+    f->retry_once = true;
+    ASSERT_TRUE(fake_run(f));
+    kamak_client *c = fake_client(f, 2000, false);
+    ASSERT_TRUE(c != NULL);
+    ASSERT_TRUE(ping_ok(c));
+    for (int i = 0; i < 2000 && atomic_load(&f->gets) < 3; i++) {
+        EXPECT_EQ(KAMAK_OK, kamak_client_poll(c, 5));
+    }
+    EXPECT_EQ(3, atomic_load(&f->gets));
+    EXPECT_GE(atomic_load(&f->get_gap), 1400);
+    EXPECT_STREQ("abc", f->last_event_id);
     kamak_client_destroy(c);
     fake_stop(f);
 }

@@ -293,7 +293,8 @@ static kamak_status client_init(kamak_client *c)
     } else {
         c->o.output_schema_options = NULL;
     }
-    const kamak_implementation *in = &c->o.info;
+    const kamak_implementation given = c->o.info; /* the fields are replaced below */
+    const kamak_implementation *in = &given;
     if (in->name.len == 0 || in->version.len == 0 || !kamak_utf8_valid(in->name) ||
         !kamak_utf8_valid(in->version) || !kamak_utf8_valid(in->title) ||
         !kamak_utf8_valid(in->website_url) || !kamak_utf8_valid(in->description)) {
@@ -335,20 +336,17 @@ static kamak_status client_init(kamak_client *c)
         }
     }
     c->version_count = n;
-    c->version = (kamak_str){NULL, 0};
     for (size_t i = 0; i < n; i++) {
         if (!version_is_legacy(c->versions[i])) {
             if (!c->has_modern) {
-                c->version = c->versions[i];
+                c->modern_version = c->versions[i];
             }
             c->has_modern = true;
         } else if (c->legacy_version.len == 0) {
             c->legacy_version = c->versions[i];
         }
     }
-    if (!c->has_modern) {
-        c->version = c->legacy_version;
-    }
+    c->version = c->has_modern ? c->modern_version : c->legacy_version;
     c->era = c->legacy_version.len == 0 ? KAMAK__ERA_MODERN : KAMAK__ERA_UNKNOWN;
     c->o.versions = NULL;
     kamak_str extra = c->o.extra_capabilities;
@@ -1487,6 +1485,7 @@ static void begin_handshake(kamak_client *c, kamak_client_request *first)
         return;
     }
     c->era = KAMAK__ERA_PROBING;
+    c->version = c->modern_version; /* not one that an earlier handshake settled on */
     if (first != NULL && first->kind == KAMAK__RQ_USER &&
         str_is(first->method, KAMAK_METHOD_SERVER_DISCOVER)) {
         first->probe = true; /* the application's own discover is the probe */
@@ -3520,14 +3519,15 @@ kamak_client_request *kamak_client_input_request(const kamak_client_input *in)
 static kamak_status respond(kamak_client_input *in, kamak_str result)
 {
     if (in->legacy) {
-        if (result.len == 0) {
-            return KAMAK_ERR_INVALID_ARGUMENT; /* the caller may try again */
-        }
-        kamak_status st = KAMAK_OK;
+        kamak_status st = KAMAK_ERR_CANCELLED; /* the server gave up: the answer is dropped */
         if (!in->cancelled) {
-            st = reply_to_server(in->c, in->id, result, 0, KAMAK_STR(""));
+            st = result.len != 0 ? reply_to_server(in->c, in->id, result, 0, KAMAK_STR(""))
+                                 : KAMAK_ERR_INVALID_ARGUMENT;
             if (st == KAMAK_ERR_INVALID_ARGUMENT) {
                 return st; /* not an object: the caller may try again */
+            }
+            if (st == KAMAK_ERR_NO_MEMORY) {
+                (void)fail_server_input(in, st); /* a small message: it may still get through */
             }
         }
         in->answered = true;

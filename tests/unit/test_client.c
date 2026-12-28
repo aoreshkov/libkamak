@@ -2150,7 +2150,8 @@ UTEST(client_era, legacy_server_requests_and_session_expiry)
                                              KAMAK_STR("{\"jsonrpc\":\"2.0\",\"method\":"
                                                        "\"notifications/cancelled\",\"params\":"
                                                        "{\"requestId\":7}}")));
-    EXPECT_EQ(KAMAK_OK, kamak_client_input_respond(g_held, KAMAK_STR("{\"action\":\"cancel\"}")));
+    EXPECT_EQ(KAMAK_ERR_CANCELLED,
+              kamak_client_input_respond(g_held, KAMAK_STR("{\"action\":\"cancel\"}")));
     EXPECT_EQ(6u, s.count);
     /* A pending one answered with an error. */
     ASSERT_EQ(KAMAK_OK, kamak_client_deliver(c, 0,
@@ -4352,11 +4353,80 @@ UTEST(client_era, held_input_of_an_expired_session_is_not_answered)
     ASSERT_EQ(KAMAK_OK, reply(&s, ping + 1, init_ok));
     ASSERT_EQ(KAMAK_OK, elicit(c, 1, "{}")); /* the new session's first request: the same id */
     size_t before = s.count;
-    EXPECT_EQ(KAMAK_OK, kamak_client_input_respond(old, KAMAK_STR("{\"action\":\"accept\"}")));
+    EXPECT_EQ(KAMAK_ERR_CANCELLED,
+              kamak_client_input_respond(old, KAMAK_STR("{\"action\":\"accept\"}")));
     EXPECT_EQ(before, s.count);
     EXPECT_EQ(KAMAK_OK, kamak_client_input_respond(g_held, KAMAK_STR("{\"action\":\"decline\"}")));
     ASSERT_EQ(before + 1, s.count);
     EXPECT_TRUE(has(s.msgs[before].body, "decline"));
+    kamak_client_request_free(rq);
+    kamak_client_destroy(c);
+    script_free(&s);
+}
+
+/* When the answer does not fit in memory, the server gets an error if that does. */
+UTEST(client_era, an_answer_lost_for_memory_is_an_error_for_the_server)
+{
+    test_alloc ta;
+    test_alloc_init(&ta, -1);
+    g_alloc = &ta.base;
+    script s;
+    kamak_client *c = in_session(&s, 0);
+    g_alloc = NULL;
+    ASSERT_TRUE(c != NULL);
+    g_input_status = KAMAK_PENDING;
+    long failed = 0;
+    kamak_status st = KAMAK_ERR_NO_MEMORY;
+    for (long k = 0; k < 100 && st != KAMAK_OK; k++) {
+        ASSERT_EQ(KAMAK_OK, elicit(c, 1, "{}"));
+        size_t before = s.count;
+        ta.fail_at = ta.calls + k;
+        st = kamak_client_input_respond(g_held, KAMAK_STR("{\"action\":\"decline\"}"));
+        ASSERT_EQ(before + 1, s.count);
+        if (st != KAMAK_OK) {
+            EXPECT_EQ(KAMAK_ERR_NO_MEMORY, st);
+            EXPECT_TRUE(has(s.msgs[before].body, "\"id\":1,\"error\":{\"code\":-32603"));
+            failed++;
+        } else {
+            EXPECT_TRUE(has(s.msgs[before].body, "decline"));
+        }
+        free(s.msgs[--s.count].body);
+        for (size_t i = 0; i < s.msgs[s.count].hcount; i++) {
+            free(s.msgs[s.count].hname[i]);
+            free(s.msgs[s.count].hvalue[i]);
+        }
+        memset(&s.msgs[s.count], 0, sizeof s.msgs[0]);
+    }
+    EXPECT_EQ(KAMAK_OK, st);
+    EXPECT_GT(failed, 0);
+    ta.fail_at = -1;
+    kamak_client_destroy(c);
+    EXPECT_EQ(0, ta.live);
+    script_free(&s);
+}
+
+/* After a failed attempt to start another session, the probe names the modern version again. */
+UTEST(client_era, a_new_probe_names_the_preferred_modern_version)
+{
+    script s;
+    kamak_client *c = make_era_client(&s, KAMAK_CLIENT_TRANSPORT_HTTP, dual, 2);
+    ASSERT_TRUE(c != NULL);
+    kamak_client_request *rq = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_client_list_tools(c, KAMAK_STR(""), NULL, &rq));
+    kamak_client_exchange_end(c, s.msgs[0].exchange, KAMAK_ERR_IO, 400);
+    ASSERT_EQ(KAMAK_OK, reply(&s, 1, init_ok));
+    ASSERT_EQ(4u, s.count);
+    kamak_client_exchange_end(c, s.msgs[3].exchange, KAMAK_ERR_IO, 404);
+    ASSERT_EQ(5u, s.count);
+    EXPECT_TRUE(has(s.msgs[4].body, "\"method\":\"initialize\""));
+    kamak_client_exchange_end(c, s.msgs[4].exchange, KAMAK_ERR_IO, 503);
+    EXPECT_TRUE(kamak_client_request_done(rq));
+    kamak_client_request_free(rq);
+    ASSERT_EQ(KAMAK_OK, kamak_client_list_tools(c, KAMAK_STR(""), NULL, &rq));
+    ASSERT_EQ(6u, s.count);
+    EXPECT_TRUE(has(s.msgs[5].body, "\"method\":\"server/discover\""));
+    EXPECT_TRUE(has(s.msgs[5].body, "protocolVersion\":\"2026-07-28\""));
+    EXPECT_STREQ("2026-07-28", hdr_of(&s.msgs[5], "MCP-Protocol-Version"));
     kamak_client_request_free(rq);
     kamak_client_destroy(c);
     script_free(&s);
@@ -4746,16 +4816,24 @@ UTEST(client, out_of_memory_is_not_an_invalid_argument)
     tr.attach = s_attach;
     tr.send = s_send;
     tr.ctx = &s;
+    /* So long that each has a block of its own, whose allocation can fail. */
+    static char text[5000];
+    memset(text, 't', sizeof text);
+    kamak_str large = {text, sizeof text};
     o.info.name = KAMAK_STR("c");
     o.info.version = KAMAK_STR("1");
+    o.info.title = large;
+    o.info.website_url = large;
+    o.info.description = large;
     o.versions = modern_only;
     o.version_count = 1;
     kamak_client *c = NULL;
     kamak_status st = KAMAK_ERR_NO_MEMORY;
     for (long k = 0; k < 500 && st != KAMAK_OK; k++) {
         ta.fail_at = ta.calls + k;
+        long failures = ta.failures;
         st = kamak_client_create(&o, &tr, &c);
-        EXPECT_TRUE(st == KAMAK_OK || st == KAMAK_ERR_NO_MEMORY);
+        EXPECT_EQ(ta.failures == failures ? KAMAK_OK : KAMAK_ERR_NO_MEMORY, st);
     }
     ASSERT_EQ(KAMAK_OK, st);
     for (int which = 0; which < 3; which++) {

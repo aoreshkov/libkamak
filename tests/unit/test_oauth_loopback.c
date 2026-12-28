@@ -113,6 +113,7 @@ enum browser_mode {
     BROWSER_REDIRECT,     /* only the redirect */
     BROWSER_DEFAULT_PORT, /* the same, with a Host without a port */
     BROWSER_CANCEL,       /* the application gives up */
+    BROWSER_CANCEL_OPEN,  /* the same, while the URL cannot be shown */
     BROWSER_FLOOD,        /* another local process holds every slot and the backlog first */
     BROWSER_BROKEN,       /* requests that are too large, incomplete or misencoded come first */
     BROWSER_HALF          /* the redirect, then a half-close before the answer */
@@ -161,7 +162,7 @@ static void browse(void *arg)
         static char large[10000];
         (void)snprintf(large, sizeof large, "GET /callback?state=");
         memset(large + strlen(large), 'x', sizeof large - 1 - strlen(large));
-        (void)request(b->port, large, resp, sizeof resp); /* a reset may overtake the answer */
+        b->status[4] = request(b->port, large, resp, sizeof resp); /* more than is read of it */
         tsock s = tconnect(b->port);
         (void)send(s, "GET /callb", 10, 0);
         (void)shutdown(s, TSHUT_WR);
@@ -229,6 +230,10 @@ static kamak_status open_url(void *user, const char *url)
     b->opened++;
     if (strncmp(url, "https://as.example/authorize?", 29) != 0 || b->open_result != KAMAK_OK) {
         return b->open_result != KAMAK_OK ? b->open_result : KAMAK_ERR_PROTOCOL;
+    }
+    if (b->mode == BROWSER_CANCEL_OPEN) {
+        kamak_oauth_loopback_cancel(b->lb);
+        return KAMAK_ERR_IO;
     }
     if (b->mode != BROWSER_NONE) {
         b->running = kamak__thread_create(&b->th, browse, b) == KAMAK_OK;
@@ -423,6 +428,7 @@ UTEST(oauth_loopback, broken_requests_do_not_end_the_wait)
     EXPECT_EQ(400, g_br.status[1]);
     EXPECT_EQ(400, g_br.status[2]);
     EXPECT_EQ(400, g_br.status[3]);
+    EXPECT_EQ(431, g_br.status[4]);
     EXPECT_EQ(200, g_br.status[5]);
     EXPECT_TRUE(strstr(out, "?code=abc&state=a+b") != NULL);
     kamak_oauth_loopback_destroy(lb);
@@ -495,6 +501,13 @@ UTEST(oauth_loopback, times_out_and_cancels)
 
     /* The URL could not be shown: its status is returned. */
     g_br.mode = BROWSER_NONE;
+    g_br.open_result = KAMAK_ERR_UNSUPPORTED;
+    EXPECT_EQ(KAMAK_ERR_UNSUPPORTED, kamak_oauth_loopback_authorize(lb, url, uri, out, sizeof out));
+
+    /* Cancelled while that fails: this wait is cancelled, and only this one. */
+    g_br.mode = BROWSER_CANCEL_OPEN;
+    g_br.open_result = KAMAK_OK;
+    EXPECT_EQ(KAMAK_ERR_CANCELLED, kamak_oauth_loopback_authorize(lb, url, uri, out, sizeof out));
     g_br.open_result = KAMAK_ERR_UNSUPPORTED;
     EXPECT_EQ(KAMAK_ERR_UNSUPPORTED, kamak_oauth_loopback_authorize(lb, url, uri, out, sizeof out));
     kamak_oauth_loopback_destroy(lb);

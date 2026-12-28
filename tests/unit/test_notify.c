@@ -341,6 +341,7 @@ UTEST(notify, session_sinks_replaced_during_sends)
     gate replies;
     gate_init(&replies);
     ASSERT_EQ(KAMAK_OK, send_msg(srv, s, NULL, &replies, INITIALIZE));
+    ASSERT_EQ(KAMAK_OK, send_msg(srv, s, NULL, &replies, INITIALIZED));
     race_ctx r = {srv, KAMAK__ATOMIC_INIT(0)};
     kamak__thread th[2];
     ASSERT_EQ(KAMAK_OK, kamak__thread_create(&th[0], race_notify, &r));

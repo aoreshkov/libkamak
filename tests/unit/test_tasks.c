@@ -1,14 +1,25 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* The Tasks extension (io.modelcontextprotocol/tasks) through an in-memory sink. */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+// NOLINTNEXTLINE(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp)
+#  define _POSIX_C_SOURCE 200809L
+#endif
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+// NOLINTNEXTLINE(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp)
+#  define _DARWIN_C_SOURCE
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "atomic.h"
 #include "kamak/client.h"
 #include "kamak/server.h"
 #include "schema_check.h"
+#include "sys.h"
 #include "test_alloc.h"
 #include "utest.h"
 
@@ -1091,7 +1102,7 @@ UTEST(tasks, http_routing_header_carries_the_task_id)
 
 /* ---- Client: following tasks ---------------------------------------------- */
 
-typedef enum elicit_mode { E_ANSWER, E_FAIL, E_HOLD } elicit_mode;
+typedef enum elicit_mode { EL_ANSWER, EL_FAIL, EL_HOLD } elicit_mode;
 static elicit_mode g_elicit_mode;
 static int g_elicits;
 static kamak_client_input *g_held;
@@ -1101,10 +1112,10 @@ static kamak_status c_elicit(kamak_client_input *in, void *user)
 {
     (void)user;
     g_elicits++;
-    if (g_elicit_mode == E_FAIL) {
+    if (g_elicit_mode == EL_FAIL) {
         return KAMAK_ERR_CANCELLED;
     }
-    if (g_elicit_mode == E_HOLD) {
+    if (g_elicit_mode == EL_HOLD) {
         g_held = in;
         return KAMAK_PENDING;
     }
@@ -1454,7 +1465,7 @@ UTEST(client_tasks, answers_input_requests_with_tasks_update)
     kamak_client *c = task_client(srv, true, true, NULL);
     ASSERT_TRUE(c != NULL);
 
-    g_elicit_mode = E_ANSWER;
+    g_elicit_mode = EL_ANSWER;
     g_elicits = 0;
     task_log log = {0};
     kamak_client_request *rq = call(c, "two", &log, 0);
@@ -1469,7 +1480,7 @@ UTEST(client_tasks, answers_input_requests_with_tasks_update)
     kamak_client_request_free(rq);
 
     /* Answered later, from the application's own code. */
-    g_elicit_mode = E_HOLD;
+    g_elicit_mode = EL_HOLD;
     g_elicits = 0;
     rq = call(c, "again", NULL, 0);
     ASSERT_TRUE(rq != NULL);
@@ -1504,7 +1515,7 @@ UTEST(client_tasks, answers_input_requests_with_tasks_update)
     o.now_ms_fn = fake_now;
     o.max_input_rounds = 1;
     ASSERT_EQ(KAMAK_OK, kamak_client_create(&o, &tr, &c));
-    g_elicit_mode = E_ANSWER;
+    g_elicit_mode = EL_ANSWER;
     rq = call(c, "again", NULL, 0);
     ASSERT_TRUE(rq != NULL);
     ASSERT_TRUE(settle(c, rq, NULL));
@@ -1574,7 +1585,7 @@ UTEST(client_tasks, giving_up_cancels_the_task)
     }
 
     /* A failing input callback. */
-    g_elicit_mode = E_FAIL;
+    g_elicit_mode = EL_FAIL;
     kamak_client_request *rq = call(c, "two", NULL, 0);
     ASSERT_TRUE(rq != NULL);
     ASSERT_TRUE(settle(c, rq, NULL));
@@ -1591,7 +1602,7 @@ UTEST(client_tasks, giving_up_cancels_the_task)
     ASSERT_EQ(KAMAK_OK, kamak_client_request_status(get));
     EXPECT_TRUE(kamak_str_eq(status_of(get), KAMAK_STR("cancelled")));
     kamak_client_request_free(get);
-    g_elicit_mode = E_ANSWER;
+    g_elicit_mode = EL_ANSWER;
 
     /* An expired task: tasks/get fails, and so does the request. */
     to.ttl_ms = 30;
@@ -1971,5 +1982,178 @@ UTEST(tasks, the_clock_runs_without_locks)
     kamak_server_cancel_tasks(srv);
     g_clock_server = NULL;
     cap_reset(&c);
+    kamak_server_destroy(srv);
+}
+
+/* ---- What ends a task, from several threads ---------------------------------------------- */
+
+typedef struct race {
+    kamak_server *srv;
+    kamak__atomic go;
+    kamak__atomic late; /* seconds that passed */
+    kamak_call *call;   /* the running task's */
+    char running[33];
+    char asking[33];
+} race;
+
+static race g_race;
+
+static uint64_t race_now(void *user)
+{
+    (void)user;
+    return 1785240000000ull + 1000u * (uint64_t)kamak__atomic_load(&g_race.late);
+}
+
+/* With a NULL user a task that runs until it is completed, else one that asks for input. */
+static kamak_status h_race(kamak_call *call, void *user)
+{
+    if (kamak_call_round(call) != 0) {
+        return kamak_call_add_text(call, KAMAK_STR("answered"));
+    }
+    if (kamak_call_create_task(call) != KAMAK_OK) {
+        return KAMAK_ERR_INTERNAL;
+    }
+    if (user == NULL) {
+        g_race.call = call;
+        return KAMAK_PENDING;
+    }
+    kamak_status st = ask(call, "q");
+    return st == KAMAK_OK ? KAMAK_INPUT_REQUIRED : st;
+}
+
+static void race_start(void)
+{
+    while (kamak__atomic_load(&g_race.go) == 0) {
+        kamak__cpu_relax();
+    }
+}
+
+static void race_complete(void *arg)
+{
+    (void)arg;
+    race_start();
+    if (kamak_call_add_text(g_race.call, KAMAK_STR("finished")) != KAMAK_OK) {
+        abort();
+    }
+    kamak_call_complete(g_race.call, KAMAK_OK);
+}
+
+/* A request about a task; its answer is a result, or says that the task is gone. */
+static void race_request(const char *method, const char *id, const char *extra)
+{
+    capture c = {0};
+    if (task_req(g_race.srv, &c, method, id, extra, NULL, false) != KAMAK_OK || c.count != 1 ||
+        c.done != 1 || (!has(&c, "\"result\"") && !has(&c, "Task not found"))) {
+        (void)fprintf(stderr, "%s: %s\n", method, cap_last(&c));
+        abort();
+    }
+    cap_reset(&c);
+}
+
+static void race_cancel(void *arg)
+{
+    (void)arg;
+    race_start();
+    race_request("tasks/cancel", g_race.asking, NULL);
+    race_request("tasks/cancel", g_race.running, NULL);
+}
+
+static void race_update(void *arg)
+{
+    (void)arg;
+    race_start();
+    race_request("tasks/update", g_race.asking, ",\"inputResponses\":{\"q\":{}}");
+    race_request("tasks/update", g_race.running, ",\"inputResponses\":{\"q\":{}}");
+}
+
+/* The terminal state of the task in the last message: 0 none yet, 1 completed, 2 cancelled,
+   3 expired. */
+static int race_state(const capture *c)
+{
+    return has(c, "\"status\":\"completed\"")   ? 1
+           : has(c, "\"status\":\"cancelled\"") ? 2
+           : has(c, "Task not found")           ? 3
+                                                : 0;
+}
+
+/* Watches one task: a state that ends it is the last, apart from its expiry. */
+static void race_watch(void *arg)
+{
+    const char *id = arg;
+    int state = 0;
+    race_start();
+    for (int i = 0; i < 12; i++) {
+        capture c = {0};
+        if (task_req(g_race.srv, &c, "tasks/get", id, NULL, NULL, false) != KAMAK_OK) {
+            abort();
+        }
+        int next = race_state(&c);
+        if (state != 0 && next != state && next != 3) {
+            (void)fprintf(stderr, "after state %d: %s\n", state, cap_last(&c));
+            abort();
+        }
+        state = next;
+        cap_reset(&c);
+    }
+}
+
+static void race_clock(void *arg)
+{
+    (void)arg;
+    race_start();
+    kamak__atomic_add(&g_race.late, 1); /* the tasks' TTL */
+}
+
+/* Completion, tasks/cancel, tasks/update, tasks/get and expiry at the same time (exercised by
+   the tsan preset): a task ends once, and nothing leaks. */
+UTEST(tasks, ends_once_whatever_races)
+{
+    memset(&g_race, 0, sizeof g_race);
+    kamak_server_options o = KAMAK_SERVER_OPTIONS_INIT;
+    o.info.name = KAMAK_STR("t");
+    o.info.version = KAMAK_STR("1");
+    o.now_ms_fn = race_now;
+    kamak_task_options to = KAMAK_TASK_OPTIONS_INIT;
+    to.ttl_ms = 1000;
+    o.tasks = &to;
+    ASSERT_EQ(KAMAK_OK, kamak_server_create(&o, &g_race.srv));
+    kamak_server *srv = g_race.srv;
+    ASSERT_EQ(KAMAK_OK, add(srv, "run", KAMAK_TASK_OPTIONAL, h_race, NULL));
+    ASSERT_EQ(KAMAK_OK, add(srv, "ask", KAMAK_TASK_OPTIONAL, h_race, &g_race));
+    ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
+    for (int round = 0; round < 200; round++) {
+        kamak__atomic_store(&g_race.go, 0);
+        capture c = {0};
+        ASSERT_EQ(KAMAK_OK, dispatch(srv, &c, CALL_TASKS("run")));
+        ASSERT_TRUE(last_task_id(&c, g_race.running));
+        ASSERT_EQ(KAMAK_OK, dispatch(srv, &c, CALL_TASKS("ask")));
+        ASSERT_TRUE(last_task_id(&c, g_race.asking));
+        cap_reset(&c);
+        struct {
+            void (*fn)(void *);
+            void *arg;
+        } parts[] = {{race_complete, NULL},        {race_cancel, NULL},         {race_update, NULL},
+                     {race_watch, g_race.running}, {race_watch, g_race.asking}, {race_clock, NULL}};
+        enum { PARTS = sizeof parts / sizeof parts[0] };
+        size_t n = round % 2 == 0 ? PARTS : PARTS - 1; /* with and without the expiry */
+        kamak__thread th[PARTS];
+        for (size_t i = 0; i < n; i++) {
+            ASSERT_EQ(KAMAK_OK, kamak__thread_create(&th[i], parts[i].fn, parts[i].arg));
+        }
+        kamak__atomic_store(&g_race.go, 1);
+        for (size_t i = 0; i < n; i++) {
+            kamak__thread_join(&th[i]);
+        }
+        const char *const ids[] = {g_race.running, g_race.asking};
+        for (size_t i = 0; i < 2; i++) {
+            ASSERT_EQ(KAMAK_OK, task_req(srv, &c, "tasks/get", ids[i], NULL, NULL, false));
+            int state = race_state(&c);
+            EXPECT_TRUE(n == PARTS ? state == 3 : state == 1 || state == 2);
+            EXPECT_EQ(state == 1, strstr(cap_last(&c), "\"content\"") != NULL);
+            cap_reset(&c);
+        }
+        kamak__atomic_add(&g_race.late, 1);
+        EXPECT_EQ((size_t)0, kamak_server_task_count(srv));
+    }
     kamak_server_destroy(srv);
 }

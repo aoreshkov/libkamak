@@ -220,13 +220,17 @@ typedef kamak_status (*kamak_client_input_fn)(kamak_client_input *input, void *u
 
 /**
  * A notification from the server. @p request is the request it relates to,
- * or NULL. @p params may be NULL.
+ * or NULL. @p params may be NULL. @p method and @p params are valid only during
+ * the call.
  */
 typedef void (*kamak_client_notification_fn)(kamak_client *client, kamak_client_request *request,
                                              kamak_str method, const kamak_json *params,
                                              void *user);
 
-/** A diagnostic for the application's log, such as an excluded tool. */
+/**
+ * A diagnostic for the application's log, such as an excluded tool.
+ * @p message is valid only during the call.
+ */
 typedef void (*kamak_client_warning_fn)(void *user, kamak_str message);
 
 /** Options for kamak_client_create(). */
@@ -419,15 +423,19 @@ KAMAK_NODISCARD KAMAK_API kamak_status kamak_client_set_auth_context(kamak_clien
  */
 typedef void (*kamak_client_done_fn)(kamak_client_request *request, void *user);
 
-/** Progress of a request. @p total is negative when unknown. */
+/**
+ * Progress of a request. @p total is negative when unknown. @p message is
+ * valid only during the call.
+ */
 typedef void (*kamak_client_progress_fn)(kamak_client_request *request, double progress,
                                          double total, kamak_str message, void *user);
 
 /**
  * A task's status: called when the server turns the request into a task
  * and whenever a poll shows another status or status message. @p message
- * is the task's `statusMessage`, or empty. The request's own outcome follows
- * through `on_done` as usual.
+ * is the task's `statusMessage`, or empty; it and @p task_id are valid only
+ * during the call. The request's own outcome follows through `on_done` as
+ * usual.
  */
 typedef void (*kamak_client_task_fn)(kamak_client_request *request, kamak_str task_id,
                                      kamak_task_status status, kamak_str message, void *user);
@@ -739,6 +747,11 @@ typedef struct kamak_server kamak_server;
  * sees the request metadata headers and validates them, and each request is
  * its own cancellable exchange. Otherwise it behaves like stdio. The server
  * must outlive the client. Set @p out to #KAMAK_CLIENT_TRANSPORT_INIT first.
+ *
+ * kamak_client_destroy() cancels the requests in flight and waits, without a
+ * limit, until their handlers are done. So a call that a handler deferred
+ * (#KAMAK_PENDING) must be completed first, or by another thread: a thread that
+ * destroys the client before completing the call itself waits forever.
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_memory_transport_create(kamak_server *server,
                                                                      bool http,

@@ -77,10 +77,11 @@ struct hconn {
     size_t in_off; /* consumed bytes at the front */
     size_t in_len; /* bytes after them */
     size_t in_cap;
+    size_t need;    /* head_seen: bytes of head + body */
+    size_t drained; /* lingering: bytes discarded */
     enum phase phase;
     uint64_t deadline; /* ms; 0: none. PH_BUSY: only once the response is complete */
     bool head_seen;    /* the current request's head was parsed */
-    size_t need;       /* head_seen: bytes of head + body */
     bool keep_alive;   /* after the current request */
     int minor;
     bool sent_continue;
@@ -88,7 +89,8 @@ struct hconn {
     bool close_timer; /* PH_CLOSING: deadline set */
     bool linger;      /* PH_CLOSING: input is left unread; drain it before closing */
     bool lingering;   /* flushed and shut down for writing: discarding input */
-    size_t drained;   /* lingering: bytes discarded */
+    bool in_stalled;  /* PH_BUSY: no memory for more input; read on with the next request */
+    bool hung_up;     /* POLLHUP was reported: poll only for what can be done */
     /* Shared, under mu. */
     kamak__mutex mu;
     char *out;
@@ -117,6 +119,7 @@ struct kamak_http_server {
     kamak__sock wake_r;
     kamak__sock wake_w;
     kamak__atomic stop;
+    kamak__atomic stop_calls; /* kamak_http_server_stop() calls that still use the server */
     kamak__atomic running;
     char *path;
     unsigned nworkers;
@@ -462,6 +465,7 @@ static void conn_reset_request(hconn *c)
     c->chunked = false;
     c->res_ended = false;
     c->worker_done = false;
+    c->in_stalled = false;
     c->x = NULL;
 }
 
@@ -508,8 +512,8 @@ static void in_consume(hconn *c, size_t n)
  */
 static bool in_room(const kamak_http_server *hs, const hconn *c)
 {
-    return c->in_off + c->in_len < hs->max_in ||
-           (c->in_off != 0 && (c->phase == PH_READ || c->in_off >= c->in_len));
+    return !c->in_stalled && (c->in_off + c->in_len < hs->max_in ||
+                              (c->in_off != 0 && (c->phase == PH_READ || c->in_off >= c->in_len)));
 }
 
 /* Tries to start the next request from buffered input. */
@@ -602,7 +606,6 @@ static void conn_parse(kamak_http_server *hs, hconn *c, uint64_t now)
     c->deadline = 0;
 }
 
-/* Reads what is available. Returns false on EOF or error. */
 /* Lingering: discards input. False once the peer is done or sent too much. */
 static bool conn_discard(hconn *c)
 {
@@ -620,7 +623,14 @@ static bool conn_discard(hconn *c)
     }
 }
 
-static bool conn_read(kamak_http_server *hs, hconn *c)
+typedef enum conn_input {
+    IN_OPEN,     /* read what there was, or the buffer is full */
+    IN_CLOSED,   /* the peer closed, or an error */
+    IN_NO_MEMORY /* there may be more, but no buffer for it */
+} conn_input;
+
+/* Reads what is available. */
+static conn_input conn_read(kamak_http_server *hs, hconn *c)
 {
     size_t limit = hs->max_in;
     for (;;) {
@@ -631,7 +641,7 @@ static bool conn_read(kamak_http_server *hs, hconn *c)
         }
         if (c->in_off + c->in_len == c->in_cap) {
             if (c->in_cap >= limit) {
-                return true; /* full: stop reading until consumed */
+                return IN_OPEN; /* full: stop reading until consumed */
             }
             size_t cap = c->in_cap != 0 ? c->in_cap * 2 : KAMAK__HS_READ_CHUNK;
             if (cap > limit) {
@@ -639,7 +649,7 @@ static bool conn_read(kamak_http_server *hs, hconn *c)
             }
             char *p = kamak__realloc(c->hs->alloc, c->in, c->in_cap, cap);
             if (p == NULL) {
-                return false;
+                return IN_NO_MEMORY;
             }
             c->in = p;
             c->in_cap = cap;
@@ -650,10 +660,7 @@ static bool conn_read(kamak_http_server *hs, hconn *c)
             c->in_len += (size_t)n;
             continue;
         }
-        if (n == 0) {
-            return false;
-        }
-        return kamak__sock_would_block();
+        return n < 0 && kamak__sock_would_block() ? IN_OPEN : IN_CLOSED;
     }
 }
 
@@ -1029,8 +1036,10 @@ uint16_t kamak_http_server_port(const kamak_http_server *hs)
 void kamak_http_server_stop(kamak_http_server *hs)
 {
     if (hs != NULL) {
+        kamak__atomic_add(&hs->stop_calls, 1);
         kamak__atomic_store(&hs->stop, 1);
         wake(hs);
+        kamak__atomic_add(&hs->stop_calls, -1); /* the server may be destroyed from here on */
     }
 }
 
@@ -1096,19 +1105,21 @@ static void remove_conn(kamak_http_server *hs, size_t i)
     hs->conns[i] = hs->conns[--hs->nconns];
 }
 
-static bool start_workers(kamak_http_server *hs)
+static kamak_status start_workers(kamak_http_server *hs)
 {
     hs->threads = kamak__calloc(hs->alloc, hs->nworkers, sizeof *hs->threads);
     if (hs->threads == NULL) {
-        return false;
+        return KAMAK_ERR_NO_MEMORY;
     }
     hs->qstop = false;
+    kamak_status st = KAMAK_OK;
     for (hs->nthreads = 0; hs->nthreads < hs->nworkers; hs->nthreads++) {
-        if (kamak__thread_create(&hs->threads[hs->nthreads], worker_main, hs) != KAMAK_OK) {
+        st = kamak__thread_create(&hs->threads[hs->nthreads], worker_main, hs);
+        if (st != KAMAK_OK) {
             break;
         }
     }
-    return hs->nthreads != 0;
+    return hs->nthreads != 0 ? KAMAK_OK : st;
 }
 
 static void stop_workers(kamak_http_server *hs)
@@ -1136,17 +1147,17 @@ kamak_status kamak_http_server_run(kamak_http_server *hs)
         return KAMAK_ERR_INVALID_ARGUMENT;
     }
     kamak__pollfd *pfds = kamak__calloc(hs->alloc, hs->max_conns + 1 + hs->nlfd, sizeof *pfds);
-    if (pfds == NULL || !start_workers(hs)) {
+    kamak_status st = pfds != NULL ? start_workers(hs) : KAMAK_ERR_NO_MEMORY;
+    if (st != KAMAK_OK) {
         kamak__free(hs->alloc, pfds);
         stop_workers(hs);
         kamak__atomic_store(&hs->running, 0);
-        return KAMAK_ERR_NO_MEMORY;
+        return st;
     }
     uint64_t now = kamak__mono_ms();
     uint64_t next_keepalive = now + hs->sse_keepalive;
     uint64_t drain_deadline = 0;
     bool stopping = false;
-    kamak_status st = KAMAK_OK;
 
     for (;;) {
         now = kamak__mono_ms();
@@ -1225,8 +1236,9 @@ kamak_status kamak_http_server_run(kamak_http_server *hs)
                 ev |= POLLOUT;
             }
             /* A dead socket still reports POLLHUP/POLLERR: leave it out until its worker is
-             * done (a negative fd is ignored). */
-            pfds[n].fd = c->peer_gone ? KAMAK__BAD_SOCK : c->fd;
+             * done (a negative fd is ignored). So does, on some systems, one whose peer only
+             * finished sending: leave it out while there is nothing to do for it. */
+            pfds[n].fd = c->peer_gone || (c->hung_up && ev == 0) ? KAMAK__BAD_SOCK : c->fd;
             pfds[n].events = ev;
             pfds[n++].revents = 0;
             if (!c->peer_gone && c->deadline != 0 && c->deadline < wait_until) {
@@ -1266,6 +1278,10 @@ kamak_status kamak_http_server_run(kamak_http_server *hs)
                 (void)conn_abort(c, false);
                 continue;
             }
+            if ((rev & POLLHUP) && pfds[k].events == 0) {
+                c->hung_up = true; /* reported again at once: see the poll set */
+                continue;
+            }
             if (rev & POLLOUT) {
                 if (!conn_flush(c, now)) {
                     c->read_closed = true;
@@ -1284,13 +1300,21 @@ kamak_status kamak_http_server_run(kamak_http_server *hs)
                 continue;
             }
             if (rev & (POLLIN | POLLHUP)) {
-                if (!conn_read(hs, c)) {
+                conn_input in = conn_read(hs, c);
+                if (in == IN_CLOSED) {
                     c->read_closed = true;
                     if (c->phase == PH_BUSY) {
                         (void)conn_abort(c, false); /* closing the stream cancels the request */
                     }
                 }
                 conn_parse(hs, c, now);
+                if (in == IN_NO_MEMORY && c->phase == PH_BUSY) {
+                    c->in_stalled = true;
+                } else if (in == IN_NO_MEMORY && c->phase == PH_READ) {
+                    respond_now(c, 503, NULL, NULL, false);
+                    c->phase = PH_CLOSING;
+                    c->linger = true;
+                }
             }
         }
         for (size_t k = 0; k < listeners; k++) {
@@ -1321,6 +1345,12 @@ kamak_status kamak_http_server_run(kamak_http_server *hs)
         remove_conn(hs, hs->nconns - 1);
     }
     kamak__free(hs->alloc, pfds);
+    /* The caller may destroy the server next: a stop() that woke the loop must be out of it. */
+    kamak__mutex_lock(&hs->qmu);
+    while (kamak__atomic_load(&hs->stop_calls) != 0) {
+        kamak__cond_timedwait(&hs->qcond, &hs->qmu, 1);
+    }
+    kamak__mutex_unlock(&hs->qmu);
     kamak__atomic_store(&hs->running, 0);
     kamak__atomic_store(&hs->stop, 0);
     return st;

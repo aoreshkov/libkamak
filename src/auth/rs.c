@@ -109,6 +109,19 @@ typedef struct url_parts {
     kamak_str path; /* possibly empty */
 } url_parts;
 
+static bool parse_url(kamak_str u, url_parts *p);
+
+/* A link for people: an absolute http(s) URL, which may have a query and a fragment. */
+static bool link_ok(kamak_str u)
+{
+    url_parts p;
+    size_t n = 0;
+    while (n < u.len && u.ptr[n] != '?' && u.ptr[n] != '#') {
+        n++;
+    }
+    return url_chars(u) && parse_url((kamak_str){u.ptr, n}, &p);
+}
+
 /* An absolute http(s) URL without userinfo, query or fragment. */
 static bool parse_url(kamak_str u, url_parts *p)
 {
@@ -303,7 +316,7 @@ kamak_status kamak__auth_rs_create(const kamak_allocator *alloc,
         !list_ok(o.required_scopes, o.required_scope_count) ||
         !list_ok(o.audiences, o.audience_count) ||
         (o.metadata_url.len != 0 && !server_url(o.metadata_url, &meta)) ||
-        (o.resource_documentation.len != 0 && !parse_url(o.resource_documentation, &meta)) ||
+        (o.resource_documentation.len != 0 && !link_ok(o.resource_documentation)) ||
         (o.resource_name.ptr == NULL && o.resource_name.len != 0) ||
         !kamak_utf8_valid(o.resource_name)) {
         return KAMAK_ERR_INVALID_ARGUMENT;

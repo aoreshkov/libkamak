@@ -1,19 +1,28 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
  * The stdio server loop: line framing, the line limit, and the end of input.
- * The first byte is the size of the chunks the input arrives in (mod 64, plus
- * one); the second selects the mode:
- *   'r'  reading fails after the last byte, instead of reaching the end;
- *   'w'  writing fails from the n-th write on, n being the third byte;
- *   else neither.
- * Invariants:
+ * On POSIX systems the same input is also what a server writes to a client,
+ * which reads it from a socket. The first byte is the size of the chunks the input arrives in (mod
+ * 64, plus one); the second selects the mode: 'r'  reading fails after the last byte, instead of
+ * reaching the end; 'w'  writing fails from the n-th write on, n being the third byte; else
+ * neither. Invariants:
  *   - input in chunks gives the same status and output as input in one piece,
  *   - each line over the limit is refused exactly once,
  *   - the output is lines of valid JSON,
- *   - the loop ends, with KAMAK_ERR_IO only after a failed read or write.
+ *   - the loop ends, with KAMAK_ERR_IO only after a failed read or write,
+ *   - the client's callbacks are the same for chunks as for one piece.
  */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#  define _POSIX_C_SOURCE 200809L
+#endif
+
 #include <stdlib.h>
 #include <string.h>
+
+#if !defined(_WIN32)
+#  include <sys/socket.h>
+#  include <unistd.h>
+#endif
 
 #include "buf.h"
 #include "kamak/kamak.h"
@@ -166,6 +175,100 @@ static size_t check_output(const kamak__buf *out)
     return refusals;
 }
 
+/* ---- The client ------------------------------------------------------------- */
+
+#if !defined(_WIN32)
+
+static void note(kamak__buf *log, char kind, kamak_str text)
+{
+    CHECK(kamak__buf_append_byte(log, kind) == KAMAK_OK);
+    CHECK(kamak__buf_append(log, text.ptr, text.len) == KAMAK_OK);
+    CHECK(kamak__buf_append_byte(log, '\n') == KAMAK_OK);
+}
+
+static void note_json(kamak__buf *log, char kind, const kamak_json *v)
+{
+    char *text = NULL;
+    size_t len = 0;
+    if (v != NULL) {
+        CHECK(kamak_json_write(v, NULL, &text, &len) == KAMAK_OK);
+    }
+    note(log, kind, (kamak_str){text, len});
+    kamak_free(NULL, text);
+}
+
+static void on_notification(kamak_client *c, kamak_client_request *rq, kamak_str method,
+                            const kamak_json *params, void *user)
+{
+    (void)c;
+    (void)rq;
+    note(user, 'n', method);
+    note_json(user, 'p', params);
+}
+
+static void on_warning(void *user, kamak_str message)
+{
+    note(user, 'w', message);
+}
+
+/* What a client's callbacks and its first request make of the input. */
+static void client_reads(const char *in, size_t len, size_t chunk, kamak__buf *log)
+{
+    kamak__buf_init(log, NULL, 0);
+    int sv[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    int out = dup(sv[0]);
+    CHECK(out >= 0);
+    kamak_stdio_client_options so = KAMAK_STDIO_CLIENT_OPTIONS_INIT;
+    so.read_fd = sv[0];
+    so.write_fd = out;
+    so.max_line_bytes = MAX_LINE;
+    kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
+    CHECK(kamak_stdio_client_transport_create(&so, &tr) == KAMAK_OK);
+    static const kamak_str modern[] = {KAMAK_STR_INIT(KAMAK_PROTOCOL_2026_07_28)};
+    kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
+    o.info.name = KAMAK_STR("fuzz");
+    o.info.version = KAMAK_STR("1");
+    o.versions = modern;
+    o.version_count = 1;
+    o.on_notification = on_notification;
+    o.on_warning = on_warning;
+    o.user = log;
+    o.now_ms_fn = fixed_now;
+    kamak_client *c = NULL;
+    CHECK(kamak_client_create(&o, &tr, &c) == KAMAK_OK);
+    kamak_client_request *rq = NULL;
+    CHECK(kamak_client_list_tools(c, KAMAK_STR(""), NULL, &rq) == KAMAK_OK);
+    for (size_t off = 0; off < len;) {
+        size_t n = len - off < chunk ? len - off : chunk;
+        CHECK(write(sv[1], in + off, n) == (ssize_t)n);
+        CHECK(kamak_client_poll(c, 0) == KAMAK_OK);
+        off += n;
+    }
+    CHECK(shutdown(sv[1], SHUT_WR) == 0);
+    CHECK(kamak_client_poll(c, 0) == KAMAK_ERR_IO); /* the end */
+    CHECK(kamak_client_request_done(rq));
+    note(log, 's', kamak_str_from_cstr(kamak_status_str(kamak_client_request_status(rq))));
+    note_json(log, 'r', kamak_client_request_result(rq));
+    note_json(log, 'e', kamak_client_request_error(rq));
+    kamak_client_request_free(rq);
+    kamak_client_destroy(c);
+    (void)close(sv[1]);
+}
+
+static void run_client(const char *in, size_t len, size_t chunk)
+{
+    kamak__buf whole;
+    kamak__buf parts;
+    client_reads(in, len, 16384, &whole); /* as much as every system's socket buffer holds */
+    client_reads(in, len, chunk, &parts);
+    CHECK(whole.len == parts.len && memcmp(whole.data, parts.data, whole.len) == 0);
+    kamak__buf_dispose(&whole);
+    kamak__buf_dispose(&parts);
+}
+
+#endif
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     if (g_srv == NULL) {
@@ -199,5 +302,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     }
     kamak__buf_dispose(&whole.out);
     kamak__buf_dispose(&parts.out);
+#if !defined(_WIN32)
+    run_client(whole.in, whole.len, chunk);
+#endif
     return 0;
 }

@@ -222,6 +222,11 @@ static bool http_url(const char *url)
     return false;
 }
 
+static kamak_status map_multi(CURLMcode c)
+{
+    return c == CURLM_OK ? KAMAK_OK : c == CURLM_OUT_OF_MEMORY ? KAMAK_ERR_NO_MEMORY : KAMAK_ERR_IO;
+}
+
 /* Takes r off the multi handle, which closes an unfinished connection. */
 static void remove_easy(kamak_http_agent *a, kamak_http_transfer *r)
 {
@@ -364,8 +369,13 @@ static kamak_status setup(kamak_http_agent *a, kamak_http_transfer *r,
     }
     SET(CURLOPT_USERAGENT, "libkamak/" KAMAK_VERSION_STRING);
 #  if LIBCURL_VERSION_NUM >= 0x075500 /* 7.85.0 */
-    SET(CURLOPT_PROTOCOLS_STR, "http,https");
-    SET(CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
+    const char *schemes = "http,https";
+    if (c == CURLE_OK &&
+        curl_easy_setopt(e, CURLOPT_PROTOCOLS_STR, schemes) == CURLE_UNSUPPORTED_PROTOCOL) {
+        schemes = "http"; /* this libcurl was built without TLS */
+    }
+    SET(CURLOPT_PROTOCOLS_STR, schemes);
+    SET(CURLOPT_REDIR_PROTOCOLS_STR, schemes);
 #  else
     SET(CURLOPT_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
     SET(CURLOPT_REDIR_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
@@ -468,11 +478,10 @@ kamak_status kamak_http_transfer_start(kamak_http_agent *a,
         st = r->easy != NULL ? setup(a, r, &o, method, has_body) : KAMAK_ERR_NO_MEMORY;
     }
     if (st == KAMAK_OK && !a->in_curl) { /* inside libcurl: added once it returns */
-        if (curl_multi_add_handle(a->multi, r->easy) == CURLM_OK) {
+        st = map_multi(curl_multi_add_handle(a->multi, r->easy));
+        if (st == KAMAK_OK) {
             r->added = true;
             r->active_at = kamak__os_mono_ms();
-        } else {
-            st = KAMAK_ERR_IO;
         }
     }
     if (st != KAMAK_OK) {
@@ -537,11 +546,6 @@ static kamak_status map_curl(CURLcode c)
     }
 }
 
-static kamak_status map_multi(CURLMcode c)
-{
-    return c == CURLM_OK ? KAMAK_OK : c == CURLM_OUT_OF_MEMORY ? KAMAK_ERR_NO_MEMORY : KAMAK_ERR_IO;
-}
-
 /* Transfers that libcurl finished. */
 static void reap(kamak_http_agent *a)
 {
@@ -582,11 +586,12 @@ static void tend(kamak_http_agent *a, bool idle)
         if (r->cancelled) {
             finish(a, r, KAMAK_ERR_CANCELLED);
         } else if (!r->added) {
-            if (curl_multi_add_handle(a->multi, r->easy) == CURLM_OK) {
+            kamak_status st = map_multi(curl_multi_add_handle(a->multi, r->easy));
+            if (st == KAMAK_OK) {
                 r->added = true;
                 r->active_at = now;
             } else {
-                finish(a, r, KAMAK_ERR_IO);
+                finish(a, r, st);
             }
         } else if (idle && r->idle_ms != 0 && now >= r->active_at &&
                    now - r->active_at >= r->idle_ms) {

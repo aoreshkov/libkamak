@@ -80,6 +80,16 @@ UTEST(http_parser, connection_semantics)
     EXPECT_FALSE(h.keep_alive);
     ASSERT_EQ(KAMAK__HTTP_DONE, parse("GET / HTTP/1.0\r\n\r\n", &h));
     EXPECT_FALSE(h.keep_alive);
+    /* Several lines are one list. */
+    ASSERT_EQ(KAMAK__HTTP_DONE,
+              parse("GET / HTTP/1.1\r\nHost: h\r\nConnection: x\r\nConnection: close\r\n\r\n", &h));
+    EXPECT_FALSE(h.keep_alive);
+    ASSERT_EQ(KAMAK__HTTP_DONE,
+              parse("GET / HTTP/1.0\r\nConnection: x\r\nConnection: keep-alive\r\n\r\n", &h));
+    EXPECT_TRUE(h.keep_alive);
+    ASSERT_EQ(KAMAK__HTTP_DONE,
+              parse("GET / HTTP/1.1\r\nHost: h\r\nConnection: x\r\nConnection: y\r\n\r\n", &h));
+    EXPECT_TRUE(h.keep_alive);
     ASSERT_EQ(KAMAK__HTTP_DONE,
               parse("POST / HTTP/1.1\r\nHost: h\r\nExpect: 100-Continue\r\n\r\n", &h));
     EXPECT_TRUE(h.expect_continue);
@@ -166,7 +176,7 @@ UTEST(http_parser, helpers)
     EXPECT_STREQ("Unknown", kamak__http_reason(299));
     /* Every status the server and the adapter answer with has a reason phrase. */
     static const int used[] = {100, 200, 202, 204, 400, 401, 403, 404, 405, 406, 408,
-                               411, 413, 414, 415, 417, 431, 500, 501, 503, 505};
+                               409, 411, 413, 414, 415, 417, 431, 500, 501, 503, 505};
     for (size_t i = 0; i < sizeof used / sizeof used[0]; i++) {
         EXPECT_STRNE("Unknown", kamak__http_reason(used[i]));
     }

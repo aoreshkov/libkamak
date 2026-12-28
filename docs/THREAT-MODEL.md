@@ -24,6 +24,7 @@ nothing to disk and prints no logs. The host decides which of these parts it use
 | Client engine | Messages from any transport | `kamak/client.h` |
 | stdio client transport | A server process that it starts | `kamak_stdio_client_transport_create()` |
 | HTTP client transport | A remote server, through libcurl | `kamak/http_client.h` |
+| HTTP agent | Any HTTP server, through libcurl | `kamak/http_agent.h` |
 | OAuth 2.1 client and loopback redirect helper | Authorization servers, the user's browser | `kamak/oauth.h` |
 
 ## Assets
@@ -89,6 +90,8 @@ content.
   parser's rules against smuggling are listed in
   [DEPLOYMENT.md](DEPLOYMENT.md#security-properties).
 - **HTTP client:** a JSON body or one SSE event is limited to 16 MiB.
+- **HTTP agent:** by default a body collected in memory is limited to 64 MiB, and a response's
+  header block to 128 KiB.
 - **Engine:** at most 8 multi round-trip retries per request, 16 input requests per result, 16 KiB
   of handler state per request, 1024 sessions (the least recently used idle session is ended to
   make room), and 1024 tasks with an optional limit per principal. The client caches at most 64
@@ -151,9 +154,10 @@ content.
 
 ### Assurance
 
-- Nine libFuzzer targets cover the parsers of peer data: JSON, UTF-8 and base64, the server and
-  client engines, URI templates, HTTP, SSE, OAuth and stdio. The OAuth redirect parser and the
-  token and registration responses have unit tests only. The targets run on every pull request
+- Twelve libFuzzer targets cover the parsers of peer data: JSON whole and in pieces, the JSON
+  Schema validator, UTF-8 and base64, the server and client engines, URI templates, HTTP (with
+  stream resumption), SSE, the HTTP agent, OAuth (metadata, redirects, registration and token
+  responses) and both sides of stdio. The targets run on every pull request
   and nightly ([fuzz.yml](../.github/workflows/fuzz.yml)), and the HTTP parser has had 24 CPU-hours
   of fuzzing with no findings.
 - CI runs the tests under AddressSanitizer and UndefinedBehaviorSanitizer (GCC and Clang),
@@ -168,8 +172,9 @@ content.
   checks them.
 - Validate tokens in `verify` (signature, issuer, or introspection). The library does not parse
   JWTs.
-- Check tool arguments in the handlers, against the tool's schema. The library does not validate
-  arguments against JSON Schema.
+- Check tool arguments. By default the library does not validate them;
+  `kamak_server_options.validate_tool_arguments` checks them against the tool's `inputSchema`
+  before the handler runs. Handlers must still check what the schema does not express.
 - Keep tool handlers from blocking all worker threads: defer slow work with `KAMAK_PENDING`.
 - Keep `requestState` keys secret and share them only with the server's other instances.
 - Store the tokens that the OAuth client reports, if they should be kept, in a safe place.

@@ -200,6 +200,27 @@ static inline long kamak__sock_send(kamak__sock s, const void *buf, size_t len)
 #endif
 }
 
+#if !defined(_WIN32)
+#  if defined(KAMAK_DECLARE_PIPE2)
+int pipe2(int fds[2], int flags); /* hidden by _POSIX_C_SOURCE in glibc and the BSDs */
+#  endif
+
+/* A pipe that a process spawned on another thread cannot inherit where pipe2 exists.
+   kamak__sock_nonblocking() still sets the flag on each end. */
+static inline bool kamak__cloexec_pipe(int fds[2])
+{
+#  if defined(KAMAK_HAVE_PIPE2)
+    if (pipe2(fds, O_CLOEXEC) == 0) {
+        return true;
+    }
+    if (errno != ENOSYS) {
+        return false;
+    }
+#  endif
+    return pipe(fds) == 0;
+}
+#endif
+
 /* A connected pair for waking the loop (pipe on POSIX, loopback TCP on Windows). */
 static inline bool kamak__wake_pair(kamak__sock *r, kamak__sock *w)
 {
@@ -248,7 +269,7 @@ static inline bool kamak__wake_pair(kamak__sock *r, kamak__sock *w)
     return false;
 #else
     int fds[2];
-    if (pipe(fds) != 0) {
+    if (!kamak__cloexec_pipe(fds)) {
         return false;
     }
     if (!kamak__sock_nonblocking(fds[0]) || !kamak__sock_nonblocking(fds[1])) {

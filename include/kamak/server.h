@@ -138,9 +138,14 @@ typedef struct kamak_server_options {
     uint32_t max_input_rounds;         /**< Multi round-trip retries per request. Default 8. */
     uint32_t max_input_requests;       /**< `inputRequests` per result. Default 16. */
     size_t max_state_bytes;            /**< Handler state per request. Default 16 KiB. */
-    /** Fills @p buf with cryptographically secure random bytes. NULL: the OS CSPRNG. */
+    /**
+     * Fills @p buf with cryptographically secure random bytes. NULL: the OS
+     * CSPRNG. This and @ref now_ms_fn run on every thread that uses the
+     * server, also at the same time: they must be thread-safe, and must not
+     * call into the server.
+     */
     kamak_status (*random_fn)(void *user, void *buf, size_t len);
-    /** Wall-clock milliseconds since the Unix epoch. NULL: the OS clock. */
+    /** Wall-clock milliseconds since the Unix epoch. NULL: the OS clock. See @ref random_fn. */
     uint64_t (*now_ms_fn)(void *user);
     void *platform_user; /**< Passed to @ref random_fn and @ref now_ms_fn. */
     /**
@@ -434,7 +439,13 @@ kamak_server_add_resource_template(kamak_server *srv, const kamak_resource_templ
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_server_add_prompt(kamak_server *srv,
                                                                const kamak_prompt_def *def);
 /** @} */
-/** Handles `completion/complete` and declares the `completions` capability. */
+/**
+ * Handles `completion/complete` with @p fn and declares the `completions`
+ * capability. Unlike the functions above, only before kamak_server_start(),
+ * from one thread at a time. Another call replaces the handler. @p user is
+ * passed to @p fn and must stay valid until the server is destroyed.
+ * #KAMAK_ERR_INVALID_ARGUMENT after the start, or if @p fn is NULL.
+ */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_server_set_completion(kamak_server *srv,
                                                                    kamak_handler_fn fn, void *user);
 
@@ -542,15 +553,18 @@ typedef enum kamak_method_kind {
  *
  * The schemas describe the method's own members. `_meta`, which every message
  * may have, and a result's `resultType` are left out of the value checked, so
- * a schema with `additionalProperties: false` need not name them. Absent
- * params are checked as an empty object.
+ * a schema with `additionalProperties: false` need not name them. It must name
+ * `ttlMs` and `cacheScope` in a result whose handler calls
+ * kamak_call_set_cache(). Absent params are checked as an empty object.
  */
 typedef struct kamak_method_def {
     uint32_t struct_size;   /**< sizeof(kamak_method_def); set by the INIT macro. */
     kamak_method_kind kind; /**< Required. */
     /**
      * Required: visible ASCII characters, such as `com.example/search`. A name
-     * the protocol uses, in any revision and either direction, is refused.
+     * the protocol uses, in any revision and either direction, is refused, and
+     * so is one that starts with `rpc.`, which JSON-RPC reserves
+     * (#KAMAK_ERR_INVALID_ARGUMENT).
      */
     kamak_str name;
     kamak_str extension;     /**< Id of the extension it belongs to. Empty: the application. */
@@ -581,8 +595,11 @@ typedef struct kamak_method_def {
  * are answered with `-32602`, a result that does not with `-32603`.
  *
  * A notification received runs its handler with a call of kind
- * #KAMAK_CALL_NOTIFICATION. Nothing is ever sent back, its status is ignored,
- * and params that do not match the schema drop it. The client need not send
+ * #KAMAK_CALL_NOTIFICATION. Its status is ignored, and params that do not match
+ * the schema drop it. Nothing is sent back, except over HTTP: missing or
+ * mismatched headers, or a protocol version that is not supported, are
+ * answered with an error without an id, flagged #KAMAK_SINK_FINAL and
+ * #KAMAK_SINK_REJECTED (`400 Bad Request`). The client need not send
  * its version, capabilities or info with it, so those may be absent. The
  * handler may defer too; over HTTP the notification is acknowledged once the
  * call completes.
@@ -618,7 +635,8 @@ KAMAK_NODISCARD KAMAK_API kamak_status kamak_server_add_method(kamak_server *srv
  * For a request, zero or more notifications (progress, log) precede exactly
  * one response flagged #KAMAK_SINK_FINAL, unless the request was cancelled, in
  * which case nothing more is sent. Notifications and responses from the
- * client produce no messages. A batch is one exchange: its responses come
+ * client produce no messages, except that a custom notification can be refused
+ * over HTTP (see kamak_server_add_method()). A batch is one exchange: its responses come
  * together, as one array flagged #KAMAK_SINK_FINAL. Deferred requests send
  * from the thread that calls kamak_call_complete(), so a sink shared across
  * exchanges must be thread-safe.
@@ -999,7 +1017,8 @@ KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_add_resource_blob(kamak_call *
                                                                     const void *data, size_t len);
 /**
  * Overrides the cache hint of this read. For a custom request, adds the hint
- * (`ttlMs` and `cacheScope`) to the result, which otherwise has none.
+ * (`ttlMs` and `cacheScope`) to the result, which otherwise has none; a
+ * kamak_method_def::result_schema that is closed must name both.
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_set_cache(kamak_call *call,
                                                             kamak_cache_hint hint);

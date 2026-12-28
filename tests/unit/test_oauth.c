@@ -772,7 +772,12 @@ UTEST(oauth, options_are_validated)
             kamak_oauth_client_destroy(tmp);
         }
     }
+    o.redirect_uri = "http://127.0.0.1:8765/call\xff";
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_oauth_client_create(&o, &oc));
     o.redirect_uri = "http://127.0.0.1:8765/callback";
+    o.client_name = "caf\xe9"; /* not UTF-8: it could not be registered */
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_oauth_client_create(&o, &oc));
+    o.client_name = NULL;
     kamak_oauth_credentials bad = {
         (uint32_t)sizeof(kamak_oauth_credentials), "https://as.example", NULL, NULL, NULL, 0};
     const kamak_oauth_credentials *bad_list[] = {&bad};

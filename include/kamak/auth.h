@@ -88,7 +88,8 @@ typedef kamak_status (*kamak_auth_verify_fn)(void *user, kamak_str token, kamak_
  * other methods, for responses and for session streams). Called for each
  * message of a batch, which needs the scopes of all of them. Set @p *scopes to an
  * array that stays valid until the endpoint is destroyed (or to NULL), and
- * @p *count to its length. Any status other than #KAMAK_OK answers `500`.
+ * @p *count to its length. Any status other than #KAMAK_OK answers `500`. Runs
+ * on the thread that handles the request, and may run concurrently with itself.
  */
 typedef kamak_status (*kamak_auth_scopes_fn)(void *user, kamak_str method, kamak_str name,
                                              const kamak_str **scopes, size_t *count);

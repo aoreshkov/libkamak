@@ -13,7 +13,8 @@
  * probes with server/discover), structuredContent validation (bit 2), and
  * following tasks (bit 3: polls, input requests and the listen stream).
  * Three requests start before the script runs: tools/list, tools/call and
- * subscriptions/listen.
+ * subscriptions/listen. They have every callback, with progress tokens 1 to 3,
+ * and each callback reads all it is given.
  * Invariants: a finished request has a result exactly when it succeeded or
  * failed validation, and an error object exactly on KAMAK_ERR_RPC; only a
  * validating client reports a violation; nothing leaks (ASan).
@@ -86,9 +87,66 @@ static kamak_status f_poll(void *ctx, int timeout_ms)
     return KAMAK_OK;
 }
 
+/* Reads every byte: memory that is gone, or that was never set, is noticed. */
+static void read_text(kamak_str s)
+{
+    static volatile unsigned sum;
+    for (size_t i = 0; i < s.len; i++) {
+        sum = sum * 31u + (unsigned char)s.ptr[i];
+    }
+}
+
+static void read_json(const kamak_json *v)
+{
+    char *text = NULL;
+    size_t len = 0;
+    if (v != NULL && kamak_json_write(v, NULL, &text, &len) == KAMAK_OK) {
+        read_text((kamak_str){text, len});
+    }
+    kamak_free(NULL, text);
+}
+
+static void on_notification(kamak_client *c, kamak_client_request *rq, kamak_str method,
+                            const kamak_json *params, void *user)
+{
+    (void)user;
+    CHECK(c != NULL);
+    read_text(kamak_client_request_method(rq));
+    read_text(method);
+    read_json(params);
+}
+
+static void on_progress(kamak_client_request *rq, double progress, double total, kamak_str message,
+                        void *user)
+{
+    (void)user;
+    CHECK(!kamak_client_request_done(rq));
+    CHECK(progress == progress && total == total); /* no NaN */
+    read_text(message);
+}
+
+static void on_warning(void *user, kamak_str message)
+{
+    (void)user;
+    CHECK(message.len != 0);
+    read_text(message);
+}
+
+static void on_done(kamak_client_request *rq, void *user)
+{
+    (void)user;
+    CHECK(kamak_client_request_done(rq));
+    read_json(kamak_client_request_result(rq));
+    read_json(kamak_client_request_error(rq));
+    read_text(kamak_client_request_task_id(rq));
+}
+
 static kamak_status answer(kamak_client_input *in, void *user)
 {
     (void)user;
+    read_text(kamak_client_input_method(in));
+    read_text(kamak_client_input_key(in));
+    read_json(kamak_client_input_params(in));
     return kamak_client_input_respond(in, KAMAK_STR("{\"action\":\"accept\",\"content\":{}}"));
 }
 
@@ -122,6 +180,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     o.info.version = KAMAK_STR("1");
     o.on_elicit = answer;
     o.on_roots = answer;
+    o.on_sample = answer;
+    o.on_notification = on_notification;
+    o.on_warning = on_warning;
     o.now_ms_fn = now;
     o.request_timeout_ms = 5000;
     static const kamak_json_limits limits = {.struct_size = (uint32_t)sizeof limits,
@@ -145,10 +206,14 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     kamak_client_request *rq[4] = {NULL, NULL, NULL, NULL};
     kamak_listen_filter filter = KAMAK_LISTEN_FILTER_INIT;
     filter.tools_list_changed = true;
-    ignore(kamak_client_list_tools(c, KAMAK_STR(""), NULL, &rq[0]));
+    kamak_client_request_options ro = KAMAK_CLIENT_REQUEST_OPTIONS_INIT;
+    ro.on_progress = on_progress;
+    ro.on_notification = on_notification;
+    ro.on_done = on_done;
+    ignore(kamak_client_list_tools(c, KAMAK_STR(""), &ro, &rq[0]));
     ignore(kamak_client_call_tool(c, KAMAK_STR("echo"), KAMAK_STR("{\"region\":\"x y\",\"n\":3}"),
-                                  NULL, &rq[1]));
-    ignore(kamak_client_listen(c, &filter, NULL, &rq[2]));
+                                  &ro, &rq[1]));
+    ignore(kamak_client_listen(c, &filter, &ro, &rq[2]));
 
     const char *p = (const char *)data + 1;
     size_t left = size - 1;

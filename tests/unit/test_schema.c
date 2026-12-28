@@ -1451,6 +1451,14 @@ UTEST(schema, ignored_keywords_never_reject)
         1, ignoring("{\"if\":{\"contains\":{\"pattern\":\"^x\"}},\"then\":{\"prefixItems\":[true]},"
                     "\"unevaluatedItems\":false}",
                     "[\"a\"]"));
+    /* ... next to a branch or an item that matches for certain, too. */
+    EXPECT_EQ(1, ignoring("{\"not\":{\"anyOf\":[{\"properties\":{\"a\":true}},"
+                          "{\"properties\":{\"b\":{\"pattern\":\"^x\"}}}],"
+                          "\"unevaluatedProperties\":false}}",
+                          "{\"a\":1,\"b\":\"y\"}"));
+    EXPECT_EQ(1,
+              ignoring("{\"not\":{\"contains\":{\"pattern\":\"^x\"},\"unevaluatedItems\":false}}",
+                       "[1,\"a\"]"));
 #undef KIND
 #undef THEN
 #undef ELSE

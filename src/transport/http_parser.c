@@ -153,6 +153,8 @@ const char *kamak__http_reason(int status)
         return "Not Acceptable";
     case 408:
         return "Request Timeout";
+    case 409:
+        return "Conflict";
     case 411:
         return "Length Required";
     case 413:
@@ -239,13 +241,14 @@ static kamak__http_parse finish(kamak__http_request_head *out)
         out->has_content_length = true;
     }
 
-    const kamak_header *conn = kamak__http_find(h, n, KAMAK_STR("Connection"));
-    if (out->minor == 1) {
-        out->keep_alive = conn == NULL || !kamak__http_list_has(conn->value, KAMAK_STR("close"));
-    } else {
-        out->keep_alive =
-            conn != NULL && kamak__http_list_has(conn->value, KAMAK_STR("keep-alive"));
+    /* Its lines are one list (RFC 9110, 5.3). */
+    kamak_str option = out->minor == 1 ? KAMAK_STR("close") : KAMAK_STR("keep-alive");
+    bool listed = false;
+    for (size_t i = 0; i < n && !listed; i++) {
+        listed = kamak__http_ieq(h[i].name, KAMAK_STR("Connection")) &&
+                 kamak__http_list_has(h[i].value, option);
     }
+    out->keep_alive = listed == (out->minor != 1);
 
     const kamak_header *expect = kamak__http_find(h, n, KAMAK_STR("Expect"));
     if (expect != NULL) {

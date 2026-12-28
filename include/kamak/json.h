@@ -159,12 +159,16 @@ KAMAK_API bool kamak_json_obj_iter_init(const kamak_json *obj, kamak_json_iter *
 /** Next member's value (and its name in @p key if non-NULL), or NULL at the end. */
 KAMAK_API const kamak_json *kamak_json_obj_iter_next(kamak_json_iter *it, kamak_str *key);
 
-/** Deep structural equality. Object member order is ignored. */
+/**
+ * Deep structural equality. Object member order is ignored. Unspecified for an
+ * object with duplicate names (see kamak_json_limits::allow_duplicate_keys).
+ */
 KAMAK_API bool kamak_json_equal(const kamak_json *a, const kamak_json *b);
 
 /**
  * Serialises @p v compactly (no whitespace, no raw newlines) into a new
  * NUL-terminated buffer allocated with @p alloc. Free it with kamak_free().
+ * On failure `*out` is NULL.
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_json_write(const kamak_json *v,
                                                         const kamak_allocator *alloc, char **out,

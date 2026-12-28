@@ -27,7 +27,8 @@ KAMAK_BEGIN_DECLS
 /**
  * Era of a protocol version this library implements: 1 for a stateless
  * revision (2026-07-28), 0 for a session-based revision that starts with
- * `initialize` (2025-03-26, 2025-06-18, 2025-11-25), -1 for an unknown one.
+ * `initialize` (2024-11-05, which only the client implements, 2025-03-26,
+ * 2025-06-18, 2025-11-25), -1 for an unknown one.
  */
 KAMAK_API int kamak_protocol_version_era(kamak_str version);
 

@@ -175,6 +175,9 @@ kamak_status kamak_http_endpoint_create(kamak_server *srv, const kamak_http_opti
     if (srv == NULL || (options != NULL && !KAMAK__OPTS_VALID(options, kamak_http_options))) {
         return KAMAK__OPTS_ERROR(options, kamak_http_options);
     }
+    if (kamak__atomic_load(&srv->started) == 0) {
+        return KAMAK_ERR_INVALID_ARGUMENT; /* it could only answer every request with an error */
+    }
     kamak_http_options o = KAMAK_HTTP_OPTIONS_INIT;
     if (options != NULL) {
         memcpy(&o, options, options->struct_size < sizeof o ? options->struct_size : sizeof o);
@@ -767,7 +770,9 @@ static void stream_send_locked(kamak_http_exchange *x, kamak_str message, unsign
             hevent *old = x->ev_head;
             x->ev_head = old->next;
             x->ev_bytes -= old->len;
-            x->lost = old->seq;
+            if (old->seq > x->lost) {
+                x->lost = old->seq; /* never lowered: a later event may have been lost too */
+            }
             kamak__free(ep->alloc, old);
         }
     } else {
@@ -1026,14 +1031,20 @@ static hsess *session_find_locked(kamak_http_endpoint *ep, kamak_str id, kamak_s
     return NULL;
 }
 
-/* A session with nothing in flight and no stream: may be ended. */
-static bool session_idle(const hsess *r)
+/* A session with nothing in flight. */
+static bool session_quiet(const hsess *r)
 {
     kamak_session *s = r->s;
     kamak__spin_lock(&s->lock);
-    bool idle = s->calls == NULL && s->active;
+    bool quiet = s->calls == NULL && s->active;
     kamak__spin_unlock(&s->lock);
-    return idle && r->stream == NULL;
+    return quiet;
+}
+
+/* A session with nothing in flight and no stream: may be ended. */
+static bool session_idle(const hsess *r)
+{
+    return r->stream == NULL && session_quiet(r);
 }
 
 /* A request of s (NULL: none) has ended: its idle time starts now. Without locks. */
@@ -1069,6 +1080,49 @@ static kamak_session *session_use(kamak_http_endpoint *ep, kamak_str id, kamak_s
     return s;
 }
 
+static bool stream_claim_locked(kamak_http_exchange *x);
+static kamak_http_exchange *stream_take_locked(hsess *r);
+static void stream_end(kamak_http_exchange *x);
+
+/*
+ * Under smu, with a full table: the session to end for a new one of
+ * `principal`, or NULL. If that has sessions, only one of those: the least
+ * recently used that is idle, else one whose client has left its stream
+ * (returned in *stream, with a reference). So no principal can end the
+ * others' sessions by opening many.
+ */
+static hsess *session_victim_locked(kamak_http_endpoint *ep, kamak_str principal,
+                                    kamak_http_exchange **stream)
+{
+    hsess *last = ep->sessions;
+    while (last != NULL && last->next != NULL) {
+        last = last->next;
+    }
+    hsess *other = NULL;
+    bool owns = false;
+    for (hsess *t = last; t != NULL; t = t->prev) {
+        bool own = kamak_str_eq((kamak_str){t->principal, t->principal_len}, principal);
+        owns = owns || own;
+        if ((own || other == NULL) && session_idle(t)) {
+            if (own) {
+                return t;
+            }
+            other = t;
+        }
+    }
+    if (!owns) {
+        return other;
+    }
+    for (hsess *t = last; t != NULL; t = t->prev) {
+        if (kamak_str_eq((kamak_str){t->principal, t->principal_len}, principal) &&
+            t->stream != NULL && session_quiet(t) && stream_claim_locked(t->stream)) {
+            *stream = stream_take_locked(t);
+            return t;
+        }
+    }
+    return NULL;
+}
+
 /*
  * A new session for a request that may be `initialize`, entered in the table
  * at once (lookups ignore it until it is active) so that the client can use
@@ -1096,22 +1150,10 @@ static kamak_session *session_provisional(kamak_http_endpoint *ep, kamak_str pri
     r->s = s;
     r->last_used = kamak__mono_ms();
     hsess *victim = NULL;
+    kamak_http_exchange *stream = NULL;
     kamak__mutex_lock(&ep->smu);
     if (ep->session_count >= ep->max_sessions) {
-        hsess *t = ep->sessions;
-        while (t != NULL && t->next != NULL) {
-            t = t->next;
-        }
-        /* Its own first, so that no principal can end the others' sessions by opening many. */
-        for (; t != NULL; t = t->prev) {
-            bool own = kamak_str_eq((kamak_str){t->principal, t->principal_len}, principal);
-            if ((own || victim == NULL) && session_idle(t)) {
-                victim = t;
-                if (own) {
-                    break;
-                }
-            }
-        }
+        victim = session_victim_locked(ep, principal, &stream);
         if (victim != NULL) {
             session_unlink_locked(ep, victim);
         }
@@ -1122,6 +1164,7 @@ static kamak_session *session_provisional(kamak_http_endpoint *ep, kamak_str pri
         kamak__session_ref(s);
     }
     kamak__mutex_unlock(&ep->smu);
+    stream_end(stream);
     if (victim != NULL) {
         kamak_session_destroy(victim->s);
         kamak__free(ep->alloc, victim);
@@ -1526,6 +1569,7 @@ static kamak_status handle_get(kamak_http_endpoint *ep, const kamak_header *h, s
     }
     x->get = true;
     int status = 200;
+    bool failed = false;
     kamak_http_exchange *old = NULL; /* a stream its client left, replaced by this one */
     kamak__mutex_lock(&ep->smu);
     hsess *r = session_find_locked(ep, sid->value, principal);
@@ -1551,10 +1595,18 @@ static kamak_status handle_get(kamak_http_endpoint *ep, const kamak_header *h, s
         if (st == KAMAK_OK) {
             kamak_sink sink = {stream_send, NULL, x};
             kamak_session_set_sink(r->s, &sink);
+        } else {
+            r->stream = NULL; /* the client has gone: leave no stream that blocks the next GET */
+            failed = true;
         }
     }
     kamak__mutex_unlock(&ep->smu);
     stream_end(old);
+    if (failed) {
+        stream_finish(x, true);
+        kamak_http_exchange_close(x);
+        return KAMAK_OK;
+    }
     if (status != 200) {
         exchange_free(x);
         respond_simple(res, status,

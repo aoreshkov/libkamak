@@ -35,6 +35,7 @@
 #include "crypto.h"
 #include "http_parser.h"
 #include "internal.h"
+#include "oauth_internal.h"
 #include "sock.h"
 #include "sys.h"
 
@@ -60,6 +61,7 @@ extern char **environ;
 #define LB_MAX_CONNS 8
 #define LB_HEAD_MAX 8192u             /* one request head */
 #define LB_CONN_TIMEOUT_MS 10000u     /* a connection that sends no complete request */
+#define LB_LINGER_MS 1000u            /* for a refused request to end */
 #define LB_SEND_TIMEOUT_MS 2000u      /* writing the answer */
 #define LB_DEFAULT_TIMEOUT_MS 300000u /* the whole wait: 5 minutes */
 #define LB_MAX_PATH 256u
@@ -69,6 +71,7 @@ typedef struct lb_conn {
     kamak__sock s;
     uint64_t deadline;
     size_t len;
+    bool lingering; /* answered: what still arrives is dropped until the browser closes */
     char buf[LB_HEAD_MAX];
 } lb_conn;
 
@@ -179,6 +182,12 @@ static bool decoded_eq(kamak_str a, kamak_str b)
     return i == a.len && j == b.len;
 }
 
+bool kamak__oauth_loopback_expects(kamak_str target, kamak_str state)
+{
+    kamak_str got;
+    return query_value(query_of(target), "state", &got) && decoded_eq(got, state);
+}
+
 /* ---- Answers --------------------------------------------------------------------------- */
 
 static void send_all(kamak__sock s, const char *data, size_t len)
@@ -238,6 +247,39 @@ static void conn_close(lb_conn *c)
     c->s = KAMAK__BAD_SOCK;
     kamak__wipe(c->buf, c->len); /* the request may carry the authorization code */
     c->len = 0;
+    c->lingering = false;
+}
+
+/*
+ * After the answer to a request that was not read to its end: closing now would
+ * reset the connection, and the browser could lose the answer.
+ */
+static void conn_linger(lb_conn *c)
+{
+#if defined(_WIN32)
+    (void)shutdown(c->s, SD_SEND);
+#else
+    (void)shutdown(c->s, SHUT_WR);
+#endif
+    kamak__wipe(c->buf, c->len);
+    c->len = 0;
+    c->lingering = true;
+    c->deadline = kamak__mono_ms() + LB_LINGER_MS;
+}
+
+/* Drops what a lingering connection still sends; closes it at the end of that. */
+static void discard(lb_conn *c)
+{
+    long n = 0;
+    for (int i = 0; i < 16; i++) { /* a flood waits for the next pass */
+        n = kamak__sock_recv(c->s, c->buf, sizeof c->buf);
+        if (n <= 0) {
+            break;
+        }
+    }
+    if (n == 0 || (n < 0 && !kamak__sock_would_block())) {
+        conn_close(c);
+    }
 }
 
 /* The Host a browser sends for the redirect URI: without the port if that is the default one. */
@@ -268,9 +310,7 @@ static bool serve(const kamak_oauth_loopback *lb, const lb_conn *c,
         answer(c->s, 400, "", "Bad request", "This request was not sent to this redirect URI.");
         return false;
     }
-    kamak_str q = query_of(h->target);
-    kamak_str got;
-    if (!query_value(q, "state", &got) || !decoded_eq(got, state)) {
+    if (!kamak__oauth_loopback_expects(h->target, state)) {
         answer(c->s, 400, "", "Unexpected request",
                "This is not the authorization response the application is waiting for.");
         return false;
@@ -288,7 +328,7 @@ static bool serve(const kamak_oauth_loopback *lb, const lb_conn *c,
     memcpy(out + 7 + hl, h->target.ptr, h->target.len);
     out[7 + hl + h->target.len] = '\0';
     kamak_str ignored;
-    if (query_value(q, "error", &ignored)) {
+    if (query_value(query_of(h->target), "error", &ignored)) {
         answer(c->s, 200, "", "Authorization not granted",
                "Access was not granted. You can close this window and return to the "
                "application.");
@@ -304,11 +344,15 @@ static bool serve(const kamak_oauth_loopback *lb, const lb_conn *c,
 static bool on_readable(const kamak_oauth_loopback *lb, lb_conn *c, kamak_str state, char *out,
                         size_t cap, kamak_status *result)
 {
+    if (c->lingering) {
+        discard(c);
+        return false;
+    }
     bool eof = false;
     for (;;) {
         if (c->len == sizeof c->buf) {
             answer(c->s, 431, "", "Request too large", "The request is too large.");
-            conn_close(c);
+            conn_linger(c);
             return false;
         }
         long n = kamak__sock_recv(c->s, c->buf + c->len, sizeof c->buf - c->len);
@@ -338,6 +382,10 @@ static bool on_readable(const kamak_oauth_loopback *lb, lb_conn *c, kamak_str st
     bool done = false;
     if (r == KAMAK__HTTP_ERROR) {
         answer(c->s, h.status, "", "Bad request", h.reason != NULL ? h.reason : "Malformed.");
+        if (!eof) {
+            conn_linger(c);
+            return false;
+        }
     } else {
         done = serve(lb, c, &h, state, out, cap, result);
     }
@@ -593,7 +641,7 @@ kamak_status kamak_oauth_loopback_authorize(void *loopback, const char *url,
     kamak_status st =
         lb->open_url != NULL ? lb->open_url(lb->user, url) : kamak_oauth_open_browser(url);
     if (st != KAMAK_OK) {
-        return st;
+        return take_cancel(lb) ? KAMAK_ERR_CANCELLED : st;
     }
     uint64_t deadline = kamak__mono_ms() + lb->timeout_ms;
     st = KAMAK_ERR_TIMEOUT;
@@ -648,6 +696,9 @@ kamak_status kamak_oauth_loopback_authorize(void *loopback, const char *url,
             st = KAMAK_ERR_IO;
             break;
         }
+    }
+    if (st != KAMAK_ERR_CANCELLED) {
+        (void)take_cancel(lb); /* too late for this wait, and not meant for the next */
     }
     for (size_t i = 0; i < LB_MAX_CONNS; i++) {
         conn_close(&lb->conns[i]);

@@ -945,6 +945,13 @@ static kamak_status need_kind(const kamak_call *call, kamak_call_kind kind)
     return (call != NULL && call->kind == kind) ? KAMAK_OK : KAMAK_ERR_INVALID_ARGUMENT;
 }
 
+/* The status for a value that is NULL: what kept the builder from making it, if it did. */
+static kamak_status missing_value(const kamak_call *call)
+{
+    kamak_status st = kamak_json_builder_status(call->b);
+    return st != KAMAK_OK ? st : KAMAK_ERR_INVALID_ARGUMENT;
+}
+
 kamak_status kamak_call_add_content(kamak_call *call, kamak_json_mut *block)
 {
     KAMAK__TRY(need_kind(call, KAMAK_CALL_TOOL));
@@ -965,7 +972,7 @@ kamak_status kamak_call_set_structured(kamak_call *call, kamak_json_mut *value)
 {
     KAMAK__TRY(need_kind(call, KAMAK_CALL_TOOL));
     if (value == NULL) {
-        return KAMAK_ERR_INVALID_ARGUMENT;
+        return missing_value(call);
     }
     call->structured = value;
     return kamak_json_builder_status(call->b);
@@ -1143,9 +1150,12 @@ static bool engine_owned_key(kamak_call_kind kind, kamak_str key)
 
 kamak_status kamak_call_set_result_field(kamak_call *call, kamak_str key, kamak_json_mut *value)
 {
-    if (call == NULL || value == NULL || key.len == 0 || !kamak_utf8_valid(key) ||
+    if (call == NULL || key.len == 0 || !kamak_utf8_valid(key) ||
         engine_owned_key(call->kind, key)) {
         return KAMAK_ERR_INVALID_ARGUMENT;
+    }
+    if (value == NULL) {
+        return missing_value(call);
     }
     if (kamak_str_eq(key, KAMAK_STR("_meta")) &&
         kamak_json_mut_type_of(value) != KAMAK_JSON_OBJECT) {
@@ -1339,8 +1349,10 @@ kamak_status kamak_call_request_input(kamak_call *call, kamak_str key, kamak_str
         return KAMAK_ERR_INVALID_ARGUMENT;
     }
     bool params_required = need != KAMAK_CLIENT_CAP_ROOTS;
-    if ((params == NULL && params_required) ||
-        (params != NULL && kamak_json_mut_type_of(params) != KAMAK_JSON_OBJECT)) {
+    if (params == NULL && params_required) {
+        return missing_value(call);
+    }
+    if (params != NULL && kamak_json_mut_type_of(params) != KAMAK_JSON_OBJECT) {
         return KAMAK_ERR_INVALID_ARGUMENT;
     }
     report_input_deprecations(call->srv, need, params);
@@ -1369,7 +1381,13 @@ kamak_status kamak_call_request_input(kamak_call *call, kamak_str key, kamak_str
 kamak_status kamak_call_request_elicitation(kamak_call *call, kamak_str key, kamak_str message,
                                             kamak_json_mut *requested_schema)
 {
-    if (call == NULL || kamak_json_mut_type_of(requested_schema) != KAMAK_JSON_OBJECT) {
+    if (call == NULL) {
+        return KAMAK_ERR_INVALID_ARGUMENT;
+    }
+    if (requested_schema == NULL) {
+        return missing_value(call);
+    }
+    if (kamak_json_mut_type_of(requested_schema) != KAMAK_JSON_OBJECT) {
         return KAMAK_ERR_INVALID_ARGUMENT;
     }
     kamak_json_builder *b = call->b;

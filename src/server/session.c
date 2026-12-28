@@ -555,11 +555,16 @@ static kamak_status send_inputs(kamak_call *c)
         kamak__spin_unlock(&s->lock);
     }
     if (st == KAMAK_OK) {
-        for (size_t k = 0; k < n; k++) {
-            (void)sink.send(sink.ctx, (kamak_str){texts[k], lens[k]}, 0);
+        kamak_status sent = KAMAK_OK;
+        for (size_t k = 0; k < n && sent != KAMAK_ERR_NO_MEMORY; k++) {
+            sent = sink.send(sink.ctx, (kamak_str){texts[k], lens[k]}, 0);
         }
         kamak__spin_lock(&s->lock);
         c->sending = false;
+        if (sent == KAMAK_ERR_NO_MEMORY && !c->has_error) {
+            /* The client never got the request: no answer to it will come. */
+            (void)kamak_call_fail(c, KAMAK_RPC_INTERNAL_ERROR, KAMAK_STR("Internal error"), NULL);
+        }
         bool claimed = claim_ready_locked(s, c);
         kamak__spin_unlock(&s->lock);
         if (claimed) {
@@ -684,23 +689,26 @@ static kamak_status notification_text(kamak_server *srv, kamak_str method, const
 }
 
 /* Sends on the session's unsolicited channel, if it has one; with a uri, only if the session
-   subscribed to it. Not under the lock: the sink may block. */
-static void send_text(kamak_session *s, kamak_str text, const kamak_str *uri)
+   subscribed to it. None goes out before the client has the initialize result. Not under the
+   lock: the sink may block. KAMAK_ERR_NO_MEMORY if it was lost for that, else KAMAK_OK. */
+static kamak_status send_text(kamak_session *s, kamak_str text, const kamak_str *uri)
 {
     size_t at = 0;
     kamak__spin_lock(&s->lock);
     unsigned slot = s->notify_at;
     kamak_sink sink = s->notify[slot];
-    bool send = sink.send != NULL && s->active && !s->closed &&
+    bool send = sink.send != NULL && s->active && s->ready && !s->closed &&
                 (uri == NULL || watches_locked(s, *uri, &at));
     if (send) {
         kamak__atomic_add(&s->notify_users[slot], 1);
     }
     kamak__spin_unlock(&s->lock);
+    kamak_status st = KAMAK_OK;
     if (send) {
-        (void)sink.send(sink.ctx, text, 0);
+        st = sink.send(sink.ctx, text, 0);
         kamak__atomic_add(&s->notify_users[slot], -1);
     }
+    return st == KAMAK_ERR_NO_MEMORY ? st : KAMAK_OK; /* a client that left is no error */
 }
 
 /* References to every active session, for sending outside the server lock. */
@@ -753,13 +761,15 @@ kamak_status kamak__sessions_list_changed(kamak_server *srv, unsigned lists)
         size_t len = 0;
         kamak_status st =
             notification_text(srv, kamak_str_from_cstr(kinds[i].method), NULL, &text, &len);
-        for (size_t k = 0; st == KAMAK_OK && k < n; k++) {
-            send_text(v[k], (kamak_str){text, len}, NULL);
-        }
-        kamak_free(srv->alloc, text);
         if (st != KAMAK_OK) {
             result = st;
         }
+        for (size_t k = 0; st == KAMAK_OK && k < n; k++) {
+            /* One that is out of memory does not keep it from the others. */
+            kamak_status sent = send_text(v[k], (kamak_str){text, len}, NULL);
+            result = sent != KAMAK_OK ? sent : result;
+        }
+        kamak_free(srv->alloc, text);
     }
     for (size_t k = 0; k < n; k++) {
         kamak__session_unref(v[k]);
@@ -791,13 +801,15 @@ kamak_status kamak__sessions_resource_updated(kamak_server *srv, kamak_str uri)
             kamak_json_builder_free(b);
         }
     }
+    kamak_status result = st;
     for (size_t k = 0; k < n; k++) {
         if (st == KAMAK_OK) {
-            send_text(v[k], (kamak_str){text, len}, &uri);
+            kamak_status sent = send_text(v[k], (kamak_str){text, len}, &uri);
+            result = sent != KAMAK_OK ? sent : result;
         }
         kamak__session_unref(v[k]);
     }
     kamak_free(srv->alloc, text);
     kamak__free(srv->alloc, (void *)v);
-    return st;
+    return result;
 }

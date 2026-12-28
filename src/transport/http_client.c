@@ -302,17 +302,40 @@ static bool eq_ci(const char *a, const char *b)
     }
 }
 
-/* Both URLs have the part, equal, or neither has it. */
-static bool same_part(CURLU *a, CURLU *b, CURLUPart part, unsigned flags, bool nocase)
+static kamak_status map_url(CURLUcode c)
+{
+    return c == CURLUE_OK              ? KAMAK_OK
+           : c == CURLUE_OUT_OF_MEMORY ? KAMAK_ERR_NO_MEMORY
+                                       : KAMAK_ERR_PROTOCOL;
+}
+
+/* A part of the URL; *out is NULL if it has none. */
+static kamak_status url_part(CURLU *u, CURLUPart part, unsigned flags, char **out)
+{
+    *out = NULL;
+    CURLUcode c = curl_url_get(u, part, out, flags);
+    if (c == CURLUE_NO_USER || c == CURLUE_NO_PASSWORD || c == CURLUE_NO_PORT) {
+        *out = NULL;
+        return KAMAK_OK;
+    }
+    return map_url(c);
+}
+
+/* KAMAK_ERR_PROTOCOL unless both URLs have the part, equal, or neither has it. */
+static kamak_status same_part(CURLU *a, CURLU *b, CURLUPart part, unsigned flags, bool nocase)
 {
     char *pa = NULL;
     char *pb = NULL;
-    bool ha = curl_url_get(a, part, &pa, flags) == CURLUE_OK;
-    bool hb = curl_url_get(b, part, &pb, flags) == CURLUE_OK;
-    bool same = ha == hb && (!ha || (nocase ? eq_ci(pa, pb) : strcmp(pa, pb) == 0));
+    kamak_status st = url_part(a, part, flags, &pa);
+    st = st == KAMAK_OK ? url_part(b, part, flags, &pb) : st;
+    if (st == KAMAK_OK && pa != NULL && pb != NULL) {
+        st = (nocase ? eq_ci(pa, pb) : strcmp(pa, pb) == 0) ? KAMAK_OK : KAMAK_ERR_PROTOCOL;
+    } else if (st == KAMAK_OK && pa != pb) {
+        st = KAMAK_ERR_PROTOCOL;
+    }
     curl_free(pa);
     curl_free(pb);
-    return same;
+    return st;
 }
 
 /*
@@ -344,18 +367,27 @@ static kamak_status resolve_endpoint(hc *t, kamak_str ref, char **endpoint)
         CURLUcode uc = curl_url_set(base, CURLUPART_URL, t->url, 0);
         uc = uc != CURLUE_OK ? uc : curl_url_set(u, CURLUPART_URL, t->url, 0);
         uc = uc != CURLUE_OK ? uc : curl_url_set(u, CURLUPART_URL, in, 0); /* against the base */
-        st = uc == CURLUE_OK              ? KAMAK_OK
-             : uc == CURLUE_OUT_OF_MEMORY ? KAMAK_ERR_NO_MEMORY
-                                          : KAMAK_ERR_PROTOCOL;
+        st = map_url(uc);
     }
-    bool ok = st == KAMAK_OK && same_part(base, u, CURLUPART_SCHEME, 0, true) &&
-              same_part(base, u, CURLUPART_HOST, 0, true) &&
-              same_part(base, u, CURLUPART_PORT, CURLU_DEFAULT_PORT, false) &&
-              same_part(base, u, CURLUPART_USER, 0, false) &&
-              same_part(base, u, CURLUPART_PASSWORD, 0, false) &&
-              curl_url_set(u, CURLUPART_FRAGMENT, NULL, 0) == CURLUE_OK &&
-              curl_url_get(u, CURLUPART_URL, &out, 0) == CURLUE_OK;
-    if (ok) {
+    static const struct {
+        CURLUPart part;
+        unsigned flags;
+        bool nocase;
+    } parts[] = {{CURLUPART_SCHEME, 0, true},
+                 {CURLUPART_HOST, 0, true},
+                 {CURLUPART_PORT, CURLU_DEFAULT_PORT, false},
+                 {CURLUPART_USER, 0, false},
+                 {CURLUPART_PASSWORD, 0, false}};
+    for (size_t i = 0; st == KAMAK_OK && i < KAMAK__ARRAY_LEN(parts); i++) {
+        st = same_part(base, u, parts[i].part, parts[i].flags, parts[i].nocase);
+    }
+    if (st == KAMAK_OK) {
+        st = map_url(curl_url_set(u, CURLUPART_FRAGMENT, NULL, 0));
+    }
+    if (st == KAMAK_OK) {
+        st = map_url(curl_url_get(u, CURLUPART_URL, &out, 0));
+    }
+    if (st == KAMAK_OK) {
         size_t size = strlen(out) + 1;
         *endpoint = kamak__malloc(t->alloc, size);
         if (*endpoint != NULL) {
@@ -363,8 +395,6 @@ static kamak_status resolve_endpoint(hc *t, kamak_str ref, char **endpoint)
         } else {
             st = KAMAK_ERR_NO_MEMORY;
         }
-    } else if (st == KAMAK_OK) {
-        st = KAMAK_ERR_PROTOCOL;
     }
     curl_free(out);
     curl_url_cleanup(u);
@@ -609,11 +639,13 @@ static kamak_status start_transfer(hc *t, hx *x, uint32_t total_ms,
         kamak__free(t->alloc, auth);
     }
     kamak__free(t->alloc, h);
-    if (st == KAMAK_OK && x->last_id_len != 0) {
-        /* A resumed stream without ids keeps the position it resumed from. */
+    if (st == KAMAK_OK) {
+        /* A resumed stream without ids or `retry` keeps the position it resumed from, and the
+           time the server asked for before. */
         kamak__sse *p = kamak__http_transfer_sse(x->tr);
         memcpy(p->last_id, x->last_id, x->last_id_len);
         p->last_id_len = x->last_id_len;
+        p->retry_ms = x->retry_ms;
     }
     return st;
 }
@@ -650,12 +682,30 @@ static uint64_t time_after(uint64_t ms)
     return at != 0 ? at : 1; /* 0: not set */
 }
 
+/* Makes the request's Last-Event-ID that of x->last_id: none if that is empty. */
+static kamak_status sync_last_id(hc *t, hx *x)
+{
+    static const char name[] = "Last-Event-ID";
+    for (size_t i = 0; i < x->fields.n; i++) {
+        kamak_header h = field_view(&x->fields.v[i]);
+        if (kamak_str_eq(h.name, kamak_str_from_cstr(name))) {
+            kamak__free(t->alloc, x->fields.v[i].mem);
+            x->fields.v[i] = x->fields.v[--x->fields.n];
+            break;
+        }
+    }
+    x->sent_last_id = x->last_id_len != 0;
+    return x->last_id_len == 0 ? KAMAK_OK
+                               : add_header(t, x, kamak_str_from_cstr(name),
+                                            (kamak_str){x->last_id, x->last_id_len});
+}
+
 /* Starts the session's stream, or tries again later: nobody else would. */
 static void listen_start(hc *t, hx *x)
 {
     x->start_at = 0;
     x->started = kamak__os_mono_ms();
-    if (start_transfer(t, x, 0, NULL, NULL) != KAMAK_OK) {
+    if (sync_last_id(t, x) != KAMAK_OK || start_transfer(t, x, 0, NULL, NULL) != KAMAK_OK) {
         x->start_at = time_after(listen_backoff(t));
     }
 }
@@ -663,15 +713,17 @@ static void listen_start(hc *t, hx *x)
 /*
  * A GET stream: the session's (exchange 0, HX_LISTEN) or the resumption of an
  * exchange's response stream after its event @p last_id. Starts after @p delay_ms.
+ * @p retry_ms: the reconnection time the server asked for, or -1.
  */
 static kamak_status open_get(hc *t, hx_kind kind, uint64_t exchange, kamak_str last_id,
-                             uint64_t delay_ms, unsigned resumes)
+                             int64_t retry_ms, uint64_t delay_ms, unsigned resumes)
 {
     hx *x = hx_new(t, kind, exchange);
     if (x == NULL) {
         return KAMAK_ERR_NO_MEMORY;
     }
     x->resumes = resumes;
+    x->retry_ms = retry_ms;
     if (last_id.len != 0 && last_id.len < sizeof x->last_id) {
         memcpy(x->last_id, last_id.ptr, last_id.len);
         x->last_id_len = last_id.len;
@@ -680,9 +732,8 @@ static kamak_status open_get(hc *t, hx_kind kind, uint64_t exchange, kamak_str l
     if (st == KAMAK_OK && t->version != NULL) {
         st = add_header(t, x, KAMAK_STR("MCP-Protocol-Version"), kamak_str_from_cstr(t->version));
     }
-    if (st == KAMAK_OK && last_id.len != 0) {
-        st = add_header(t, x, KAMAK_STR("Last-Event-ID"), last_id);
-        x->sent_last_id = true;
+    if (st == KAMAK_OK) {
+        st = sync_last_id(t, x);
     }
     if (st == KAMAK_OK) {
         st = add_common(t, x, false);
@@ -724,20 +775,26 @@ static uint64_t retry_of(const hx *x)
     return x->retry_ms >= 0 ? (uint64_t)x->retry_ms : HC_DEFAULT_RETRY_MS;
 }
 
-/* A JSON-RPC response with a request id (not null): an answer, not a transport error. */
-static bool answers_request(kamak_str body)
+/*
+ * *yes: the body is a JSON-RPC response with a request id (not null): an answer, not a
+ * transport error. KAMAK_ERR_NO_MEMORY if that cannot be told.
+ */
+static kamak_status answers_request(kamak_str body, bool *yes)
 {
+    *yes = false;
     kamak_json_doc *doc = NULL;
-    if (body.len == 0 || kamak_json_parse(body.ptr, body.len, NULL, NULL, &doc, NULL) != KAMAK_OK) {
-        return false;
+    kamak_status st = body.len != 0 ? kamak_json_parse(body.ptr, body.len, NULL, NULL, &doc, NULL)
+                                    : KAMAK_ERR_PARSE;
+    if (st != KAMAK_OK) {
+        return st == KAMAK_ERR_NO_MEMORY ? st : KAMAK_OK;
     }
     const kamak_json *root = kamak_json_doc_root(doc);
     kamak_json_type id = kamak_json_type_of(kamak_json_obj_get(root, KAMAK_STR("id")));
-    bool yes = (id == KAMAK_JSON_STRING || id == KAMAK_JSON_NUMBER) &&
-               (kamak_json_obj_get(root, KAMAK_STR("result")) != NULL ||
-                kamak_json_obj_get(root, KAMAK_STR("error")) != NULL);
+    *yes = (id == KAMAK_JSON_STRING || id == KAMAK_JSON_NUMBER) &&
+           (kamak_json_obj_get(root, KAMAK_STR("result")) != NULL ||
+            kamak_json_obj_get(root, KAMAK_STR("error")) != NULL);
     kamak_json_doc_free(doc);
-    return yes;
+    return KAMAK_OK;
 }
 
 /* Forgets the finished transfer of an exchange that is kept to be started again. */
@@ -749,7 +806,6 @@ static void reset_transfer(hx *x)
     x->json = false;
     x->delivered = false;
     x->last_id_len = 0;
-    x->retry_ms = -1;
 }
 
 /* An exchange the server refused: kept, without its transfer, until poll authorizes. */
@@ -776,7 +832,7 @@ static kamak_status open_sse(hc *t)
     kamak__free(t->alloc, t->endpoint);
     t->endpoint = NULL;
     t->sse_gen++;
-    return open_get(t, HX_SSE, 0, (kamak_str){NULL, 0}, 0, 0);
+    return open_get(t, HX_SSE, 0, (kamak_str){NULL, 0}, -1, 0, 0);
 }
 
 /* The exchange waits for its answer on the current stream. */
@@ -810,7 +866,9 @@ static void await_answer(hc *t, uint64_t exchange)
 
 /*
  * The HTTP+SSE stream is gone (or replaced): the exchanges awaiting an answer
- * on it, and the POSTs held for its endpoint, end with @p st and @p http.
+ * on it, and the POSTs held for its endpoint, end with @p st and @p http. A
+ * POST that waits for authorization was not processed: it ends like one of an
+ * expired session, so that the engine sends it again in a new one.
  */
 static void sse_lost(hc *t, kamak_status st, int http)
 {
@@ -823,10 +881,13 @@ static void sse_lost(hc *t, kamak_status st, int http)
     hx **pp = &t->xs;
     while (*pp != NULL) {
         hx *x = *pp;
-        if (x->kind == HX_SSE || x->await_endpoint) {
+        bool refused = x->await_auth && x->sse_gen != 0;
+        if (x->kind == HX_SSE || x->await_endpoint || refused) {
             *pp = x->next;
             if (x->await_endpoint && x->exchange != 0) {
                 queue(t, x->exchange, true, st, http, (kamak_str){NULL, 0});
+            } else if (refused && x->exchange != 0) {
+                queue(t, x->exchange, true, KAMAK_ERR_IO, 404, (kamak_str){NULL, 0});
             }
             hx_free(t, x);
         } else {
@@ -855,8 +916,9 @@ static void start_held(hc *t)
         x->await_endpoint = false;
         x->sse_gen = t->sse_gen;
         uint64_t exchange = x->exchange;
-        if (hx_start(t, x) != KAMAK_OK && exchange != 0) { /* on failure x is freed */
-            queue(t, exchange, true, KAMAK_ERR_IO, 0, (kamak_str){NULL, 0});
+        kamak_status st = hx_start(t, x); /* on failure x is freed */
+        if (st != KAMAK_OK && exchange != 0) {
+            queue(t, exchange, true, st, 0, (kamak_str){NULL, 0});
         }
         x = t->xs; /* the list may have changed */
     }
@@ -898,7 +960,13 @@ static void finalize(hc *t, hx *x, kamak_status res, int http)
         park(x, http);
         return;
     }
-    bool answers = x->json && answers_request((kamak_str){x->buf.data, x->buf.len});
+    bool answers = false; /* only matters for a refusal */
+    if (x->json && http >= 400 && res == KAMAK_OK &&
+        answers_request((kamak_str){x->buf.data, x->buf.len}, &answers) != KAMAK_OK) {
+        /* Not taken for an expired session or a missing authorization, which it may not be. */
+        res = err = KAMAK_ERR_NO_MEMORY;
+        http = 0;
+    }
     if (x->kind == HX_SSE) {
         /* The stream ended. Before naming an endpoint: no HTTP+SSE server, and the
            initialize POST fails with the status that refused it. */
@@ -970,20 +1038,21 @@ static void finalize(hc *t, hx *x, kamak_status res, int http)
         }
         delay = delay > least ? delay : least;
         bool again = !gone && t->version != NULL;
-        char last[sizeof x->last_id]; /* x is freed before the GET is opened */
-        size_t last_len = x->last_id_len;
+        size_t position = x->last_id_len;
         if (res == KAMAK_OK && x->sent_last_id && http >= 400 && http < 500 && http != 429) {
-            last_len = 0; /* the server cannot resume from there: open a new stream */
+            position = 0; /* the server cannot resume from there: open a new stream */
         }
-        memcpy(last, x->last_id, last_len);
         unlink_hx(t, x);
-        hx_free(t, x);
-        if (again && find_listen(t) == NULL) {
-            kamak_status r = open_get(t, HX_LISTEN, 0, (kamak_str){last, last_len}, delay, 0);
-            if (r != KAMAK_OK) {
-                t->failed = r; /* the next poll reports it */
-            }
+        if (!again || find_listen(t) != NULL) {
+            hx_free(t, x);
+            return;
         }
+        /* The same exchange again, so that this cannot run out of memory. */
+        reset_transfer(x);
+        x->last_id_len = position;
+        x->start_at = time_after(delay);
+        x->next = t->xs;
+        t->xs = x;
         return;
     }
     if (x->exchange != 0) {
@@ -997,9 +1066,9 @@ static void finalize(hc *t, hx *x, kamak_status res, int http)
         if (e != NULL && resumable) {
             e->resume = true;
             e->retry_ms = (int64_t)retry_of(x);
-            e->resumes = x->delivered ? 0 : x->resumes + 1;
-            if (x->moved && !x->delivered) {
-                /* A server that has the client poll: it goes on, however often that is. */
+            e->resumes = x->resumes + 1;
+            if (x->moved || x->delivered) {
+                /* It goes on, perhaps by having the client poll: however often, but not fast. */
                 e->resumes = 0;
                 e->retry_ms = e->retry_ms > HC_MIN_RECONNECT_MS ? e->retry_ms : HC_MIN_RECONNECT_MS;
             }
@@ -1187,7 +1256,7 @@ static void h_session(void *ctx, kamak_str version)
     memcpy(t->version, version.ptr, version.len);
     t->version[version.len] = '\0';
     if (!t->listen_off && !t->sse) { /* HTTP+SSE: the stream already carries everything */
-        (void)open_get(t, HX_LISTEN, 0, (kamak_str){NULL, 0}, 0, 0); /* best effort */
+        (void)open_get(t, HX_LISTEN, 0, (kamak_str){NULL, 0}, -1, 0, 0); /* best effort */
     }
 }
 
@@ -1219,8 +1288,11 @@ static int start_due(hc *t)
                     hx_free(t, x);
                 } else if (x->kind == HX_LISTEN) {
                     listen_start(t, x);
-                } else if (hx_start(t, x) != KAMAK_OK && exchange != 0) {
-                    queue(t, exchange, true, KAMAK_ERR_IO, 0, (kamak_str){NULL, 0});
+                } else {
+                    kamak_status st = hx_start(t, x);
+                    if (st != KAMAK_OK && exchange != 0) {
+                        queue(t, exchange, true, st, 0, (kamak_str){NULL, 0});
+                    }
                 }
                 again = true; /* the list may have changed */
                 break;
@@ -1274,6 +1346,16 @@ static void run_auth(hc *t)
             x = t->xs;
             continue;
         }
+        if (st == KAMAK_OK && x->sse_gen != 0 &&
+            (t->endpoint == NULL || x->sse_gen != t->sse_gen)) {
+            /* The HTTP+SSE stream it was sent for is gone: as in sse_lost(). */
+            hx_free(t, x);
+            if (exchange != 0) {
+                queue(t, exchange, true, KAMAK_ERR_IO, 404, (kamak_str){NULL, 0});
+            }
+            x = t->xs;
+            continue;
+        }
         if (st == KAMAK_OK) {
             x->next = t->xs;
             t->xs = x;
@@ -1311,7 +1393,9 @@ static void drive(hc *t, int wait_ms)
     }
     (void)start_due(t);
     kamak_status st = kamak_http_agent_poll(t->agent, wait_ms);
-    (void)st; /* each transfer's failure goes to its own on_done */
+    if (st != KAMAK_OK && t->failed == KAMAK_OK) {
+        t->failed = st; /* of libcurl as a whole: a transfer's own goes to its on_done */
+    }
     run_auth(t);
     start_held(t);
 }
@@ -1341,8 +1425,9 @@ static kamak_status h_poll(void *ctx, int timeout_ms)
         }
         if (e->end && e->resume && kamak_client_exchange_pending(t->client, e->exchange)) {
             /* Resume after the server's retry delay (at least 1 ms: never at once). */
-            kamak_status r = open_get(t, HX_RESUME, e->exchange, (kamak_str){e->data, e->len},
-                                      e->retry_ms > 0 ? (uint64_t)e->retry_ms : 1, e->resumes);
+            kamak_status r =
+                open_get(t, HX_RESUME, e->exchange, (kamak_str){e->data, e->len}, e->retry_ms,
+                         e->retry_ms > 0 ? (uint64_t)e->retry_ms : 1, e->resumes);
             if (r != KAMAK_OK) {
                 kamak_client_exchange_end(t->client, e->exchange, r, e->http_status);
             }

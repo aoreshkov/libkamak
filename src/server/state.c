@@ -124,6 +124,14 @@ static kamak_status hash_value(kamak__blake2b *h, const kamak_json *v, const kam
         if (kamak_json_is_integer(v) && kamak_json_get_int64(v, &i) == KAMAK_OK) {
             put_u64(buf, (uint64_t)i);
             hash_bytes(h, 'i', buf, sizeof buf);
+        } else if (kamak_json_is_integer(v)) {
+            /* Too large for int64: as a double it would hash like its neighbours. */
+            char text[64];
+            size_t len = kamak__json_num_text(v, text, sizeof text);
+            if (len == 0) {
+                return KAMAK_ERR_INTERNAL;
+            }
+            hash_bytes(h, 'u', text, len);
         } else {
             double d = 0;
             KAMAK__TRY(kamak_json_get_double(v, &d));

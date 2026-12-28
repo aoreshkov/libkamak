@@ -230,6 +230,43 @@ UTEST(stdio, a_server_that_is_not_started_is_an_error)
     so.write_fn = s_write;
     so.io_user = &s;
     EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_stdio_serve(srv, &so));
+    s = (io_script){.in = "", .in_len = 0, .chunk = 4096};
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_stdio_serve(srv, &so)); /* without a message too */
+    kamak_server_destroy(srv);
+}
+
+static int g_random_left;
+
+static kamak_status failing_random(void *user, void *buf, size_t len)
+{
+    (void)user;
+    if (g_random_left-- <= 0) {
+        return KAMAK_ERR_IO;
+    }
+    memset(buf, 7, len);
+    return KAMAK_OK;
+}
+
+/* No random session id: the source's own status, not out of memory. */
+UTEST(stdio, a_failing_random_source_is_reported)
+{
+    kamak_server_options o = KAMAK_SERVER_OPTIONS_INIT;
+    o.info.name = KAMAK_STR("stdio-test");
+    o.info.version = KAMAK_STR("1");
+    o.random_fn = failing_random;
+    kamak_server *srv = NULL;
+    g_random_left = 100;
+    ASSERT_EQ(KAMAK_OK, kamak_server_create(&o, &srv));
+    ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
+    g_random_left = 0;
+    io_script s = {.in = "", .in_len = 0, .chunk = 4096};
+    kamak_stdio_options so = KAMAK_STDIO_OPTIONS_INIT;
+    so.read_fn = s_read;
+    so.write_fn = s_write;
+    so.io_user = &s;
+    EXPECT_EQ(KAMAK_ERR_IO, kamak_stdio_serve(srv, &so));
+    kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
+    EXPECT_EQ(KAMAK_ERR_IO, kamak_memory_transport_create(srv, false, &tr));
     kamak_server_destroy(srv);
 }
 

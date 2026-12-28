@@ -1604,7 +1604,15 @@ static void handle_initialize(exchange *ex, const kamak__rpc_msg *msg, const kam
     if (st == KAMAK_OK) {
         st = kamak_json_builder_status(b);
     }
-    /* Activate last: the transport may publish the session as soon as it is active. */
+    char *text = NULL;
+    size_t len = 0;
+    if (st == KAMAK_OK) {
+        const kamak_json_mut *resp = kamak__rpc_result(b, ex->id, res);
+        st = resp != NULL ? kamak_json_mut_write(b, resp, srv->alloc, &text, &len)
+                          : KAMAK_ERR_NO_MEMORY;
+    }
+    /* Activate last, with the response at hand: the transport may publish the session as soon
+       as it is active, and a client that got an error would have no use for it. */
     if (st == KAMAK_OK) {
         unsigned server_caps =
             (kamak__catalog_has_tools(srv, ex->cat) ? KAMAK__SCAP_TOOLS : 0u) |
@@ -1612,11 +1620,12 @@ static void handle_initialize(exchange *ex, const kamak__rpc_msg *msg, const kam
             (kamak__catalog_has_prompts(srv, ex->cat) ? KAMAK__SCAP_PROMPTS : 0u);
         st = kamak__session_activate(s, chosen, caps, info, server_caps);
     }
-    if (st != KAMAK_OK) {
+    if (st == KAMAK_OK) {
+        (void)ex->sink->send(ex->sink->ctx, (kamak_str){text, len}, KAMAK_SINK_FINAL);
+    } else {
         ex_error(ex, KAMAK_RPC_INTERNAL_ERROR, KAMAK_STR("Internal error"), NULL);
-        return;
     }
-    ex_result(ex, res);
+    kamak_free(srv->alloc, text);
 }
 
 static void handle_set_level(const exchange *ex, kamak_session *s, const kamak_json *params)
@@ -1697,6 +1706,9 @@ static kamak_status handle_legacy_request(exchange *ex, kamak_json_doc **doc,
         session_header_error(ex);
         ex_done(ex);
         return KAMAK_OK;
+    }
+    if (method != KAMAK__M_PING) {
+        kamak__session_set_ready(s); /* some clients leave out notifications/initialized */
     }
     ex->cat = kamak__catalog_acquire(srv);
     if (method == KAMAK__M_UNKNOWN || !legacy_method_available(srv, ex->cat, s, method)) {

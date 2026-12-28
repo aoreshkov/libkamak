@@ -9,10 +9,17 @@
  *   4  authorization server metadata  OAuth client's discovery documents
  *   5  request headers, one per line  kamak__auth_rs_check(5, 6): the resource
  *   6  a JSON-RPC request body        server's bearer and scope checks
+ *   7  a registration response        kamak__oauth_take_grant(7, 8, 9), with
+ *   8  the redirect URL               fixed metadata and the state "s t": what
+ *   9  a token response               the authorization code grant takes in
+ *
+ * Field 8 is also the request target for the loopback helper's check of state.
  *
  * Missing fields are empty. Invariants: the challenge's views lie inside the
  * value and hold no `"` or `\`, and are all empty when no Bearer challenge is
- * found; resource_covers is deterministic; the resource server answers with a
+ * found; resource_covers is deterministic; a grant is accepted only with a
+ * redirect that the loopback helper would have taken; the access token kept is
+ * visible ASCII; the resource server answers with a
  * documented status, a refusal of 401 or 403 carries a challenge free of CR,
  * LF and NUL, and an accepted request's principal and scopes lie in its
  * buffer. The OAuth client part runs only with the HTTP client (libcurl).
@@ -33,7 +40,7 @@
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 
-enum { FIELDS = 7, MAX_HEADERS = 16 };
+enum { FIELDS = 10, MAX_HEADERS = 16 };
 
 static bool inside(kamak_str s, kamak_str whole)
 {
@@ -83,13 +90,52 @@ static kamak_status never(void *user, const char *url, const char *redirect_uri,
     return KAMAK_ERR_UNAUTHORIZED;
 }
 
-static void metadata(kamak_str server, kamak_str prm, kamak_str as)
+static kamak_oauth_client *new_client(void)
 {
     kamak_oauth_client_options o = KAMAK_OAUTH_CLIENT_OPTIONS_INIT;
     o.redirect_uri = "http://127.0.0.1:8765/callback";
     o.authorize = never;
     kamak_oauth_client *oc = NULL;
-    if (kamak_oauth_client_create(&o, &oc) != KAMAK_OK) {
+    return kamak_oauth_client_create(&o, &oc) == KAMAK_OK ? oc : NULL;
+}
+
+static void grant(kamak_str registration, kamak_str redirect, kamak_str token)
+{
+    static const char server[] = "https://mcp.example/mcp";
+    bool expected = kamak__oauth_loopback_expects(redirect, KAMAK_STR("s+t"));
+    kamak_oauth_client *oc = new_client();
+    if (oc == NULL) {
+        return; /* no HTTP client in this build */
+    }
+    CHECK(kamak__oauth_take_metadata(
+              oc, server,
+              KAMAK_STR("{\"resource\":\"https://mcp.example/mcp\",\"authorization_servers\":["
+                        "\"https://as.example\"]}"),
+              KAMAK_STR("{\"issuer\":\"https://as.example\",\"authorization_endpoint\":"
+                        "\"https://as.example/authorize\",\"token_endpoint\":"
+                        "\"https://as.example/token\",\"registration_endpoint\":"
+                        "\"https://as.example/register\",\"code_challenge_methods_supported\":"
+                        "[\"S256\"]}")) == KAMAK_OK);
+    char *url = cstr(redirect);
+    if (url != NULL) {
+        kamak_status st = kamak__oauth_take_grant(oc, server, registration, url, "s t", token);
+        CHECK(st == KAMAK_OK || st == KAMAK_ERR_UNAUTHORIZED || st == KAMAK_ERR_NO_MEMORY);
+        CHECK(st != KAMAK_OK || expected);
+        uint64_t gen = 0;
+        const char *kept = kamak__oauth_token(oc, server, &gen);
+        CHECK(st != KAMAK_OK || kept != NULL);
+        for (; kept != NULL && *kept != '\0'; kept++) {
+            CHECK(*kept > 0x20 && *kept < 0x7f);
+        }
+    }
+    free(url);
+    kamak_oauth_client_destroy(oc);
+}
+
+static void metadata(kamak_str server, kamak_str prm, kamak_str as)
+{
+    kamak_oauth_client *oc = new_client();
+    if (oc == NULL) {
         return; /* no HTTP client in this build */
     }
     char *url = cstr(server.len != 0 ? server : KAMAK_STR("https://mcp.example/mcp"));
@@ -221,5 +267,6 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     CHECK(covers == kamak__oauth_resource_covers(f[1], f[2]));
     metadata(f[2], f[3], f[4]);
     resource_server(f[5], f[6]);
+    grant(f[7], f[8], f[9]);
     return 0;
 }

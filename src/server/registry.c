@@ -681,8 +681,8 @@ static kamak_status copy_options(kamak_server *srv, kamak_server_options o)
             return KAMAK_ERR_INVALID_ARGUMENT;
         }
         int era = kamak_protocol_version_era(v);
-        if (era < 0) {
-            return KAMAK_ERR_UNSUPPORTED;
+        if (era < 0 || kamak_str_eq(v, KAMAK_STR(KAMAK_PROTOCOL_2024_11_05))) {
+            return KAMAK_ERR_UNSUPPORTED; /* unknown, or only for clients */
         }
         kamak_str *list = era == 1 ? srv->versions : srv->legacy_versions;
         size_t *count = era == 1 ? &srv->version_count : &srv->legacy_version_count;

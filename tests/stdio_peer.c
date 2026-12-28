@@ -6,6 +6,7 @@
  *   "exit-after-line"   read one line, then exit
  *   "stubborn"          ignore EOF on stdin (and SIGTERM) until killed
  *   "blank-lines"       write 4 MiB of empty lines, then serve
+ *   "last-words"        read stdin to its end, then write 1 MiB and exit
  * The next modes answer initialize (2025-11-25) by hand and read the first
  * request, then:
  *   "deaf"              stop reading stdin; exit when killed
@@ -256,6 +257,18 @@ int main(int argc, char **argv)
             return 1;
         }
         return serve();
+    }
+    if (strcmp(mode, "last-words") == 0) {
+        static char blank[65536];
+        while (fread(blank, 1, sizeof blank, stdin) != 0) {
+        }
+        memset(blank, '\n', sizeof blank);
+        for (int i = 0; i < 16; i++) {
+            if (fwrite(blank, 1, sizeof blank, stdout) != sizeof blank) {
+                return 1;
+            }
+        }
+        return 0;
     }
     if (strcmp(mode, "deaf") == 0 || strcmp(mode, "flood") == 0 ||
         strcmp(mode, "close-stdin") == 0) {
