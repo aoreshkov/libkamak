@@ -237,8 +237,10 @@ typedef struct kamak_arena kamak_arena;
  *
  * @param alloc      Backing allocator (NULL for the default). Must outlive the arena.
  * @param block_size Preferred size of each backing block; 0 selects 4 KiB.
- * @param max_bytes  Cap on the total bytes the arena may obtain from @p alloc;
- *                   0 means unlimited. Allocations beyond the cap fail.
+ * @param max_bytes  Cap on the total size of the backing blocks, with their
+ *                   headers; 0 means unlimited. Allocations beyond the cap
+ *                   fail. The arena object itself, a few dozen bytes that also
+ *                   come from @p alloc, is not counted.
  * @param out        Receives the arena.
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_arena_create(const kamak_allocator *alloc,
@@ -261,7 +263,7 @@ KAMAK_API kamak_str kamak_arena_strdup(kamak_arena *arena, kamak_str s);
 /** Releases all allocations but keeps the first block for reuse. */
 KAMAK_API void kamak_arena_reset(kamak_arena *arena);
 
-/** Bytes currently obtained from the backing allocator (for limits and metrics). */
+/** Total size of the backing blocks (for limits and metrics); see kamak_arena_create(). */
 KAMAK_API size_t kamak_arena_footprint(const kamak_arena *arena);
 
 /* ------------------------------------------------------------------------- */

@@ -2877,15 +2877,17 @@ static verdict probe(vctx *vc, const node *n, const kamak_json *inst, const seg 
 static bool check_any_of(vctx *vc, const node *n, const kamak_json *inst, const seg *at, marks *m)
 {
     verdict best = FAILS;
+    bool maybe = false;
     for (size_t i = 0; i < n->any_of.count && vc->fatal == KAMAK_OK; i++) {
         verdict v = probe(vc, n->any_of.items[i], inst, at, m);
+        maybe = maybe || v == MAYBE;
         best = v > best ? v : best;
         if (best == HOLDS && m == NULL) {
             break; /* every match adds annotations; without them one is enough */
         }
     }
-    if (best == MAYBE) {
-        vc->unsure = true;
+    if (best == MAYBE || (m != NULL && maybe)) {
+        vc->unsure = true; /* with a match too: the annotations of the others are uncertain */
     }
     if (best != FAILS || !reporting(vc)) {
         return best != FAILS;
@@ -3114,7 +3116,8 @@ static bool check_array(vctx *vc, const node *n, const kamak_json *inst, const s
         } else if (contained > n->max_contains) {
             ok = report_count(vc, at, contained, " items match the contains schema", ", at most ",
                               n->max_contains);
-        } else if (contained < n->min_contains || contained + maybe > n->max_contains) {
+        } else if (contained < n->min_contains || contained + maybe > n->max_contains ||
+                   (m != NULL && maybe > 0)) { /* its marks are uncertain */
             vc->unsure = true;
         }
     }

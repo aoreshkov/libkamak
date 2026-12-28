@@ -29,7 +29,7 @@ kamak_status kamak_log_level_parse(kamak_str name, kamak_log_level *out)
 int kamak_protocol_version_era(kamak_str version)
 {
     static const char *const legacy[] = {KAMAK_PROTOCOL_2025_11_25, KAMAK_PROTOCOL_2025_06_18,
-                                         KAMAK_PROTOCOL_2025_03_26};
+                                         KAMAK_PROTOCOL_2025_03_26, KAMAK_PROTOCOL_2024_11_05};
     if (kamak_str_eq(version, KAMAK_STR(KAMAK_PROTOCOL_2026_07_28))) {
         return 1;
     }

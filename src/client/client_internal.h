@@ -178,6 +178,7 @@ struct kamak_client {
     kamak__era era;
     bool has_modern;
     bool refused;                    /* the server's answer to initialize had no usable version */
+    kamak_str modern_version;        /* the preferred modern version; empty: none */
     kamak_str legacy_version;        /* the preferred legacy version; empty: none */
     kamak_client_request *handshake; /* the probe or initialize in flight */
     kamak_json_doc *server_doc;      /* capabilities, serverInfo and instructions */

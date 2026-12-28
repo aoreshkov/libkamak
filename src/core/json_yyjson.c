@@ -810,10 +810,13 @@ static kamak_status map_write_error(yyjson_write_code code)
 kamak_status kamak_json_write(const kamak_json *v, const kamak_allocator *alloc, char **out,
                               size_t *out_len)
 {
-    if (out == NULL || v == NULL) {
+    if (out == NULL) {
         return KAMAK_ERR_INVALID_ARGUMENT;
     }
     *out = NULL;
+    if (v == NULL) {
+        return KAMAK_ERR_INVALID_ARGUMENT;
+    }
     alloc = kamak__alloc_or_default(alloc);
     yyjson_alc alc = make_alc(alloc);
     yyjson_write_err werr;

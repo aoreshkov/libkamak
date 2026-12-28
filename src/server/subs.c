@@ -400,8 +400,14 @@ kamak_status kamak__sub_open(kamak_server *srv, const kamak_sink *sink, kamak_js
     }
     /* The acknowledgement goes out before the subscription becomes visible to
        notifiers, so nothing can precede it. */
-    (void)s->sink.send(s->sink.ctx, (kamak_str){text, len}, 0);
+    st = s->sink.send(s->sink.ctx, (kamak_str){text, len}, 0);
     kamak_free(srv->alloc, text);
+    if (st == KAMAK_ERR_NO_MEMORY) {
+        kamak__send_internal_error(&s->sink, id, srv->alloc);
+        sub_terminate(s, false);
+        sub_end(s); /* may free it */
+        return KAMAK_PENDING;
+    }
     kamak__spin_lock(&s->lock);
     if (!s->ended) { /* not cancelled meanwhile */
         kamak__spin_lock(&srv->subs_lock);

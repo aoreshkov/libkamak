@@ -1484,7 +1484,7 @@ static kamak_status register_client(oc *c, oc_bind *b, oc_reg **out)
     }
     kamak_json_builder_free(jb);
     if (st != KAMAK_OK) {
-        return KAMAK_ERR_NO_MEMORY;
+        return st;
     }
     long status = 0;
     kamak_json_doc *doc = NULL;
@@ -2225,7 +2225,10 @@ kamak_status kamak_oauth_client_create(const kamak_oauth_client_options *options
         (o.credential_count != 0 && o.credentials == NULL)) {
         return KAMAK_ERR_INVALID_ARGUMENT;
     }
+    /* Both go into the registration, which is JSON. */
     if (!redirect_uri_valid(o.redirect_uri) ||
+        !kamak_utf8_valid(kamak_str_from_cstr(o.redirect_uri)) ||
+        (o.client_name != NULL && !kamak_utf8_valid(kamak_str_from_cstr(o.client_name))) ||
         (o.client_metadata_url != NULL && !client_id_url_valid(o.client_metadata_url))) {
         return KAMAK_ERR_INVALID_ARGUMENT;
     }

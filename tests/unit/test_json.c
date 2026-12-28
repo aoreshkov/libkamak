@@ -366,6 +366,8 @@ UTEST(json, equal_and_write)
     ASSERT_EQ(strlen(out), len);
     ASSERT_TRUE(strchr(out, '\n') == NULL);
     kamak_free(NULL, out);
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_json_write(NULL, NULL, &out, &len));
+    EXPECT_TRUE(out == NULL); /* safe to free */
 
     ASSERT_FALSE(kamak_json_equal(kamak_json_doc_root(a),
                                   kamak_json_obj_get(kamak_json_doc_root(a), KAMAK_STR("a"))));
