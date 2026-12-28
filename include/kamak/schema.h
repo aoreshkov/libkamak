@@ -92,9 +92,10 @@ typedef struct kamak_schema_options {
     /**
      * The most steps in one kamak_schema_validate() call. 0: 1000000. A step
      * is one application of a schema, or one comparison of two values for
-     * `const`, `enum` or `uniqueItems`; long strings and searches in large
-     * objects take more. Bounds the time that nested alternatives (which can
-     * grow exponentially with the value's depth) or long lists can take.
+     * `const`, `enum` or `uniqueItems`; long strings and member names,
+     * searches in large objects and reports of violations below long names
+     * take more. Bounds the time that nested alternatives (which can grow
+     * exponentially with the value's depth) or long lists can take.
      */
     uint32_t max_steps;
 } kamak_schema_options;
@@ -135,7 +136,8 @@ typedef void (*kamak_schema_report_fn)(void *user, kamak_str instance_pointer, k
  * - #KAMAK_ERR_NOT_FOUND: a `$ref` to a place or `$anchor` the schema does not have;
  * - #KAMAK_ERR_DUPLICATE_KEY: an object in @p schema has a member name twice;
  * - #KAMAK_ERR_LIMIT_EXCEEDED: the schema is nested deeper than `max_depth`, or
- *   has more than 32768 subschemas;
+ *   has more than 32768 subschemas, or its `$ref`s take too much work to
+ *   resolve (many references into very large objects);
  * - #KAMAK_ERR_NO_MEMORY;
  * - #KAMAK_ERR_INVALID_ARGUMENT (#KAMAK_ERR_UNSUPPORTED for a newer `struct_size`).
  */

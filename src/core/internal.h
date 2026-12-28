@@ -230,6 +230,13 @@ KAMAK__HIDDEN kamak_status kamak__json_mut_obj_add(struct kamak_json_builder *b,
 /* The offset of the first byte that is not valid UTF-8, or SIZE_MAX if all of @p s is. */
 KAMAK__HIDDEN size_t kamak__utf8_error(kamak_str s);
 
+/* The length of the longest start of @p s (valid UTF-8) that has at most @p cap bytes and does not
+ * end inside a character. */
+KAMAK__HIDDEN size_t kamak__utf8_cut(kamak_str s, size_t cap);
+
+/* Bytes of a JSON Pointer shown in a message: a member name may be as long as a message. */
+#define KAMAK__POINTER_SHOWN 256u
+
 /* Like kamak_json_obj_iter_next(), but gives the member name as a string value of the same
  * document, so it can be passed where a value is expected. */
 struct kamak_json_iter;

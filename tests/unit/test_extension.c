@@ -1007,6 +1007,79 @@ UTEST(extension, received_notifications_run_their_handler)
     kamak_server_destroy(srv);
 }
 
+UTEST(extension, a_deferred_notification_keeps_its_version)
+{
+    heard h = {0};
+    h.defer = true;
+    kamak_server *srv = new_server(NULL, NULL, false);
+    ASSERT_TRUE(srv != NULL);
+    ASSERT_EQ(KAMAK_OK, add_note(srv, "com.example/seen", "", h_heard, &h));
+    ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
+    static const char *const bodies[] = {
+        NOTE("com.example/seen", ",\"params\":{\"n\":7," META "}"),
+        NOTE("com.example/seen", ",\"params\":{\"n\":7}"),
+    };
+    for (size_t i = 0; i < 2; i++) {
+        /* The transport's buffer goes when the dispatch returns. */
+        static const char text[] = "2026-07-28";
+        char *version = malloc(sizeof text - 1);
+        ASSERT_TRUE(version != NULL);
+        memcpy(version, text, sizeof text - 1);
+        kamak_header hv[2] = {
+            {KAMAK_STR("MCP-Protocol-Version"), {version, sizeof text - 1}},
+            {KAMAK_STR("Mcp-Method"), KAMAK_STR("com.example/seen")},
+        };
+        kamak_inbound in = KAMAK_INBOUND_INIT;
+        in.http = true;
+        in.headers = hv;
+        in.header_count = 2;
+        in.message = kamak_str_from_cstr(bodies[i]);
+        capture c = {0};
+        kamak_sink sink = {cap_send, cap_done, &c};
+        ASSERT_EQ(KAMAK_PENDING, kamak_server_dispatch(srv, &in, &sink));
+        memset(version, 'x', sizeof text - 1);
+        free(version);
+        EXPECT_TRUE(kamak_str_eq(kamak_call_protocol_version(h.call), KAMAK_STR("2026-07-28")));
+        kamak_call_complete(h.call, KAMAK_OK);
+        EXPECT_EQ((size_t)1, c.done);
+        cap_reset(&c);
+    }
+    kamak_server_destroy(srv);
+}
+
+UTEST(extension, long_places_are_cut_in_messages)
+{
+    probe p = {0};
+    kamak_server *srv = new_server(NULL, NULL, false);
+    ASSERT_TRUE(srv != NULL);
+    kamak_method_def d = KAMAK_METHOD_DEF_INIT;
+    d.kind = KAMAK_METHOD_REQUEST;
+    d.name = KAMAK_STR("com.example/typed");
+    d.params_schema = KAMAK_STR("{\"additionalProperties\":{\"items\":{\"type\":\"string\"}}}");
+    d.fn = h_search;
+    d.user = &p;
+    ASSERT_EQ(KAMAK_OK, kamak_server_add_method(srv, &d));
+    ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
+    static const char head[] = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"com.example/typed\","
+                               "\"params\":{" META ",\"";
+    static const char tail[] = "\":[1,2,3]}}";
+    enum { LONG = 5000 };
+    char *msg = malloc(sizeof head + LONG + sizeof tail);
+    ASSERT_TRUE(msg != NULL);
+    memcpy(msg, head, sizeof head - 1);
+    memset(msg + sizeof head - 1, 'n', LONG);
+    memcpy(msg + sizeof head - 1 + LONG, tail, sizeof tail);
+    capture c = {0};
+    ASSERT_EQ(KAMAK_OK, dispatch(srv, &c, msg));
+    EXPECT_TRUE(has(&c, "\"code\":-32602"));
+    EXPECT_TRUE(has(&c, "nnn...: expected string, got integer"));
+    EXPECT_LT(strlen(c.msgs[0]), (size_t)2000);
+    EXPECT_EQ(0, p.runs);
+    cap_reset(&c);
+    free(msg);
+    kamak_server_destroy(srv);
+}
+
 static kamak_status h_task(kamak_call *call, void *user)
 {
     probe *p = user;

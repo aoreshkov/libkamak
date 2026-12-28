@@ -498,14 +498,21 @@ static void initialize_error(const exchange *ex, const kamak_json *params)
     kamak__buf_dispose(&msg);
 }
 
-static bool version_supported(const kamak_server *srv, kamak_str version)
+/* The server's own copy of @p version, which lives as long as the server; NULL if it does not
+   speak it. */
+static const kamak_str *find_version(const kamak_server *srv, kamak_str version)
 {
     for (size_t i = 0; i < srv->version_count; i++) {
         if (kamak_str_eq(srv->versions[i], version)) {
-            return true;
+            return &srv->versions[i];
         }
     }
-    return false;
+    return NULL;
+}
+
+static bool version_supported(const kamak_server *srv, kamak_str version)
+{
+    return find_version(srv, version) != NULL;
 }
 
 /* Checks a message's protocol version, against the header of an HTTP one if hdr is not NULL. On
@@ -1467,7 +1474,9 @@ static kamak_status handle_custom_notification(exchange *ex, kamak_json_doc **do
             ex_done(ex);
             return KAMAK_OK;
         }
-        v = hdr;
+        /* Not the header itself: a deferred call outlives the transport's buffer. */
+        const kamak_str *own = find_version(srv, hdr);
+        v = own != NULL ? *own : (kamak_str){NULL, 0};
     }
     kamak_call *call = NULL;
     bool ok = false;

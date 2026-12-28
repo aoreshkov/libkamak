@@ -20,6 +20,23 @@ uint64_t kamak__client_now(const kamak_client *c)
     return c->o.now_ms_fn != NULL ? c->o.now_ms_fn(c->o.platform_user) : kamak__os_mono_ms();
 }
 
+/* Appends "what: detail (reason)". */
+static kamak_status append_warning(kamak__buf *b, const char *what, kamak_str detail,
+                                   const char *reason)
+{
+    KAMAK__TRY(kamak__buf_append(b, what, strlen(what)));
+    if (detail.len != 0) {
+        KAMAK__TRY(kamak__buf_append(b, ": ", 2));
+        KAMAK__TRY(kamak__buf_append(b, detail.ptr, detail.len));
+    }
+    if (reason != NULL) {
+        KAMAK__TRY(kamak__buf_append(b, " (", 2));
+        KAMAK__TRY(kamak__buf_append(b, reason, strlen(reason)));
+        KAMAK__TRY(kamak__buf_append(b, ")", 1));
+    }
+    return KAMAK_OK;
+}
+
 void kamak__client_warn(const kamak_client *c, const char *what, kamak_str detail,
                         const char *reason)
 {
@@ -28,25 +45,56 @@ void kamak__client_warn(const kamak_client *c, const char *what, kamak_str detai
     }
     kamak__buf b;
     kamak__buf_init(&b, c->alloc, 0);
-    kamak_status st = kamak__buf_append(&b, what, strlen(what));
-    if (st == KAMAK_OK && detail.len != 0) {
-        st = kamak__buf_append(&b, ": ", 2);
-        if (st == KAMAK_OK) {
-            st = kamak__buf_append(&b, detail.ptr, detail.len);
-        }
-    }
-    if (st == KAMAK_OK && reason != NULL) {
-        st = kamak__buf_append(&b, " (", 2);
-        if (st == KAMAK_OK) {
-            st = kamak__buf_append(&b, reason, strlen(reason));
-        }
-        if (st == KAMAK_OK) {
-            st = kamak__buf_append(&b, ")", 1);
-        }
-    }
+    kamak_status st = append_warning(&b, what, detail, reason);
     c->o.on_warning(c->o.user,
                     st == KAMAK_OK ? (kamak_str){b.data, b.len} : kamak_str_from_cstr(what));
     kamak__buf_dispose(&b);
+}
+
+void kamak__warnings_init(kamak__warnings *w, const kamak_client *c)
+{
+    kamak__buf_init(&w->text, c->alloc, 0);
+    w->lost = NULL;
+}
+
+void kamak__warnings_add(kamak__warnings *w, const kamak_client *c, const char *what,
+                         kamak_str detail, const char *reason)
+{
+    if (c->o.on_warning == NULL || w->lost != NULL) {
+        return;
+    }
+    size_t start = w->text.len;
+    size_t len = 0;
+    kamak_status st = kamak__buf_append(&w->text, &len, sizeof len); /* set below */
+    if (st == KAMAK_OK) {
+        st = append_warning(&w->text, what, detail, reason);
+    }
+    len = w->text.len - start - sizeof len;
+    if (st == KAMAK_OK) {
+        st = kamak__buf_append_byte(&w->text, '\0');
+    }
+    if (st != KAMAK_OK) {
+        w->text.len = start;
+        w->lost = what;
+        return;
+    }
+    memcpy(w->text.data + start, &len, sizeof len);
+}
+
+void kamak__warnings_flush(kamak__warnings *w, const kamak_client *c)
+{
+    /* Destroying the client in the callback clears on_warning. */
+    for (size_t at = 0; at < w->text.len && c->o.on_warning != NULL;) {
+        size_t len;
+        memcpy(&len, w->text.data + at, sizeof len);
+        at += sizeof len;
+        c->o.on_warning(c->o.user, (kamak_str){w->text.data + at, len});
+        at += len + 1;
+    }
+    if (w->lost != NULL && c->o.on_warning != NULL) {
+        c->o.on_warning(c->o.user, kamak_str_from_cstr(w->lost));
+    }
+    kamak__buf_dispose(&w->text);
 }
 
 kamak_status kamak__client_reparse(const kamak_client *c, kamak_str text, kamak_json_doc **out)
@@ -620,6 +668,7 @@ static void finish(kamak_client_request *rq, kamak_status st)
     kamak_client *c = rq->c;
     if (st == KAMAK_OK && rq->kind == KAMAK__RQ_USER && c->o.validate_structured_content &&
         str_is(rq->method, KAMAK_METHOD_TOOLS_CALL)) {
+        rq->state = KAMAK__RQ_ANSWERED;
         rq_enter(rq);
         st = kamak__tools_check_result(c, rq); /* may call on_warning */
         if (!rq_leave(rq) || rq->state == KAMAK__RQ_DONE) {
@@ -2673,6 +2722,9 @@ static void refresh_done(kamak_client_request *refresh)
 static void handle_response(kamak_client_request *rq, kamak_json_doc *doc, const kamak__rpc_msg *m)
 {
     kamak_client *c = rq->c;
+    /* Before any callback: one that polls may be given a second message with this id. */
+    rq->state = KAMAK__RQ_ANSWERED;
+    rq->exchange = 0;
     if (m->kind == KAMAK__RPC_ERROR) {
         int64_t code = 0;
         (void)json_int(kamak_json_obj_get(m->error, KAMAK_STR("code")), &code);
@@ -2684,7 +2736,6 @@ static void handle_response(kamak_client_request *rq, kamak_json_doc *doc, const
             kamak_json_doc_free(doc);
             c->version = chosen;
             rq->version_retries++;
-            rq->exchange = 0;
             send_round(rq);
             return;
         }
@@ -2697,7 +2748,6 @@ static void handle_response(kamak_client_request *rq, kamak_json_doc *doc, const
             str_is(rq->method, KAMAK_METHOD_TOOLS_CALL)) {
             /* The tool's x-mcp-header parameters may have changed (spec SHOULD). */
             rq->header_retried = true;
-            rq->exchange = 0;
             rq->state = KAMAK__RQ_REFRESHING;
             kamak__cache_invalidate(c, KAMAK_STR(KAMAK_METHOD_TOOLS_LIST), KAMAK_STR(""));
             start_refresh(rq, KAMAK_STR(""));
@@ -2739,12 +2789,11 @@ static void handle_response(kamak_client_request *rq, kamak_json_doc *doc, const
         return;
     }
     kamak_status st = KAMAK_OK;
+    kamak__warnings warnings;
+    kamak__warnings_init(&warnings, c);
     if (((c->http && !rq->legacy) || c->o.validate_structured_content) &&
         str_is(rq->method, KAMAK_METHOD_TOOLS_LIST)) {
-        st = kamak__tools_filter(c, rq); /* may call on_warning */
-        if (rq->state == KAMAK__RQ_DONE) {
-            return; /* cancelled there */
-        }
+        st = kamak__tools_filter(c, rq, &warnings);
     }
     if (!rq->legacy && !rq->probe && str_is(rq->method, KAMAK_METHOD_SERVER_DISCOVER)) {
         store_server(c, rq->result, true);
@@ -2757,7 +2806,10 @@ static void handle_response(kamak_client_request *rq, kamak_json_doc *doc, const
                 rq->auth, rq->result);
         }
     }
-    finish(rq, st);
+    /* Only now that the tools and the cache are settled: the callback may list the tools again, or
+       learn that the list changed. */
+    kamak__warnings_flush(&warnings, c);
+    finish(rq, st); /* nothing if the request was cancelled there */
 }
 
 static void invalidate_for(kamak_client *c, kamak_str method, const kamak_json *params)

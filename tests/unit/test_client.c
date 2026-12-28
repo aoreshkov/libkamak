@@ -4844,3 +4844,139 @@ UTEST(client_e2e, nothing_arrives_for_a_cancelled_exchange)
     kamak_client_destroy(c);
     kamak_server_destroy(srv);
 }
+
+/* What drive_on_warning() does at the first warning, as a callback that polls would. */
+static script *g_drive;
+static enum { DRIVE_LIST, DRIVE_ERROR, DRIVE_RESULT, DRIVE_CHANGED } g_drive_how;
+static size_t g_drive_answer; /* the message that is answered a second time */
+static const char *g_drive_payload;
+
+static void drive_on_warning(void *user, kamak_str message)
+{
+    collect_warning(user, message);
+    script *s = g_drive;
+    g_drive = NULL;
+    if (s == NULL) {
+        return;
+    }
+    kamak_status st = KAMAK_OK;
+    if (g_drive_how == DRIVE_LIST) {
+        kamak_client_request *rq = NULL;
+        st = kamak_client_list_tools(s->client, KAMAK_STR(""), NULL, &rq);
+        if (st == KAMAK_OK) {
+            st = reply(s, s->count - 1, g_drive_payload);
+        }
+        kamak_client_request_free(rq);
+    } else if (g_drive_how == DRIVE_CHANGED) {
+        st = kamak_client_deliver(
+            s->client, 0,
+            KAMAK_STR("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}"));
+    } else {
+        st = reply(s, g_drive_answer,
+                   g_drive_how == DRIVE_ERROR ? "\"error\":{\"code\":-32000,\"message\":\"again\"}"
+                                              : "\"result\":{\"again\":true,\"tools\":[]}");
+    }
+    if (st != KAMAK_OK) {
+        g_warning_count += 1000;
+    }
+}
+
+#define TOOL_TYPED                                                                                 \
+    "{\"name\":\"typed\",\"inputSchema\":{\"type\":\"object\"},\"outputSchema\":{\"type\":"        \
+    "\"object\",\"properties\":{\"a\":{\"type\":\"string\"},\"b\":{\"type\":\"string\"}}}}"
+#define TOOL_BAD_HEADER                                                                            \
+    "{\"name\":\"bad\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"s\":{\"type\":"      \
+    "\"number\",\"x-mcp-header\":\"S\"}}}}"
+#define TOOL_BAD_SCHEMA                                                                            \
+    "{\"name\":\"odd\",\"inputSchema\":{\"type\":\"object\"},\"outputSchema\":{\"type\":7}}"
+
+UTEST(client, on_warning_may_drive_the_client_while_tools_are_listed)
+{
+    static const char tools[] = "\"result\":{\"ttlMs\":100000,\"tools\":[" TOOL_BAD_HEADER
+                                "," TOOL_BAD_SCHEMA "," TOOL_TYPED "]}";
+    test_alloc ta;
+    test_alloc_init(&ta, -1);
+    kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
+    o.allocator = &ta.base;
+    o.on_warning = drive_on_warning;
+    o.validate_structured_content = true;
+    for (int how = DRIVE_LIST; how <= DRIVE_CHANGED; how++) {
+        script s;
+        kamak_client *c = make_client_with(&s, KAMAK_CLIENT_TRANSPORT_HTTP, &o);
+        ASSERT_TRUE(c != NULL);
+        kamak_client_request_options ro = KAMAK_CLIENT_REQUEST_OPTIONS_INIT;
+        ro.on_done = count_done;
+        kamak_client_request *rq = NULL;
+        ASSERT_EQ(KAMAK_OK, kamak_client_list_tools(c, KAMAK_STR(""), &ro, &rq));
+        g_drive = &s;
+        g_drive_how = how;
+        g_drive_answer = 0;
+        g_drive_payload = "\"result\":{\"ttlMs\":100000,\"tools\":[" TOOL_TYPED "]}";
+        g_done_count = 0;
+        g_warnings[0] = '\0';
+        g_warning_count = 0;
+        EXPECT_EQ(KAMAK_OK, reply(&s, 0, tools));
+        EXPECT_TRUE(g_drive == NULL);
+        EXPECT_EQ(2, g_warning_count);
+        EXPECT_TRUE(has(g_warnings, "excluded a tool with an invalid x-mcp-header: bad ("));
+        EXPECT_TRUE(has(g_warnings, "does not compile; its results are not checked: odd ("));
+        /* One answer counts, the first. */
+        EXPECT_EQ(1, g_done_count);
+        EXPECT_EQ(KAMAK_OK, kamak_client_request_status(rq));
+        const kamak_json *res = kamak_client_request_result(rq);
+        EXPECT_EQ((size_t)2, kamak_json_size(kamak_json_obj_get(res, KAMAK_STR("tools"))));
+        kamak_client_request_free(rq);
+
+        /* A list that changed meanwhile does not stay in the cache. */
+        ASSERT_EQ(KAMAK_OK, kamak_client_list_tools(c, KAMAK_STR(""), NULL, &rq));
+        EXPECT_EQ(how != DRIVE_CHANGED, kamak_client_request_cached(rq));
+        kamak_client_request_free(rq);
+        EXPECT_EQ(KAMAK_ERR_SCHEMA_VIOLATION,
+                  call_with(&s, "typed", "{\"structuredContent\":{\"a\":1}}"));
+        kamak_client_destroy(c);
+        script_free(&s);
+        EXPECT_EQ(0, ta.live);
+    }
+}
+
+UTEST(client, on_warning_may_drive_the_client_while_a_result_is_checked)
+{
+    test_alloc ta;
+    test_alloc_init(&ta, -1);
+    kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
+    o.allocator = &ta.base;
+    o.on_warning = drive_on_warning;
+    o.validate_structured_content = true;
+    for (int how = DRIVE_LIST; how <= DRIVE_RESULT; how++) {
+        script s;
+        kamak_client *c = make_client_with(&s, 0, &o);
+        ASSERT_TRUE(c != NULL);
+        kamak_client_request *rq = NULL;
+        ASSERT_EQ(KAMAK_OK, kamak_client_list_tools(c, KAMAK_STR(""), NULL, &rq));
+        EXPECT_EQ(KAMAK_OK, reply(&s, 0, "\"result\":{\"tools\":[" TOOL_TYPED "]}"));
+        kamak_client_request_free(rq);
+        kamak_client_request_options ro = KAMAK_CLIENT_REQUEST_OPTIONS_INIT;
+        ro.on_done = count_done;
+        ASSERT_EQ(KAMAK_OK, kamak_client_call_tool(c, KAMAK_STR("typed"), KAMAK_STR(""), &ro, &rq));
+        g_drive = &s;
+        g_drive_how = how;
+        g_drive_answer = s.count - 1;
+        g_drive_payload = "\"result\":{\"tools\":[]}"; /* the schema in use goes */
+        g_done_count = 0;
+        g_warnings[0] = '\0';
+        g_warning_count = 0;
+        EXPECT_EQ(KAMAK_OK,
+                  reply(&s, s.count - 1, "\"result\":{\"structuredContent\":{\"a\":1,\"b\":2}}"));
+        EXPECT_TRUE(g_drive == NULL);
+        EXPECT_EQ(2, g_warning_count);
+        EXPECT_TRUE(has(g_warnings, "structuredContent/b: "));
+        EXPECT_EQ(1, g_done_count);
+        EXPECT_EQ(KAMAK_ERR_SCHEMA_VIOLATION, kamak_client_request_status(rq));
+        EXPECT_TRUE(kamak_json_obj_get(kamak_client_request_result(rq),
+                                       KAMAK_STR("structuredContent")) != NULL);
+        kamak_client_request_free(rq);
+        kamak_client_destroy(c);
+        script_free(&s);
+        EXPECT_EQ(0, ta.live);
+    }
+}

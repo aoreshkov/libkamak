@@ -52,6 +52,16 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
   `max_steps` counts comparisons with `enum` and `const` and the work for `uniqueItems`, a report no
   longer serializes the whole value, a schema may have at most 32768 subschemas, and compiling many
   anchors is no longer quadratic. Compile errors keep the place when the quoted name is long.
+- JSON Schema: `max_steps` also counts the length of member names and of strings that are compared,
+  `enum` values of another type, and reports of violations below long names. Compiling fails with
+  `KAMAK_ERR_LIMIT_EXCEEDED` when a schema's `$ref`s take too much work to resolve. Places in the
+  messages of the client and the server are cut to 256 bytes.
+- The client's `on_warning` may call into the client, such as to list the tools again, while a
+  tools list or a tool result is processed; that could use freed memory. A server that answers a
+  request twice can no longer replace a result in use. The warnings about a tools list are now
+  reported after all of it is processed.
+- `kamak_call_protocol_version()` pointed to freed memory in a custom notification that was
+  deferred over HTTP.
 - `kamak_arena_create()` with a cap at or below the block size made an arena that refused every
   allocation.
 - An SSE event with exactly the maximum size is accepted.
