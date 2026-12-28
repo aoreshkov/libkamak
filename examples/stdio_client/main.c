@@ -14,6 +14,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+
+#  include <shellapi.h> /* after windows.h */
+#endif
+
 #include "kamak/kamak.h"
 
 /* Prints a JSON value on one line. */
@@ -126,8 +135,36 @@ static kamak_status run(kamak_client *c)
     return st;
 }
 
+#if defined(_WIN32)
+/* The arguments in UTF-8, as libkamak takes them: main() gets them in the ANSI code page. They
+   stay allocated until the program ends. */
+static char **utf8_args(int *argc)
+{
+    wchar_t **wide = CommandLineToArgvW(GetCommandLineW(), argc);
+    char **argv = wide != NULL ? (char **)calloc((size_t)*argc + 1, sizeof *argv) : NULL;
+    for (int i = 0; argv != NULL && i < *argc; i++) {
+        int n =
+            WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide[i], -1, NULL, 0, NULL, NULL);
+        argv[i] = n > 0 ? (char *)malloc((size_t)n) : NULL;
+        if (argv[i] == NULL ||
+            WideCharToMultiByte(CP_UTF8, 0, wide[i], -1, argv[i], n, NULL, NULL) == 0) {
+            argv = NULL;
+        }
+    }
+    LocalFree((HLOCAL)wide);
+    return argv;
+}
+#endif
+
 int main(int argc, char **argv)
 {
+#if defined(_WIN32)
+    argv = utf8_args(&argc);
+    if (argv == NULL) {
+        fprintf(stderr, "cannot read the arguments\n");
+        return 1;
+    }
+#endif
     if (argc < 2) {
         fprintf(stderr, "usage: %s <server command> [args...]\n", argv[0]);
         return 2;

@@ -13,6 +13,11 @@
 #include <stdio.h>
 #include <string.h>
 
+#if defined(_WIN32)
+#  include <fcntl.h>
+#  include <io.h>
+#endif
+
 #include "kamak/kamak.h"
 
 #define MAX_HEADERS 16
@@ -90,6 +95,9 @@ static bool parse_header(const char *line, kamak_header *out)
 
 int main(int argc, char **argv)
 {
+#if defined(_WIN32)
+    (void)_setmode(_fileno(stdout), _O_BINARY); /* the body as it is: no CR before each LF */
+#endif
     kamak_header headers[MAX_HEADERS + 1];
     size_t count = 0;
     int i = 1;
