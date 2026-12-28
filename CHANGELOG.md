@@ -8,6 +8,16 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-28
+
+Lets servers add extensions and methods of their own, and fixes many defects in the transports, the
+client, the OAuth client and the schema validator. The MCP protocol revisions supported are the
+same as in 0.2.0. As in every minor release before 1.0, the SONAME changes, to `libkamak.so.0.3`,
+and the CMake package accepts only 0.3 requests (`find_package(kamak 0.3)`): programs built against
+0.2.0 must be rebuilt. Code written for 0.2.0 compiles unchanged, but some calls that succeeded now
+return an error, such as `kamak_oauth_client_create()` for some values of `client_metadata_url`:
+see "Changed", and "Fixed" for input that is checked more strictly.
+
 ### Added
 
 - Servers can be extended with extensions and methods of their own, for the stateless revisions.
@@ -73,8 +83,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
 - `kamak_arena_create()` with a cap at or below the block size made an arena that refused every
   allocation.
 - An SSE event with exactly the maximum size is accepted.
-- Servers answer every request when memory runs out, with its id wherever the id could be read, and
-  `kamak_stdio_serve()` reports a server that was not started instead of ignoring the input.
+- Servers answer every request when memory runs out, with its id wherever the id could be read.
 - Cancelling the same request of a session from two threads at once could end it twice.
 - Over HTTP, custom notifications need the same matching headers as requests. A `Mcp-Param-*`
   header without a value in the body is refused, and one is required for an integer written as
@@ -584,6 +593,7 @@ Migration notes for code written against earlier snapshots of `main`:
   which also resolves under a multiarch libdir such as `lib/x86_64-linux-gnu`. A static install
   links libm by name, not by a host path.
 
-[Unreleased]: https://github.com/aoreshkov/libkamak/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/aoreshkov/libkamak/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/aoreshkov/libkamak/releases/tag/v0.3.0
 [0.2.0]: https://github.com/aoreshkov/libkamak/releases/tag/v0.2.0
 [0.1.0]: https://github.com/aoreshkov/libkamak/releases/tag/v0.1.0
