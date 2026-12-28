@@ -440,8 +440,9 @@ static void on_violation(void *user, kamak_str where, kamak_str message)
     }
     append_str(v, KAMAK_STR("\n"));
     append_str(v, v->label);
-    append_str(v, where);
-    append_str(v, KAMAK_STR(": "));
+    size_t shown = kamak__utf8_cut(where, KAMAK__POINTER_SHOWN);
+    append_str(v, (kamak_str){where.ptr, shown});
+    append_str(v, shown < where.len ? KAMAK_STR("...: ") : KAMAK_STR(": "));
     append_str(v, message);
 }
 

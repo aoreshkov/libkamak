@@ -1629,3 +1629,164 @@ UTEST(schema, compile_errors_keep_the_place)
     EXPECT_EQ(KAMAK_ERR_NOT_FOUND,
               compile_status("{\"$ref\":\"#/allOf/4294967296\",\"allOf\":[true]}", &err));
 }
+
+/* @p head, @p n times 'n', then @p tail. */
+static char *with_long_name(const char *head, size_t n, const char *tail)
+{
+    size_t h = strlen(head);
+    size_t t = strlen(tail);
+    char *text = malloc(h + n + t + 1);
+    if (text != NULL) {
+        memcpy(text, head, h);
+        memset(text + h, 'n', n);
+        memcpy(text + h + n, tail, t + 1);
+    }
+    return text;
+}
+
+static kamak_status status_within(const char *schema, const char *value, uint32_t max_steps)
+{
+    kamak_schema_options o = KAMAK_SCHEMA_OPTIONS_INIT;
+    o.max_steps = max_steps;
+    kamak_schema *s = compile_opts(schema, &o);
+    kamak_status st = s != NULL ? validate(s, value, NULL) : KAMAK_ERR_INTERNAL;
+    kamak_schema_free(s);
+    return st;
+}
+
+UTEST(schema, long_names_and_strings_count_as_steps)
+{
+    enum { LONG = 100000 }; /* some 390 steps */
+
+    /* Hashing a member name for uniqueItems. */
+    static const char unique[] =
+        "{\"allOf\":[{\"uniqueItems\":true},{\"uniqueItems\":true},{\"uniqueItems\":true}]}";
+    char *value = with_long_name("[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,{\"", LONG, "\":1}]");
+    ASSERT_TRUE(value != NULL);
+    EXPECT_EQ(KAMAK_ERR_LIMIT_EXCEEDED, status_within(unique, value, 1000));
+    EXPECT_EQ(KAMAK_OK, status_within(unique, value, 2000));
+    free(value);
+
+    /* Comparing equal strings, and member names. */
+    static const char *const heads[] = {"\"", "{\""};
+    static const char *const tails[] = {"\"", "\":1}"};
+    for (size_t i = 0; i < 2; i++) {
+        value = with_long_name(heads[i], LONG, tails[i]);
+        ASSERT_TRUE(value != NULL);
+        size_t cap = 3 * strlen(value) + 100;
+        char *schema = malloc(cap);
+        ASSERT_TRUE(schema != NULL);
+        (void)snprintf(schema, cap, "{\"allOf\":[{\"const\":%s},{\"const\":%s},{\"const\":%s}]}",
+                       value, value, value);
+        EXPECT_EQ(KAMAK_ERR_LIMIT_EXCEEDED, status_within(schema, value, 1000));
+        EXPECT_EQ(KAMAK_OK, status_within(schema, value, 2000));
+        free(schema);
+        free(value);
+    }
+
+    /* Looking a member up by a long name, in required and in properties. */
+    value = with_long_name("{\"", LONG, "\":1}");
+    char *schema = with_long_name("{\"required\":[\"", LONG, "\"]}");
+    ASSERT_TRUE(value != NULL && schema != NULL);
+    EXPECT_EQ(KAMAK_ERR_LIMIT_EXCEEDED, status_within(schema, value, 300));
+    EXPECT_EQ(KAMAK_OK, status_within(schema, value, 1000));
+    free(schema);
+    schema = with_long_name("{\"properties\":{\"", LONG, "\":true}}");
+    ASSERT_TRUE(schema != NULL);
+    EXPECT_EQ(KAMAK_ERR_LIMIT_EXCEEDED, status_within(schema, value, 300));
+    EXPECT_EQ(KAMAK_OK, status_within(schema, value, 1000));
+    free(schema);
+    free(value);
+
+    /* An enum's values of another type. */
+    schema = repeated("{\"enum\":[", "#", 2000, "]}");
+    ASSERT_TRUE(schema != NULL);
+    EXPECT_EQ(KAMAK_ERR_LIMIT_EXCEEDED, status_within(schema, "\"a\"", 1000));
+    EXPECT_EQ(KAMAK_ERR_SCHEMA_VIOLATION, status_within(schema, "\"a\"", 3000));
+    free(schema);
+}
+
+UTEST(schema, reports_below_long_names_count_as_steps)
+{
+    kamak_schema *s =
+        compile("{\"additionalProperties\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}");
+    char *head = with_long_name("{\"", 100000, "\":[");
+    ASSERT_TRUE(s != NULL && head != NULL);
+    char *value = repeated(head, "#", 20000, "]}");
+    ASSERT_TRUE(value != NULL);
+    kamak_json_doc *doc = parse(value);
+    ASSERT_TRUE(doc != NULL);
+    int count = 0;
+    EXPECT_EQ(KAMAK_ERR_LIMIT_EXCEEDED,
+              kamak_schema_validate(s, kamak_json_doc_root(doc), count_only, &count));
+    EXPECT_GT(count, 1000);
+    EXPECT_LT(count, 3000); /* 1000000 steps of 256 bytes, not 20000 pointers */
+    kamak_json_doc_free(doc);
+    free(value);
+    free(head);
+    kamak_schema_free(s);
+}
+
+UTEST(schema, resolving_refs_is_bounded)
+{
+    kamak_json_error err;
+    char *refs = repeated("{\"allOf\":[", "{\"$ref\":\"\\u0023/x-a/m99999\"}", 2000, "],\"x-a\":{");
+    ASSERT_TRUE(refs != NULL);
+    char *schema = repeated(refs, "\"m#\":true", 100000, "}}");
+    ASSERT_TRUE(schema != NULL);
+    EXPECT_EQ(KAMAK_ERR_LIMIT_EXCEEDED, compile_status(schema, &err));
+    EXPECT_TRUE_MSG(strstr(err.message, "too much work to resolve every $ref at /allOf/") != NULL,
+                    err.message);
+    free(schema);
+    free(refs);
+
+    /* A large schema that is not hostile compiles. */
+    refs = repeated("{\"allOf\":[", "{\"$ref\":\"\\u0023/$defs/d#\"}", 5000, "],\"$defs\":{");
+    ASSERT_TRUE(refs != NULL);
+    schema = repeated(refs, "\"d#\":{\"type\":\"object\"}", 5000, "}}");
+    ASSERT_TRUE(schema != NULL);
+    EXPECT_EQ_MSG(KAMAK_OK, compile_status(schema, &err), err.message);
+    free(schema);
+    free(refs);
+}
+
+/* The time to compile 10000 references to an anchor below a name of n bytes. */
+static void anchor_time(int *utest_result, size_t n, int64_t *took)
+{
+    char *head = with_long_name("{\"$defs\":{\"t\":{\"$anchor\":\"a\"},\"", n, "\":{\"allOf\":[");
+    char *schema = head != NULL ? repeated(head, "{\"$ref\":\"\\u0023a\"}", 10000, "]}}}") : NULL;
+    ASSERT_TRUE(schema != NULL);
+    kamak_json_error err;
+    int64_t start = utest_ns();
+    EXPECT_EQ(KAMAK_OK, compile_status(schema, &err));
+    *took = utest_ns() - start;
+    free(schema);
+    free(head);
+}
+
+UTEST(schema, places_below_long_names_are_not_scanned_whole)
+{
+    /* Compared with each other: a sanitizer makes both many times slower. */
+    int64_t small = 0;
+    int64_t big = 0;
+    anchor_time(utest_result, 10, &small);
+    anchor_time(utest_result, 1000000, &big);
+    EXPECT_LT(big, small * 10 + (int64_t)200000000);
+
+    /* A cut place ends between characters, and nothing follows the cut. */
+    kamak_json_error err;
+    char *schema = repeated("{\"$defs\":{\"", "\xe2\x82\xac", 300, "~\":{\"$ref\":\"#none\"}}}");
+    ASSERT_TRUE(schema != NULL);
+    char *to = schema; /* repeated() puts commas */
+    for (const char *p = schema; *p != '\0'; p++) {
+        if (*p != ',') {
+            *to++ = *p;
+        }
+    }
+    *to = '\0';
+    EXPECT_EQ(KAMAK_ERR_NOT_FOUND, compile_status(schema, &err));
+    EXPECT_TRUE_MSG(kamak_utf8_valid(kamak_str_from_cstr(err.message)), err.message);
+    EXPECT_TRUE_MSG(strcmp(err.message + strlen(err.message) - 3, "\xe2\x82\xac") == 0,
+                    err.message);
+    free(schema);
+}

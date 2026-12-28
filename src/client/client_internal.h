@@ -3,6 +3,7 @@
 #ifndef KAMAK_CLIENT_INTERNAL_H
 #define KAMAK_CLIENT_INTERNAL_H
 
+#include "buf.h"
 #include "deprecation.h"
 #include "internal.h"
 #include "kamak/client.h"
@@ -44,6 +45,7 @@ typedef struct kamak__centry {
 typedef enum kamak__rq_state {
     KAMAK__RQ_QUEUED,     /* waits for the era probe or the initialize handshake */
     KAMAK__RQ_SENT,       /* a round is on the wire */
+    KAMAK__RQ_ANSWERED,   /* its answer is being processed: another one answers nothing */
     KAMAK__RQ_INPUT,      /* waiting for input responses */
     KAMAK__RQ_REFRESHING, /* tools/call after HeaderMismatch: waits for tools/list */
     KAMAK__RQ_TASK,       /* a task: waits for its next poll, or for a tasks/ request (sub) */
@@ -219,13 +221,32 @@ KAMAK__HIDDEN void kamak__cache_drop(kamak_client *c, kamak_str method, kamak_st
 KAMAK__HIDDEN void kamak__cache_invalidate(kamak_client *c, kamak_str method, kamak_str uri);
 KAMAK__HIDDEN void kamak__cache_dispose(kamak_client *c);
 
+/*
+ * Warnings kept until the client's state is settled: on_warning may call into
+ * the client, and what the warnings are about may be gone after that.
+ */
+typedef struct kamak__warnings {
+    kamak__buf text;  /* for each: its length (a size_t), the text and a NUL */
+    const char *lost; /* the first one there was no memory for, or NULL */
+} kamak__warnings;
+
+KAMAK__HIDDEN void kamak__warnings_init(kamak__warnings *w, const kamak_client *c);
+/* Like kamak__client_warn(), but only keeps the warning. */
+KAMAK__HIDDEN void kamak__warnings_add(kamak__warnings *w, const kamak_client *c, const char *what,
+                                       kamak_str detail, const char *reason);
+/* Reports the warnings, in order, and disposes of @p w. */
+KAMAK__HIDDEN void kamak__warnings_flush(kamak__warnings *w, const kamak_client *c);
+
 /* Tools (tools.c). */
-KAMAK__HIDDEN kamak_status kamak__tools_filter(kamak_client *c, kamak_client_request *rq);
+/* Takes note of the tools in a tools/list result, and leaves out the invalid ones. Runs no
+   callback: what there is to report is added to @p w. */
+KAMAK__HIDDEN kamak_status kamak__tools_filter(kamak_client *c, kamak_client_request *rq,
+                                               kamak__warnings *w);
 KAMAK__HIDDEN const kamak__ctool *kamak__tools_find(const kamak_client *c, kamak_str name);
 /* Forgets every tool and frees their schemas. */
 KAMAK__HIDDEN void kamak__tools_forget(kamak_client *c);
 /* With validate_structured_content: checks a tools/call result against the tool's output
-   schema. KAMAK_ERR_SCHEMA_VIOLATION if it does not match. */
+   schema. KAMAK_ERR_SCHEMA_VIOLATION if it does not match. May call on_warning, last. */
 KAMAK__HIDDEN kamak_status kamak__tools_check_result(kamak_client *c, kamak_client_request *rq);
 
 KAMAK__HIDDEN void kamak__client_warn(const kamak_client *c, const char *what, kamak_str detail,

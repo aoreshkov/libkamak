@@ -81,3 +81,15 @@ bool kamak_utf8_valid(kamak_str s)
 {
     return kamak__utf8_error(s) == SIZE_MAX;
 }
+
+size_t kamak__utf8_cut(kamak_str s, size_t cap)
+{
+    if (s.len <= cap) {
+        return s.len;
+    }
+    size_t n = cap;
+    while (n > 0 && ((unsigned char)s.ptr[n] & 0xC0u) == 0x80u) {
+        n--;
+    }
+    return n;
+}

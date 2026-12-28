@@ -33,6 +33,8 @@ enum {
     NODES_LIMIT = 32768,  /* subschemas in one schema: a node takes a few hundred bytes */
     BYTES_PER_STEP = 256, /* what scanning a string costs */
     ITEMS_PER_STEP = 64,  /* what passing over members or items costs */
+    REF_STEPS = 2000000,  /* the most work to find the targets of a schema's $refs */
+    PUT_CHUNK = 256,      /* a name is written to a pointer in pieces of about this size */
     SHORT_CAP = 72,       /* values quoted in messages are cut to this many bytes */
     MSG_CAP = 320,        /* one violation message */
     SMALL_MARKS = 256,    /* bitmaps for up to this many members or items live on the stack */
@@ -59,25 +61,22 @@ static void text_init(text *t, char *p, size_t cap)
     p[0] = '\0';
 }
 
-static void text_put(text *t, const char *s, size_t n)
+/* False if not all of it fits. */
+static bool text_put(text *t, const char *s, size_t len)
 {
-    size_t room = t->cap - 1 - t->len;
-    if (n > room) {
-        n = room;
-        while (n > 0 && ((unsigned char)s[n] & 0xC0u) == 0x80u) {
-            n--;
-        }
-    }
+    kamak_str all = {s, len};
+    size_t n = kamak__utf8_cut(all, t->cap - 1 - t->len);
     if (n > 0) {
         memcpy(t->p + t->len, s, n);
     }
     t->len += n;
     t->p[t->len] = '\0';
+    return n == len;
 }
 
 static void text_cstr(text *t, const char *s)
 {
-    text_put(t, s, strlen(s));
+    (void)text_put(t, s, strlen(s));
 }
 
 static void text_size(text *t, size_t v)
@@ -88,22 +87,17 @@ static void text_size(text *t, size_t v)
         digits[--i] = (char)('0' + (v % 10));
         v /= 10;
     } while (v > 0);
-    text_put(t, digits + i, sizeof digits - i);
+    (void)text_put(t, digits + i, sizeof digits - i);
 }
 
 /* Appends at most @p cap bytes of @p s, cut at a character boundary, with "..." if cut. */
 static void text_short(text *t, kamak_str s, size_t cap)
 {
-    if (s.len <= cap) {
-        text_put(t, s.ptr, s.len);
-        return;
+    size_t n = kamak__utf8_cut(s, cap);
+    (void)text_put(t, s.ptr, n);
+    if (n < s.len) {
+        text_cstr(t, "...");
     }
-    size_t n = cap;
-    while (n > 0 && ((unsigned char)s.ptr[n] & 0xC0u) == 0x80u) {
-        n--;
-    }
-    text_put(t, s.ptr, n);
-    text_cstr(t, "...");
 }
 
 /* ------------------------------------------------------------------------- */
@@ -119,8 +113,10 @@ typedef struct seg {
     size_t index;   /* SEG_INDEX */
 } seg;
 
+/* Takes a piece of a pointer; false to be given no more. */
 typedef bool (*put_fn)(void *ctx, const char *p, size_t n);
 
+/* In pieces that end between characters, so that a full buffer ends the scan of a long name. */
 static bool put_escaped(put_fn put, void *ctx, kamak_str s)
 {
     size_t from = 0;
@@ -130,6 +126,11 @@ static bool put_escaped(put_fn put, void *ctx, kamak_str s)
                 return false;
             }
             from = i + 1;
+        } else if (i - from >= PUT_CHUNK && ((unsigned char)s.ptr[i] & 0xC0u) != 0x80u) {
+            if (!put(ctx, s.ptr + from, i - from)) {
+                return false;
+            }
+            from = i;
         }
     }
     return put(ctx, s.ptr + from, s.len - from);
@@ -162,8 +163,7 @@ static bool path_write(const seg *s, put_fn put, void *ctx)
 
 static bool put_text(void *ctx, const char *p, size_t n)
 {
-    text_put((text *)ctx, p, n);
-    return true;
+    return text_put((text *)ctx, p, n);
 }
 
 static bool put_buf(void *ctx, const char *p, size_t n)
@@ -1142,6 +1142,7 @@ typedef struct cc {
     anchor_ref *arefs;
     size_t narefs;
     size_t aref_cap;
+    size_t ref_steps; /* spent on finding the targets of $refs, at most REF_STEPS */
 } cc;
 
 /* Records a compile error; returns NULL for the caller to pass on. */
@@ -1494,6 +1495,20 @@ static bool unescape_token(kamak_str tok, char *out, size_t *len)
     return true;
 }
 
+/* Counts the search for member or item @p name in @p v, which is linear and may compare the name
+ * with each member's. */
+static bool charge_search(cc *c, const kamak_json *v, kamak_str name, const seg *at)
+{
+    size_t passes = kamak_json_size(v) / ITEMS_PER_STEP + 1;
+    size_t weight = name.len / BYTES_PER_STEP + 1;
+    if (passes > (REF_STEPS - c->ref_steps) / weight) {
+        (void)cfail0(c, at, KAMAK_ERR_LIMIT_EXCEEDED, "too much work to resolve every $ref");
+        return false;
+    }
+    c->ref_steps += passes * weight;
+    return true;
+}
+
 /* Follows JSON Pointer @p ptr (not empty, starts with '/') from the root. */
 static const kamak_json *follow_pointer(cc *c, kamak_str ptr, const seg *at)
 {
@@ -1512,6 +1527,9 @@ static const kamak_json *follow_pointer(cc *c, kamak_str ptr, const seg *at)
         kamak_str name = {tok_buf, 0};
         if (!unescape_token(tok, tok_buf, &name.len)) {
             (void)cfail(c, at, KAMAK_ERR_PARSE, "invalid JSON Pointer in $ref", ptr);
+            return NULL;
+        }
+        if (!charge_search(c, cur, name, at)) {
             return NULL;
         }
         if (kamak_json_type_of(cur) == KAMAK_JSON_OBJECT) {
@@ -2196,6 +2214,9 @@ static bool fatal(vctx *vc, kamak_status st)
 /* Counts @p n steps of work; false (and a fatal error) once the limit is reached. */
 static bool charge(vctx *vc, size_t n)
 {
+    if (vc->fatal != KAMAK_OK) {
+        return false;
+    }
     if (n > vc->s->max_steps - vc->steps) {
         return fatal(vc, KAMAK_ERR_LIMIT_EXCEEDED);
     }
@@ -2203,10 +2224,32 @@ static bool charge(vctx *vc, size_t n)
     return true;
 }
 
+/* Whether two strings are equal. Comparing long ones costs steps. */
+static bool same_str(vctx *vc, kamak_str a, kamak_str b)
+{
+    return a.len == b.len && charge(vc, a.len / BYTES_PER_STEP) && kamak_str_eq(a, b);
+}
+
 /* Member @p name of @p obj. The search is linear, so in a large object it costs steps. */
 static const kamak_json *find_member(vctx *vc, const kamak_json *obj, kamak_str name)
 {
-    return charge(vc, kamak_json_size(obj) / ITEMS_PER_STEP) ? kamak_json_obj_get(obj, name) : NULL;
+    if (!charge(vc, kamak_json_size(obj) / ITEMS_PER_STEP)) {
+        return NULL;
+    }
+    if (name.len < BYTES_PER_STEP) {
+        return kamak_json_obj_get(obj, name);
+    }
+    /* Many members may have names of this length: each comparison costs steps. */
+    kamak_json_iter it;
+    kamak_str other;
+    const kamak_json *v;
+    (void)kamak_json_obj_iter_init(obj, &it);
+    while (vc->fatal == KAMAK_OK && (v = kamak_json_obj_iter_next(&it, &other)) != NULL) {
+        if (same_str(vc, name, other)) {
+            return v;
+        }
+    }
+    return NULL;
 }
 
 static void msg_begin(vctx *vc, const char *s)
@@ -2339,6 +2382,8 @@ static bool msg_end(vctx *vc, const seg *at)
     }
     kamak_str msg = {vc->msg.p, vc->msg.len};
     vc->report(vc->user, where, msg);
+    /* A pointer through long names is built again for each violation. */
+    (void)charge(vc, where.len / BYTES_PER_STEP);
     return false;
 }
 
@@ -2355,14 +2400,14 @@ static bool violation(vctx *vc, const seg *at, const char *message)
 
 static bool json_eq(vctx *vc, const kamak_json *a, const kamak_json *b, uint32_t depth)
 {
-    kamak_json_type t = kamak_json_type_of(a);
-    if (t != kamak_json_type_of(b)) {
-        return false;
-    }
     if (depth > DEPTH_LIMIT) {
         return fatal(vc, KAMAK_ERR_LIMIT_EXCEEDED);
     }
-    if (!charge(vc, 1)) {
+    if (!charge(vc, 1)) { /* also when the types differ: an enum may have many values */
+        return false;
+    }
+    kamak_json_type t = kamak_json_type_of(a);
+    if (t != kamak_json_type_of(b)) {
         return false;
     }
     switch (t) {
@@ -2372,7 +2417,7 @@ static bool json_eq(vctx *vc, const kamak_json *a, const kamak_json *b, uint32_t
         return num_cmp(&x, &y) == 0;
     }
     case KAMAK_JSON_STRING:
-        return kamak_str_eq(str_of(a), str_of(b));
+        return same_str(vc, str_of(a), str_of(b));
     case KAMAK_JSON_ARRAY: {
         if (kamak_json_size(a) != kamak_json_size(b)) {
             return false;
@@ -2403,7 +2448,7 @@ static bool json_eq(vctx *vc, const kamak_json *a, const kamak_json *b, uint32_t
             /* Equal objects mostly have their members in the same order. */
             kamak_str other;
             const kamak_json *y = kamak_json_obj_iter_next(&ib, &other);
-            if (y == NULL || !kamak_str_eq(name, other)) {
+            if (y == NULL || !same_str(vc, name, other)) {
                 y = find_member(vc, b, name);
             }
             if (y == NULL || !json_eq(vc, x, y, depth + 1)) {
@@ -2494,6 +2539,9 @@ static uint64_t json_hash(vctx *vc, const kamak_json *v, uint32_t depth)
         kamak_str name;
         const kamak_json *x;
         while ((x = kamak_json_obj_iter_next(&it, &name)) != NULL) {
+            if (!charge(vc, name.len / BYTES_PER_STEP)) {
+                return 0;
+            }
             h += mix64(hash_bytes(name) * 0x9e3779b97f4a7c15ULL + json_hash(vc, x, depth + 1));
         }
         return h;
@@ -2803,6 +2851,9 @@ static bool check_enum(vctx *vc, const node *n, const kamak_json *inst, const se
         if (json_eq(vc, inst, x, 0)) {
             return true;
         }
+        if (vc->fatal != KAMAK_OK) {
+            return false;
+        }
     }
     return report_values(vc, at, inst, " is not one of the allowed values", NULL);
 }
@@ -2983,6 +3034,9 @@ static bool check_object(vctx *vc, const node *n, const kamak_json *inst, const 
         while ((v = kamak__json_obj_iter_next_name(&it, &name_v)) != NULL && !stop(vc, ok)) {
             kamak_str name = str_of(name_v);
             seg child = {at, SEG_NAME, name, 0};
+            if (n->nprops > 0 && !charge(vc, name.len / BYTES_PER_STEP)) {
+                return false;
+            }
             const node *p = n->nprops > 0 ? find_named(n->props, n->nprops, name) : NULL;
             if (p != NULL) {
                 ok = eval(vc, p, v, &child, NULL) && ok;
