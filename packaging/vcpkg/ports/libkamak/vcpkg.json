@@ -1,6 +1,6 @@
 {
   "name": "libkamak",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "C library for Model Context Protocol (MCP) servers and clients",
   "homepage": "https://github.com/aoreshkov/libkamak",
   "license": "Apache-2.0 AND BSD-2-Clause",

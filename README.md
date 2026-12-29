@@ -6,7 +6,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 > [!IMPORTANT]
-> **Status: pre-alpha. The latest pre-release, [0.3.0](https://github.com/aoreshkov/libkamak/releases/tag/v0.3.0), came out on 2026-12-29.** Phases P0 to P4 and P6 of the [plan](docs/PLAN.md#9-phased-roadmap)
+> **Status: pre-alpha. The latest pre-release, [0.4.0](https://github.com/aoreshkov/libkamak/releases/tag/v0.4.0), came out on 2026-12-29.** Phases P0 to P4 and P6 of the [plan](docs/PLAN.md#9-phased-roadmap)
 > are done. Authorization (P5) is implemented and awaits a third-party review. What remains before
 > 1.0 is in the [roadmap](ROADMAP.md). Community implementation of the
 > [Model Context Protocol](https://modelcontextprotocol.io). Not an official MCP SDK.

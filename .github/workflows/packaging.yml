@@ -100,7 +100,7 @@ jobs:
         run: |
           for shared in False True; do
             for curl in False True; do
-              conan create packaging/conan/recipes/libkamak/all --version 0.3.0 --build=missing \
+              conan create packaging/conan/recipes/libkamak/all --version 0.4.0 --build=missing \
                 -o "&:shared=$shared" -o "&:with_libcurl=$curl"
             done
           done
