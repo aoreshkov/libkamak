@@ -406,8 +406,14 @@ kamak_status kamak_client_create(const kamak_client_options *options,
     kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
     memcpy(&o, options, options->struct_size);
     o.struct_size = (uint32_t)sizeof o;
+    kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
+    memcpy(&tr, transport, transport->struct_size);
+    tr.struct_size = (uint32_t)sizeof tr;
     kamak_json_limits limits;
     kamak_status lst = kamak__json_limits_resolve(o.limits, &limits);
+    if (lst == KAMAK_OK && (tr.flags & ~KAMAK_CLIENT_TRANSPORT_HTTP) != 0) {
+        lst = KAMAK_ERR_UNSUPPORTED; /* a flag of a newer libkamak */
+    }
     const kamak_allocator *alloc = kamak__alloc_or_default(o.allocator);
     kamak_client *c = lst == KAMAK_OK ? kamak__calloc(alloc, 1, sizeof *c) : NULL;
     if (c == NULL) {
@@ -420,8 +426,7 @@ kamak_status kamak_client_create(const kamak_client_options *options,
     c->o = o;
     c->limits = limits;
     c->o.limits = &c->limits;
-    memcpy(&c->tr, transport, transport->struct_size);
-    c->tr.struct_size = (uint32_t)sizeof c->tr;
+    c->tr = tr;
     c->http = (c->tr.flags & KAMAK_CLIENT_TRANSPORT_HTTP) != 0;
     kamak_status st = client_init(c);
     if (st != KAMAK_OK) {

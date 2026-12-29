@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-29
+
 Settles the API ahead of 1.0. This release breaks source and binary compatibility: programs must be
 rebuilt, and the SONAME becomes `libkamak.so.0.4`. The compiler finds every change that code needs,
 except those marked **not found by the compiler**.
@@ -27,6 +29,8 @@ except those marked **not found by the compiler**.
 | `kamak_json_mut_parse_ex(b, text, limits)` | `kamak_json_mut_parse(b, text, limits)` |
 | `kamak_http_options`, `KAMAK_HTTP_OPTIONS_INIT` | `kamak_http_endpoint_options`, `KAMAK_HTTP_ENDPOINT_OPTIONS_INIT` |
 | `kamak_http_callbacks`, `KAMAK_HTTP_CALLBACKS_INIT` | `kamak_http_transfer_callbacks`, `KAMAK_HTTP_TRANSFER_CALLBACKS_INIT` |
+| a client transport of your own with other bits than `KAMAK_CLIENT_TRANSPORT_HTTP` in `flags` | clear them (**not found by the compiler**) |
+| `kamak_client_wait(rq);`, with the status ignored | check the status (GCC warns even about a call cast to `void`) |
 | `kamak_arena` and its functions | no replacement: use an allocator of your own |
 
 ### Added
@@ -61,6 +65,10 @@ except those marked **not found by the compiler**.
   `kamak_json_mut_parse_ex()`.
 - **Breaking:** `kamak_http_options` is now `kamak_http_endpoint_options`, and `kamak_http_callbacks` is
   `kamak_http_transfer_callbacks`, with their `*_INIT` macros.
+- **Breaking:** `kamak_client_create()` refuses a transport with unknown bits in `flags`, with
+  `KAMAK_ERR_UNSUPPORTED`, so that a later release can add flags. They were ignored before.
+- `kamak_client_wait()` is marked `KAMAK_NODISCARD`, like the other functions that can fail:
+  ignoring its status gives a compiler warning.
 
 ### Removed
 
@@ -651,7 +659,8 @@ Migration notes for code written against earlier snapshots of `main`:
   which also resolves under a multiarch libdir such as `lib/x86_64-linux-gnu`. A static install
   links libm by name, not by a host path.
 
-[Unreleased]: https://github.com/aoreshkov/libkamak/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/aoreshkov/libkamak/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/aoreshkov/libkamak/releases/tag/v0.4.0
 [0.3.0]: https://github.com/aoreshkov/libkamak/releases/tag/v0.3.0
 [0.2.0]: https://github.com/aoreshkov/libkamak/releases/tag/v0.2.0
 [0.1.0]: https://github.com/aoreshkov/libkamak/releases/tag/v0.1.0

@@ -150,8 +150,12 @@ typedef struct kamak_client_transport {
     kamak_status (*poll)(void *ctx, int timeout_ms);
     /** Frees the transport. Called once, by kamak_client_destroy(). */
     void (*destroy)(void *ctx);
-    void *ctx;      /**< Passed to every callback. */
-    unsigned flags; /**< #KAMAK_CLIENT_TRANSPORT_HTTP or 0. */
+    void *ctx; /**< Passed to every callback. */
+    /**
+     * #KAMAK_CLIENT_TRANSPORT_HTTP or 0. kamak_client_create() refuses any other
+     * bit with #KAMAK_ERR_UNSUPPORTED.
+     */
+    unsigned flags;
     /**
      * A legacy-era session was established with @p protocol_version (the
      * `initialize` handshake completed), or ended (empty). Streamable HTTP
@@ -706,7 +710,7 @@ KAMAK_API void kamak_client_request_free(kamak_client_request *request);
  * request from the server (legacy era) does not end the wait: the server may
  * answer without it.
  */
-KAMAK_API kamak_status kamak_client_wait(kamak_client_request *request);
+KAMAK_NODISCARD KAMAK_API kamak_status kamak_client_wait(kamak_client_request *request);
 
 /* ------------------------------------------------------------------------- */
 /* Input requests (multi round-trip requests)                                */
