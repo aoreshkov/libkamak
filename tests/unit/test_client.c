@@ -1154,6 +1154,36 @@ UTEST(client, reads_only_the_callers_struct_size)
     script_free(&s);
 }
 
+UTEST(client, unknown_transport_flags_are_refused)
+{
+    script s;
+    memset(&s, 0, sizeof s);
+    kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
+    tr.send = s_send;
+    tr.destroy = s_destroy;
+    tr.ctx = &s;
+    kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
+    o.info.name = KAMAK_STR("c");
+    o.info.version = KAMAK_STR("1");
+    const unsigned bad[] = {2u, KAMAK_CLIENT_TRANSPORT_HTTP | 2u, ~0u};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        s.destroyed = false;
+        tr.flags = bad[i];
+        kamak_client *c = NULL;
+        EXPECT_EQ(KAMAK_ERR_UNSUPPORTED, kamak_client_create(&o, &tr, &c));
+        EXPECT_TRUE(c == NULL);
+        EXPECT_TRUE(s.destroyed); /* consumed all the same */
+    }
+    /* An older struct that ends before flags: what lies there is not read. */
+    s.destroyed = false;
+    tr.struct_size = (uint32_t)offsetof(kamak_client_transport, flags);
+    kamak_client *c = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_client_create(&o, &tr, &c));
+    kamak_client_destroy(c);
+    EXPECT_TRUE(s.destroyed);
+    script_free(&s);
+}
+
 UTEST(client, json_limits_struct_size_is_checked_at_create)
 {
     script s;
@@ -1866,7 +1896,10 @@ UTEST(client_e2e, oom_sweep)
             g_input_status = KAMAK_OK;
             kamak_client_request *rq = NULL;
             if (kamak_client_list_tools(c, KAMAK_STR(""), NULL, &rq) == KAMAK_OK) {
-                (void)kamak_client_wait(rq);
+                kamak_status listed = kamak_client_wait(rq);
+                if (ta.failures == failures) {
+                    EXPECT_EQ(KAMAK_OK, listed);
+                }
                 kamak_client_request_free(rq);
             }
             if (kamak_client_call_tool(c, KAMAK_STR("confirm"), KAMAK_STR(""), NULL, &rq) ==
@@ -3800,7 +3833,10 @@ UTEST(client_e2e, validation_oom_sweep)
         if (c != NULL) {
             kamak_client_request *rq = NULL;
             if (kamak_client_list_tools(c, KAMAK_STR(""), NULL, &rq) == KAMAK_OK) {
-                (void)kamak_client_wait(rq);
+                kamak_status listed = kamak_client_wait(rq);
+                if (ta.failures == failures) {
+                    EXPECT_EQ(KAMAK_OK, listed);
+                }
                 kamak_client_request_free(rq);
             }
             kamak_status st = e2e_count(c, "{\"n\":-1}");
