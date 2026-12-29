@@ -194,7 +194,7 @@ static kamak_status entry_new(const kamak_allocator *alloc, kamak__entry **out)
     if (e == NULL) {
         return KAMAK_ERR_NO_MEMORY;
     }
-    if (kamak_arena_create(alloc, 256, 0, &e->arena) != KAMAK_OK) {
+    if (kamak__arena_create(alloc, 256, 0, &e->arena) != KAMAK_OK) {
         kamak__free(alloc, e);
         return KAMAK_ERR_NO_MEMORY;
     }
@@ -212,7 +212,7 @@ static void entry_unref(const kamak_allocator *alloc, kamak__entry *e)
     kamak_json_doc_free(e->legacy_desc);
     kamak_schema_free(e->input_schema);
     kamak__uritemplate_free(e->tmpl);
-    kamak_arena_destroy(e->arena);
+    kamak__arena_destroy(e->arena);
     kamak__free(alloc, e);
 }
 
@@ -653,14 +653,14 @@ static kamak_status copy_options(kamak_server *srv, kamak_server_options o)
      * client. */
     KAMAK__TRY(kamak__json_limits_resolve(o.limits, &srv->limits));
     o.limits = &srv->limits;
-    kamak_arena *a = srv->arena;
-    o.info.name = kamak_arena_strdup(a, o.info.name);
-    o.info.version = kamak_arena_strdup(a, o.info.version);
-    o.info.title = kamak_arena_strdup(a, o.info.title);
-    o.info.website_url = kamak_arena_strdup(a, o.info.website_url);
-    o.info.description = kamak_arena_strdup(a, o.info.description);
-    o.info.icons = kamak_arena_strdup(a, o.info.icons);
-    o.instructions = kamak_arena_strdup(a, o.instructions);
+    kamak__arena *a = srv->arena;
+    o.info.name = kamak__arena_strdup(a, o.info.name);
+    o.info.version = kamak__arena_strdup(a, o.info.version);
+    o.info.title = kamak__arena_strdup(a, o.info.title);
+    o.info.website_url = kamak__arena_strdup(a, o.info.website_url);
+    o.info.description = kamak__arena_strdup(a, o.info.description);
+    o.info.icons = kamak__arena_strdup(a, o.info.icons);
+    o.instructions = kamak__arena_strdup(a, o.instructions);
     if (o.info.name.ptr == NULL || o.info.version.ptr == NULL || o.info.title.ptr == NULL ||
         o.info.website_url.ptr == NULL || o.info.description.ptr == NULL ||
         o.info.icons.ptr == NULL || o.instructions.ptr == NULL) {
@@ -680,18 +680,20 @@ static kamak_status copy_options(kamak_server *srv, kamak_server_options o)
         if (!required_ok(v)) {
             return KAMAK_ERR_INVALID_ARGUMENT;
         }
-        int era = kamak_protocol_version_era(v);
-        if (era < 0 || kamak_str_eq(v, KAMAK_STR(KAMAK_PROTOCOL_2024_11_05))) {
+        kamak_protocol_era era = kamak_protocol_version_era(v);
+        if (era == KAMAK_PROTOCOL_ERA_UNKNOWN ||
+            kamak_str_eq(v, KAMAK_STR(KAMAK_PROTOCOL_2024_11_05))) {
             return KAMAK_ERR_UNSUPPORTED; /* unknown, or only for clients */
         }
-        kamak_str *list = era == 1 ? srv->versions : srv->legacy_versions;
-        size_t *count = era == 1 ? &srv->version_count : &srv->legacy_version_count;
+        bool stateless = era == KAMAK_PROTOCOL_ERA_STATELESS;
+        kamak_str *list = stateless ? srv->versions : srv->legacy_versions;
+        size_t *count = stateless ? &srv->version_count : &srv->legacy_version_count;
         for (size_t k = 0; k < *count; k++) {
             if (kamak_str_eq(list[k], v)) {
                 return KAMAK_ERR_INVALID_ARGUMENT;
             }
         }
-        list[*count] = kamak_arena_strdup(a, v);
+        list[*count] = kamak__arena_strdup(a, v);
         if (list[*count].ptr == NULL) {
             return KAMAK_ERR_NO_MEMORY;
         }
@@ -707,7 +709,7 @@ static kamak_status copy_keys(kamak_server *srv)
 {
     const kamak_server_options *o = &srv->opts;
     size_t n = o->state_key_count != 0 ? o->state_key_count : 1;
-    srv->keys = kamak_arena_alloc(srv->arena, n * sizeof(kamak_state_key), 0);
+    srv->keys = kamak__arena_alloc(srv->arena, n * sizeof(kamak_state_key), 0);
     if (srv->keys == NULL) {
         return KAMAK_ERR_NO_MEMORY;
     }
@@ -780,7 +782,7 @@ kamak_status kamak_server_create(const kamak_server_options *options, kamak_serv
     srv->catalog = catalog_new(alloc);
     kamak_status st = srv->catalog != NULL ? KAMAK_OK : KAMAK_ERR_NO_MEMORY;
     if (st == KAMAK_OK) {
-        st = kamak_arena_create(alloc, 0, 0, &srv->arena);
+        st = kamak__arena_create(alloc, 0, 0, &srv->arena);
     }
     if (st == KAMAK_OK) {
         st = copy_options(srv, o);
@@ -819,7 +821,7 @@ void kamak_server_destroy(kamak_server *srv)
     if (srv->keys != NULL) {
         kamak__wipe(srv->keys, srv->key_count * sizeof *srv->keys);
     }
-    kamak_arena_destroy(srv->arena);
+    kamak__arena_destroy(srv->arena);
     kamak__free(alloc, srv);
 }
 
@@ -871,7 +873,7 @@ static kamak_status finish_entry(kamak_server *srv, kamak_json_builder *b, kamak
         KAMAK__TRY(
             kamak__json_without(root, KAMAK_STR("outputSchema"), srv->alloc, &e->legacy_desc));
     }
-    e->key = kamak_arena_strdup(e->arena, key);
+    e->key = kamak__arena_strdup(e->arena, key);
     return e->key.ptr != NULL ? KAMAK_OK : KAMAK_ERR_NO_MEMORY;
 }
 
@@ -1110,13 +1112,13 @@ static kamak_status describe_prompt(kamak_server *srv, kamak_json_builder *b, ka
         }
         KAMAK__TRY(kamak_json_mut_obj_put(b, desc, KAMAK_STR("arguments"), args));
         if (required != 0) {
-            e->required_args = kamak_arena_alloc(e->arena, required * sizeof(kamak_str), 0);
+            e->required_args = kamak__arena_alloc(e->arena, required * sizeof(kamak_str), 0);
             if (e->required_args == NULL) {
                 return KAMAK_ERR_NO_MEMORY;
             }
             for (size_t i = 0; i < d->arg_count; i++) {
                 if (d->args[i].required) {
-                    kamak_str copy = kamak_arena_strdup(e->arena, d->args[i].name);
+                    kamak_str copy = kamak__arena_strdup(e->arena, d->args[i].name);
                     if (copy.ptr == NULL) {
                         return KAMAK_ERR_NO_MEMORY;
                     }

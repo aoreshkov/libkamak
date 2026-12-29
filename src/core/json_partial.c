@@ -611,12 +611,13 @@ kamak_json_partial_state kamak_json_partial_state_of(const kamak_json_partial *p
 
 void kamak_json_partial_error(const kamak_json_partial *p, kamak_json_error *err)
 {
-    if (err == NULL) {
+    if (err == NULL || !KAMAK__JSON_ERROR_OK(err)) {
         return;
     }
-    memset(err, 0, sizeof *err);
+    err->status = KAMAK_OK;
+    err->offset = 0;
+    memset(err->message, 0, sizeof err->message);
     if (p == NULL || !p->invalid) {
-        err->status = KAMAK_OK;
         return;
     }
     err->status = p->err_status;
@@ -643,9 +644,10 @@ kamak_status kamak_json_partial_finish(const kamak_json_partial *p, kamak_json_d
         if (out != NULL) {
             *out = NULL;
         }
-        if (err != NULL) {
-            memset(err, 0, sizeof *err);
+        if (err != NULL && KAMAK__JSON_ERROR_OK(err)) {
             err->status = KAMAK_ERR_INVALID_ARGUMENT;
+            err->offset = 0;
+            memset(err->message, 0, sizeof err->message);
         }
         return KAMAK_ERR_INVALID_ARGUMENT;
     }

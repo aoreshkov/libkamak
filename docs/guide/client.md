@@ -312,7 +312,8 @@ static void print_server(kamak_client *c)
     }
     kamak_str version = kamak_client_protocol_version(c);
     printf("protocol %.*s (%s)\n", (int)version.len, version.ptr,
-           kamak_protocol_version_era(version) == 1 ? "stateless" : "session");
+           kamak_protocol_version_era(version) == KAMAK_PROTOCOL_ERA_STATELESS ? "stateless"
+                                                                              : "session");
     char *info = NULL;
     size_t len = 0;
     if (kamak_json_write(kamak_client_server_info(c), NULL, &info, &len) == KAMAK_OK) {

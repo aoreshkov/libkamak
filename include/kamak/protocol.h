@@ -24,13 +24,19 @@ KAMAK_BEGIN_DECLS
 /** The newest revision that uses the `initialize` handshake and sessions. */
 #define KAMAK_PROTOCOL_LATEST_LEGACY KAMAK_PROTOCOL_2025_11_25
 
-/**
- * Era of a protocol version this library implements: 1 for a stateless
- * revision (2026-07-28), 0 for a session-based revision that starts with
- * `initialize` (2024-11-05, which only the client implements, 2025-03-26,
- * 2025-06-18, 2025-11-25), -1 for an unknown one.
- */
-KAMAK_API int kamak_protocol_version_era(kamak_str version);
+/** How a protocol revision carries a client's state (see kamak_protocol_version_era()). */
+typedef enum kamak_protocol_era {
+    KAMAK_PROTOCOL_ERA_UNKNOWN = -1, /**< Not a revision this library implements. */
+    /**
+     * Session-based, started with `initialize`: 2024-11-05, which only the client implements,
+     * 2025-03-26, 2025-06-18 and 2025-11-25.
+     */
+    KAMAK_PROTOCOL_ERA_SESSION = 0,
+    KAMAK_PROTOCOL_ERA_STATELESS = 1 /**< Every request stands on its own: 2026-07-28. */
+} kamak_protocol_era;
+
+/** The era of protocol version @p version. */
+KAMAK_API kamak_protocol_era kamak_protocol_version_era(kamak_str version);
 
 /* ---- JSON-RPC and MCP error codes ------------------------------------------ */
 
@@ -160,7 +166,10 @@ KAMAK_API int kamak_protocol_version_era(kamak_str version);
 /** The Tasks extension: durable task handles for long-running `tools/call` requests. */
 #define KAMAK_EXTENSION_TASKS "io.modelcontextprotocol/tasks"
 
-/** The status of a task (Tasks extension). */
+/**
+ * The status of a task (Tasks extension).
+ * **Experimental**: may change in a minor release (see VERSIONING.md).
+ */
 typedef enum kamak_task_status {
     KAMAK_TASK_WORKING = 1,        /**< `working` */
     KAMAK_TASK_INPUT_REQUIRED = 2, /**< `input_required`: the client must answer `inputRequests`. */
@@ -204,7 +213,7 @@ typedef struct kamak_cache_hint {
 
 /* ---- Client capabilities (as declared in a request's `_meta`) ------------------ */
 
-/** Client capabilities, as bits (see kamak_call_client_capabilities()). */
+/** Client capabilities, as bits (see kamak_call_client_has() and kamak_call_require()). */
 typedef enum kamak_client_cap {
     KAMAK_CLIENT_CAP_ELICITATION_FORM = 1u << 0,
     KAMAK_CLIENT_CAP_ELICITATION_URL = 1u << 1,

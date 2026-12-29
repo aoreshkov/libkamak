@@ -45,8 +45,8 @@ KAMAK_BEGIN_DECLS
 /* ------------------------------------------------------------------------- */
 
 /** Options for kamak_http_endpoint_create(). */
-typedef struct kamak_http_options {
-    uint32_t struct_size; /**< sizeof(kamak_http_options); set by the INIT macro. */
+typedef struct kamak_http_endpoint_options {
+    uint32_t struct_size; /**< sizeof(kamak_http_endpoint_options); set by the INIT macro. */
     /**
      * Accepted `Origin` values (scheme://host[:port], compared
      * case-insensitively). A request whose Origin is present and not listed is
@@ -119,10 +119,10 @@ typedef struct kamak_http_options {
      * session's GET stream ends). 0: 60 seconds.
      */
     uint32_t sse_replay_timeout_ms;
-} kamak_http_options;
+} kamak_http_endpoint_options;
 
-/** Initializes an ::kamak_http_options with its defaults. */
-#define KAMAK_HTTP_OPTIONS_INIT KAMAK_STRUCT_INIT(kamak_http_options)
+/** Initializes an ::kamak_http_endpoint_options with its defaults. */
+#define KAMAK_HTTP_ENDPOINT_OPTIONS_INIT KAMAK_STRUCT_INIT(kamak_http_endpoint_options)
 
 /** One HTTP request, as received. Everything is borrowed for the call. */
 typedef struct kamak_http_request {
@@ -134,7 +134,7 @@ typedef struct kamak_http_request {
     /**
      * Authenticated caller, if the integrator authenticated it. Sessions are
      * bound to it: a request naming a session that another principal started
-     * gets `404`. Ignored when ::kamak_http_options.auth is set.
+     * gets `404`. Ignored when ::kamak_http_endpoint_options.auth is set.
      */
     kamak_str principal;
 } kamak_http_request;
@@ -161,6 +161,7 @@ typedef struct kamak_http_request {
  * kamak_http_exchange_close() has returned.
  */
 typedef struct kamak_http_responder {
+    uint32_t struct_size; /**< sizeof(kamak_http_responder); set by the INIT macro. */
     /**
      * Starts the response. @p body_len is the exact length of the body that
      * follows, or #KAMAK_HTTP_STREAM for a stream whose writes must be flushed
@@ -178,6 +179,9 @@ typedef struct kamak_http_responder {
     void *ctx; /**< Passed to the three callbacks. */
 } kamak_http_responder;
 
+/** Initializes an ::kamak_http_responder. Set all three callbacks. */
+#define KAMAK_HTTP_RESPONDER_INIT KAMAK_STRUCT_INIT(kamak_http_responder)
+
 /** Serves one ::kamak_server over Streamable HTTP; framework-neutral. */
 typedef struct kamak_http_endpoint kamak_http_endpoint;
 /** One HTTP request in progress on an endpoint, from kamak_http_handle() until it is closed. */
@@ -188,9 +192,8 @@ typedef struct kamak_http_exchange kamak_http_exchange;
  * @p options may be NULL. #KAMAK_ERR_INVALID_ARGUMENT if kamak_server_start() has not succeeded
  * for @p srv.
  */
-KAMAK_NODISCARD KAMAK_API kamak_status kamak_http_endpoint_create(kamak_server *srv,
-                                                                  const kamak_http_options *options,
-                                                                  kamak_http_endpoint **out);
+KAMAK_NODISCARD KAMAK_API kamak_status kamak_http_endpoint_create(
+    kamak_server *srv, const kamak_http_endpoint_options *options, kamak_http_endpoint **out);
 /**
  * Destroys the endpoint. Every exchange must have been closed. If a deferred
  * handler still holds a cancelled request, waits until it calls
@@ -234,7 +237,7 @@ KAMAK_API void kamak_http_endpoint_end_subscriptions(kamak_http_endpoint *ep);
 /**
  * The path of the Protected Resource Metadata document
  * ("/.well-known/oauth-protected-resource/mcp"), or an empty string without
- * ::kamak_http_options.auth. Route GET requests for it to
+ * ::kamak_http_endpoint_options.auth. Route GET requests for it to
  * kamak_http_endpoint_metadata().
  */
 KAMAK_API kamak_str kamak_http_endpoint_metadata_path(const kamak_http_endpoint *ep);
@@ -242,7 +245,7 @@ KAMAK_API kamak_str kamak_http_endpoint_metadata_path(const kamak_http_endpoint 
 /**
  * Answers a request for the Protected Resource Metadata document: `200` with
  * the JSON document for GET (any origin may read it), `204` for a CORS
- * preflight (OPTIONS), else `405`; `404` without ::kamak_http_options.auth. The
+ * preflight (OPTIONS), else `405`; `404` without ::kamak_http_endpoint_options.auth. The
  * response always ends before this returns.
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_http_endpoint_metadata(
@@ -270,17 +273,18 @@ typedef struct kamak_http_server_options {
      * too, where the OS can.
      */
     const char *host;
-    uint16_t port;                  /**< 0: an ephemeral port (see kamak_http_server_port()). */
-    const char *path;               /**< MCP endpoint path. NULL: "/mcp". */
-    const kamak_http_options *http; /**< Adapter options, copied by create. NULL: the defaults. */
-    unsigned workers;               /**< Handler threads. 0: 4. */
-    size_t max_connections;         /**< Further connections wait in the backlog. 0: 256. */
-    size_t max_header_bytes;        /**< Request line and headers. 0: 16 KiB. */
-    uint32_t header_timeout_ms;     /**< To receive a complete request, also the first. 0: 10 s. */
-    uint32_t idle_timeout_ms;       /**< Keep-alive idle time between requests. 0: 60 s. */
-    uint32_t sse_keepalive_ms;      /**< Comment interval on open streams. 0: 15 s. */
-    uint32_t drain_timeout_ms;      /**< On stop, wait for in-flight responses. 0: 10 s. */
-    bool healthz;                   /**< Answer `GET /healthz` with 200. */
+    uint16_t port;    /**< 0: an ephemeral port (see kamak_http_server_port()). */
+    const char *path; /**< MCP endpoint path. NULL: "/mcp". */
+    const kamak_http_endpoint_options
+        *http;                  /**< Adapter options, copied by create. NULL: the defaults. */
+    unsigned workers;           /**< Handler threads. 0: 4. */
+    size_t max_connections;     /**< Further connections wait in the backlog. 0: 256. */
+    size_t max_header_bytes;    /**< Request line and headers. 0: 16 KiB. */
+    uint32_t header_timeout_ms; /**< To receive a complete request, also the first. 0: 10 s. */
+    uint32_t idle_timeout_ms;   /**< Keep-alive idle time between requests. 0: 60 s. */
+    uint32_t sse_keepalive_ms;  /**< Comment interval on open streams. 0: 15 s. */
+    uint32_t drain_timeout_ms;  /**< On stop, wait for in-flight responses. 0: 10 s. */
+    bool healthz;               /**< Answer `GET /healthz` with 200. */
 } kamak_http_server_options;
 
 /** Initializes an ::kamak_http_server_options with its defaults. */

@@ -14,9 +14,11 @@
 # prints the report and writes it to build/abi/report.txt. Exit status:
 #   0  no change, compatible changes only, or other changes with a new SONAME
 #   1  other changes with the same SONAME (0 with --report, which only prints the verdict)
-# Compatible is what VERSIONING.md allows in a patch release: new symbols, and new members at the
-# end of a struct that begins with struct_size. abidiff itself calls only few changes incompatible
-# and leaves the rest, such as a member in the middle of a struct, to the reader; here they fail.
+# Compatible is what VERSIONING.md allows in a patch release: new symbols, and new members after the
+# end (sizeof) of a struct that begins with struct_size. A member that went into the struct's padding
+# is not: an older caller's struct_size covers it, but its value there is garbage. abidiff itself
+# calls only few changes incompatible and leaves the rest, such as a member in the middle of a
+# struct, to the reader; here they fail.
 #   2  usage, build or tool error
 # Needs git, cmake, a C compiler and libabigail (abidiff). Extra CMake arguments for both builds
 # can be passed in ABI_CMAKE_ARGS, e.g. -G Ninja.
@@ -120,12 +122,22 @@ fi
 allowed=0
 if (((rc & 12) == 4)); then
   # The structs that began with struct_size in the base: callers of that version set their size.
-  awk '/^typedef struct [a-z_0-9]+ \{/ { name = $3; next }
-       name != "" && /^ *uint32_t struct_size;/ {
-         print "[suppress_type]\n  type_kind = struct\n  name = " name \
-               "\n  has_data_member_inserted_at = end\n  has_size_change = yes\n"
-       }
-       /;/ { name = "" }' "${SRC_BASE}"/include/kamak/*.h >"${OUT}/allowed.abignore"
+  # Their size there, in bits, is where new members may start.
+  {
+    printf '#include <stdio.h>\n#include "kamak/kamak.h"\nint main(void)\n{\n'
+    awk '/^typedef struct [a-z_0-9]+ \{/ { name = $3; next }
+         name != "" && /^ *uint32_t struct_size;/ {
+           print "    printf(\"" name " %zu\\n\", sizeof(struct " name ") * 8);"
+         }
+         /;/ { name = "" }' "${SRC_BASE}"/include/kamak/*.h
+    printf '    return 0;\n}\n'
+  } >"${OUT}/sizes.c"
+  "${CC:-cc}" -I"${SRC_BASE}/include" -I"${OUT}/base/include" "${OUT}/sizes.c" -o "${OUT}/sizes" ||
+    { echo "error: cannot compile ${OUT}/sizes.c" >&2; exit 2; }
+  "${OUT}/sizes" | while read -r name bits; do
+    printf '[suppress_type]\n  type_kind = struct\n  name = %s\n' "${name}"
+    printf '  has_data_member_inserted_between = {%s, end}\n  has_size_change = yes\n\n' "${bits}"
+  done >"${OUT}/allowed.abignore"
   compare "${OUT}/review.txt" --no-added-syms --suppressions "${OUT}/allowed.abignore"
   if ((rc & 3)); then
     cat "${OUT}/review.txt" >&2

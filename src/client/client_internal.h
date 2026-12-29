@@ -21,8 +21,8 @@ typedef struct kamak__ctool {
 
 /* The tools of one page of the list, replaced when the page is fetched again. */
 typedef struct kamak__cpage {
-    kamak_arena *arena; /* holds this and all but the schemas */
-    kamak_str cursor;   /* empty: the first page */
+    kamak__arena *arena; /* holds this and all but the schemas */
+    kamak_str cursor;    /* empty: the first page */
     kamak__ctool *tools;
     struct kamak__cpage *next;
 } kamak__cpage;
@@ -96,7 +96,7 @@ struct kamak_client_request {
     kamak_client *c;
     kamak_client_request *prev; /* every request not yet freed */
     kamak_client_request *next;
-    kamak_arena *arena; /* method, params and the current round's headers */
+    kamak__arena *arena; /* method, params and the current round's headers */
     kamak_str method;
     kamak_str params;           /* compact JSON object text */
     kamak_json_doc *params_doc; /* parsed params (tool arguments for headers) */
@@ -161,7 +161,7 @@ struct kamak_client_request {
 
 struct kamak_client {
     const kamak_allocator *alloc;
-    kamak_arena *arena;     /* options that live as long as the client */
+    kamak__arena *arena;    /* options that live as long as the client */
     kamak_client_options o; /* o.limits points at limits */
     kamak_json_limits limits;
     kamak_client_transport tr;

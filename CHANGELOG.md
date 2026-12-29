@@ -8,6 +8,64 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
 
 ## [Unreleased]
 
+Settles the API ahead of 1.0. This release breaks source and binary compatibility: programs must be
+rebuilt, and the SONAME becomes `libkamak.so.0.4`. The compiler finds every change that code needs,
+except those marked **not found by the compiler**.
+
+### Migrating from 0.3.0
+
+| 0.3.0 | Now |
+|---|---|
+| `kamak_json_error err;` | `kamak_json_error err = KAMAK_JSON_ERROR_INIT;` (**not found by the compiler**) |
+| a `kamak_json_limits` member set to 0, to allow nothing | 0 is the default; the smallest limit is 1 (**not found by the compiler**) |
+| reading a default from `KAMAK_JSON_LIMITS_INIT` or `KAMAK_SERVER_OPTIONS_INIT` | such members are 0 now; write the value you need (**not found by the compiler**) |
+| `kamak_sink sink = {send, done, ctx};` | `kamak_sink sink = KAMAK_SINK_INIT;`, then set the members |
+| `kamak_http_responder res = {start, write, end, ctx};` | `kamak_http_responder res = KAMAK_HTTP_RESPONDER_INIT;`, then set the members |
+| `kamak_memory_transport_create(srv, true, &tr)` | set `http` in a `kamak_memory_transport_options` and pass its address |
+| `kamak_memory_transport_create(srv, false, &tr)` | `kamak_memory_transport_create(srv, NULL, &tr)` |
+| `kamak_json_mut_parse(b, text)` | `kamak_json_mut_parse(b, text, NULL)` |
+| `kamak_json_mut_parse_ex(b, text, limits)` | `kamak_json_mut_parse(b, text, limits)` |
+| `kamak_http_options`, `KAMAK_HTTP_OPTIONS_INIT` | `kamak_http_endpoint_options`, `KAMAK_HTTP_ENDPOINT_OPTIONS_INIT` |
+| `kamak_http_callbacks`, `KAMAK_HTTP_CALLBACKS_INIT` | `kamak_http_transfer_callbacks`, `KAMAK_HTTP_TRANSFER_CALLBACKS_INIT` |
+| `kamak_arena` and its functions | no replacement: use an allocator of your own |
+
+### Added
+
+- `KAMAK_SINK_INIT`, `KAMAK_HTTP_RESPONDER_INIT` and `KAMAK_JSON_ERROR_INIT`.
+- `kamak_protocol_era`, the type that `kamak_protocol_version_era()` now returns:
+  `KAMAK_PROTOCOL_ERA_STATELESS`, `KAMAK_PROTOCOL_ERA_SESSION` or `KAMAK_PROTOCOL_ERA_UNKNOWN`. The
+  values are still 1, 0 and -1.
+- An experimental category in [VERSIONING.md](VERSIONING.md#experimental-api), for API that a minor
+  release may still change after 1.0. Server extensions with custom methods, and the Tasks
+  extension, are in it and marked in the headers.
+- The ABI check fails on a new struct member that lies in the padding of the previous release's
+  struct, where an older program leaves garbage.
+
+### Changed
+
+- **Breaking:** `kamak_sink`, `kamak_http_responder`, `kamak_client_message` and `kamak_json_error` begin
+  with `struct_size`, so that they can grow after 1.0. A sink or responder with a wrong
+  `struct_size` is refused as option structs are; `kamak_session_set_sink()` treats such a sink as
+  NULL. The library sets the `struct_size` of a `kamak_client_message`.
+- **Breaking:** functions that take a `kamak_json_error` fail with `KAMAK_ERR_INVALID_ARGUMENT` if its
+  `struct_size` is too small, for example 0, and do not write to it. One that was never initialized
+  holds a random value there and may or may not be refused.
+- **Breaking:** in `kamak_json_limits`, 0 selects the default of a limit. It allowed nothing before.
+- **Breaking:** `KAMAK_JSON_LIMITS_INIT` and `KAMAK_SERVER_OPTIONS_INIT` leave the limits and
+  sizes at 0, which the library replaces with its defaults, instead of compiling the values into the
+  application. The defaults are the same. Code that reads or scales a default from such a struct now
+  finds 0.
+- **Breaking:** `kamak_memory_transport_create()` takes a `kamak_memory_transport_options`, or NULL,
+  instead of a `bool`.
+- **Breaking:** `kamak_json_mut_parse()` takes the limits as a third argument and replaces
+  `kamak_json_mut_parse_ex()`.
+- **Breaking:** `kamak_http_options` is now `kamak_http_endpoint_options`, and `kamak_http_callbacks` is
+  `kamak_http_transfer_callbacks`, with their `*_INIT` macros.
+
+### Removed
+
+- **Breaking:** `kamak_arena` and its functions, which no other public function used.
+
 ## [0.3.0] - 2026-12-29
 
 Lets servers add extensions and methods of their own, and fixes many defects in the transports, the

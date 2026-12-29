@@ -39,7 +39,7 @@ static void drop_page(kamak_client *c, kamak__cpage **at)
     for (kamak__ctool *t = p->tools; t != NULL; t = t->next) {
         kamak_schema_free(t->output_schema);
     }
-    kamak_arena_destroy(p->arena);
+    kamak__arena_destroy(p->arena);
 }
 
 void kamak__tools_forget(kamak_client *c)
@@ -60,12 +60,12 @@ static kamak_status add_page(kamak_client *c, kamak_str cursor, kamak__cpage **o
             pp = &(*pp)->next;
         }
     }
-    kamak_arena *a = NULL;
-    KAMAK__TRY(kamak_arena_create(c->alloc, 1024, 0, &a));
-    kamak__cpage *p = kamak_arena_alloc(a, sizeof *p, 0);
-    kamak_str copy = kamak_arena_strdup(a, cursor);
+    kamak__arena *a = NULL;
+    KAMAK__TRY(kamak__arena_create(c->alloc, 1024, 0, &a));
+    kamak__cpage *p = kamak__arena_alloc(a, sizeof *p, 0);
+    kamak_str copy = kamak__arena_strdup(a, cursor);
     if (p == NULL || copy.ptr == NULL) {
-        kamak_arena_destroy(a);
+        kamak__arena_destroy(a);
         return KAMAK_ERR_NO_MEMORY;
     }
     *p = (kamak__cpage){a, copy, NULL, c->tool_pages};
@@ -78,11 +78,11 @@ static kamak_status add_page(kamak_client *c, kamak_str cursor, kamak__cpage **o
 static kamak_status remember(kamak__cpage *page, kamak_str name, kamak__hdr_param *params,
                              size_t count, kamak_schema *output_schema)
 {
-    kamak__ctool *t = kamak_arena_alloc(page->arena, sizeof *t, 0);
+    kamak__ctool *t = kamak__arena_alloc(page->arena, sizeof *t, 0);
     if (t == NULL) {
         return KAMAK_ERR_NO_MEMORY;
     }
-    t->name = kamak_arena_strdup(page->arena, name);
+    t->name = kamak__arena_strdup(page->arena, name);
     if (t->name.ptr == NULL) {
         return KAMAK_ERR_NO_MEMORY;
     }
@@ -154,7 +154,7 @@ static kamak_status compile_output_schema(const kamak_client *c, const kamak_jso
     if (schema == NULL) {
         return KAMAK_OK;
     }
-    kamak_json_error err;
+    kamak_json_error err = KAMAK_JSON_ERROR_INIT;
     kamak_status st = kamak_schema_compile(schema, &c->schema_opts, c->alloc, out, &err);
     if (st == KAMAK_ERR_NO_MEMORY) {
         return st;

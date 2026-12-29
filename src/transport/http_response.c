@@ -6,12 +6,12 @@
 #include "xheader.h"
 
 void kamak__http_resp_init(kamak__http_resp *r, const kamak_allocator *alloc,
-                           const kamak_http_callbacks *cb, bool sse, size_t max_event,
+                           const kamak_http_transfer_callbacks *cb, bool sse, size_t max_event,
                            size_t max_body)
 {
     memset(r, 0, sizeof *r);
     r->alloc = alloc;
-    r->cb = (kamak_http_callbacks)KAMAK_HTTP_CALLBACKS_INIT;
+    r->cb = (kamak_http_transfer_callbacks)KAMAK_HTTP_TRANSFER_CALLBACKS_INIT;
     if (cb != NULL) {
         size_t n = cb->struct_size < sizeof r->cb ? cb->struct_size : sizeof r->cb;
         memcpy(&r->cb, cb, n);

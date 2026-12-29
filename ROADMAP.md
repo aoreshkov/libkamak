@@ -88,6 +88,14 @@ from the tag, and the ABI check now compares against it. New public APIs, all ad
 The release also fixes many defects in the transports, the client, the OAuth client and the schema
 validator; see the [changelog](CHANGELOG.md).
 
+### 0.4.0: the API for 1.0 (in progress)
+
+The last planned pre-release before 1.0. It breaks the API once more, so that it can stay as it is
+from 1.0: structs that could not grow get a `struct_size`, 0 selects the default of every JSON
+limit, and a few functions and types get clearer names. Server extensions and the Tasks extension
+are marked experimental ([VERSIONING.md](VERSIONING.md#experimental-api)). The
+[changelog](CHANGELOG.md) has the migration notes.
+
 ### Before 1.0
 
 Phase P7 of the plan:

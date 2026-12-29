@@ -74,8 +74,8 @@ typedef struct kamak_http_agent_options {
  * A callback that returns a status other than #KAMAK_OK stops the request:
  * nothing more is reported until `on_done`, which gets that status.
  */
-typedef struct kamak_http_callbacks {
-    uint32_t struct_size; /**< sizeof(kamak_http_callbacks); set by the INIT macro. */
+typedef struct kamak_http_transfer_callbacks {
+    uint32_t struct_size; /**< sizeof(kamak_http_transfer_callbacks); set by the INIT macro. */
     /**
      * The status and header fields of the response, once they have all
      * arrived. Informational (1xx) responses are skipped. Field names are as
@@ -115,10 +115,10 @@ typedef struct kamak_http_callbacks {
      */
     void (*on_done)(void *user, kamak_status st, int http_status);
     void *user; /**< Passed to every callback. */
-} kamak_http_callbacks;
+} kamak_http_transfer_callbacks;
 
-/** Initializes a ::kamak_http_callbacks with its defaults. */
-#define KAMAK_HTTP_CALLBACKS_INIT KAMAK_STRUCT_INIT(kamak_http_callbacks)
+/** Initializes a ::kamak_http_transfer_callbacks with its defaults. */
+#define KAMAK_HTTP_TRANSFER_CALLBACKS_INIT KAMAK_STRUCT_INIT(kamak_http_transfer_callbacks)
 
 /** Options for kamak_http_transfer_start(). */
 typedef struct kamak_http_transfer_options {
@@ -170,7 +170,7 @@ typedef struct kamak_http_transfer_options {
     uint32_t idle_timeout_ms;
     uint32_t total_timeout_ms; /**< Time for the whole request. 0: no limit. At most INT32_MAX. */
     /** Required: what the request reports. Copied; not embedded (see VERSIONING.md). */
-    const kamak_http_callbacks *callbacks;
+    const kamak_http_transfer_callbacks *callbacks;
 } kamak_http_transfer_options;
 
 /** Initializes a ::kamak_http_transfer_options with its defaults. */

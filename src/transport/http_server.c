@@ -360,7 +360,8 @@ static void run_job(kamak_http_server *hs, job *j)
         req.headers = head->headers;
         req.header_count = head->header_count;
         req.body = (kamak_str){j->data + head->head_len, j->len - head->head_len};
-        kamak_http_responder res = {res_start, res_write, res_end, c};
+        kamak_http_responder res = {(uint32_t)sizeof(kamak_http_responder), res_start, res_write,
+                                    res_end, c};
         kamak_str meta = kamak_http_endpoint_metadata_path(hs->ep);
         if (meta.len != 0 && kamak_str_eq(head->path, meta) &&
             !kamak_str_eq(head->path, kamak_str_from_cstr(hs->path))) {
@@ -940,10 +941,10 @@ kamak_status kamak_http_server_create(kamak_server *srv, const kamak_http_server
     if (options != NULL) {
         memcpy(&o, options, options->struct_size < sizeof o ? options->struct_size : sizeof o);
     }
-    kamak_http_options http = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options http = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     if (o.http != NULL) {
-        if (!KAMAK__OPTS_VALID(o.http, kamak_http_options)) {
-            return KAMAK__OPTS_ERROR(o.http, kamak_http_options);
+        if (!KAMAK__OPTS_VALID(o.http, kamak_http_endpoint_options)) {
+            return KAMAK__OPTS_ERROR(o.http, kamak_http_endpoint_options);
         }
         memcpy(&http, o.http, o.http->struct_size);
         http.struct_size = (uint32_t)sizeof http;

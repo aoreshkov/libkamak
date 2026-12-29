@@ -34,6 +34,7 @@ enum { MAX_SNAPSHOTS = 32 };
 static kamak_json_limits limits_for(uint8_t sel)
 {
     kamak_json_limits lim = KAMAK_JSON_LIMITS_INIT;
+    lim.max_input_bytes = 1 << 20; /* read below, where 0 would not do */
     lim.allow_duplicate_keys = (sel & 4) == 0;
     switch (sel & 3) {
     case 1:
@@ -45,7 +46,7 @@ static kamak_json_limits limits_for(uint8_t sel)
         lim.max_input_bytes = 24;
         break;
     case 3:
-        lim.max_depth = 0;
+        lim.max_depth = 1;
         break;
     default:
         break;
@@ -122,14 +123,14 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     size_t n = len < lim.max_input_bytes ? len : lim.max_input_bytes;
 
     kamak_json_doc *doc = NULL;
-    kamak_json_error perr;
+    kamak_json_error perr = KAMAK_JSON_ERROR_INIT;
     kamak_status pst = kamak_json_parse(text, n, &lim, NULL, &doc, &perr);
     kamak_json_doc_free(doc);
 
     /* One piece. */
     kamak_json_partial *whole = fed(&lim, text, n);
     kamak_json_partial_state state = kamak_json_partial_state_of(whole);
-    kamak_json_error err;
+    kamak_json_error err = KAMAK_JSON_ERROR_INIT;
     kamak_json_partial_error(whole, &err);
     CHECK((state == KAMAK_JSON_PARTIAL_INVALID) == (err.status != KAMAK_OK));
     if (len > n) {
@@ -145,7 +146,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     } else if (state == KAMAK_JSON_PARTIAL_COMPLETE) {
         CHECK(parser_only(pst, &perr, &lim));
     }
-    kamak_json_error ferr;
+    kamak_json_error ferr = KAMAK_JSON_ERROR_INIT;
     kamak_status fst = kamak_json_partial_finish(whole, &doc, &ferr);
     kamak_json_doc_free(doc);
     CHECK(fst == pst);
@@ -160,7 +161,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         CHECK(kamak_json_partial_state_of(before) != KAMAK_JSON_PARTIAL_INVALID);
         kamak_json_partial_free(before);
         kamak_json_partial *at = fed(&lim, text, err.offset + 1);
-        kamak_json_error e2;
+        kamak_json_error e2 = KAMAK_JSON_ERROR_INIT;
         kamak_json_partial_error(at, &e2);
         CHECK(e2.status == err.status && e2.offset == err.offset);
         kamak_json_partial_free(at);
@@ -193,7 +194,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         }
     }
     CHECK(kamak_json_partial_state_of(chunked) == state);
-    kamak_json_error cerr;
+    kamak_json_error cerr = KAMAK_JSON_ERROR_INIT;
     kamak_json_partial_error(chunked, &cerr);
     CHECK(cerr.status == err.status && cerr.offset == err.offset);
     kamak_str ct = kamak_json_partial_text(chunked);

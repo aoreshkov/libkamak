@@ -23,7 +23,7 @@ o.healthz = true;                /* GET /healthz → 200, for the proxy's health
    browser access (Origin). Without these, only loopback names are accepted. */
 static const kamak_str hosts[]   = {KAMAK_STR_INIT("mcp.example.com")};
 static const kamak_str origins[] = {KAMAK_STR_INIT("https://app.example.com")};
-kamak_http_options http = KAMAK_HTTP_OPTIONS_INIT;  /* copied by kamak_http_server_create */
+kamak_http_endpoint_options http = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;  /* copied by kamak_http_server_create */
 http.allowed_hosts = hosts;
 http.allowed_host_count = 1;
 http.allowed_origins = origins;

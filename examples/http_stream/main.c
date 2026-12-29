@@ -127,7 +127,7 @@ int main(int argc, char **argv)
         return 1;
     }
     state s = {0, false, KAMAK_OK};
-    kamak_http_callbacks cb = KAMAK_HTTP_CALLBACKS_INIT;
+    kamak_http_transfer_callbacks cb = KAMAK_HTTP_TRANSFER_CALLBACKS_INIT;
     cb.on_response = on_response;
     cb.on_data = on_data;
     cb.on_event = on_event;

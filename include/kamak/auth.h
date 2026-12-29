@@ -3,7 +3,7 @@
  * @file auth.h
  * @brief Authorization: the MCP server as an OAuth 2.1 resource server.
  *
- * Set ::kamak_http_options.auth to protect a Streamable HTTP endpoint. Every
+ * Set ::kamak_http_endpoint_options.auth to protect a Streamable HTTP endpoint. Every
  * request must then carry `Authorization: Bearer <token>`:
  *
  *  - no token: `401` with `WWW-Authenticate: Bearer resource_metadata="…"`

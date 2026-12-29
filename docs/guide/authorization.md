@@ -13,7 +13,7 @@ its environment or configuration.
 
 ## Protecting a server
 
-Set `kamak_http_options.auth`. Every request must then carry
+Set `kamak_http_endpoint_options.auth`. Every request must then carry
 `Authorization: Bearer <token>`, and libkamak answers the ones that do not
 (with `401` and a challenge that tells the client where to authorize, or
 `400` if there is an `Authorization` header of another form). It
@@ -81,7 +81,7 @@ static kamak_status serve_protected(kamak_server *srv)
     auth.verify = verify_token;
 
     static const kamak_str hosts[] = {KAMAK_STR_INIT("mcp.example.com")};
-    kamak_http_options http = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options http = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     http.auth = &auth; /* copied, with everything it points to */
     http.allowed_hosts = hosts;
     http.allowed_host_count = 1;

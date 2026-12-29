@@ -266,7 +266,7 @@ UTEST(stdio, a_failing_random_source_is_reported)
     so.io_user = &s;
     EXPECT_EQ(KAMAK_ERR_IO, kamak_stdio_serve(srv, &so));
     kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
-    EXPECT_EQ(KAMAK_ERR_IO, kamak_memory_transport_create(srv, false, &tr));
+    EXPECT_EQ(KAMAK_ERR_IO, kamak_memory_transport_create(srv, NULL, &tr));
     kamak_server_destroy(srv);
 }
 

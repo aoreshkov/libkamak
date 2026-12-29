@@ -83,7 +83,7 @@ static void sleep_ms(unsigned ms)
 /* A JSON content block or schema from text, through the call's builder. */
 static kamak_json_mut *json(kamak_call *call, const char *text)
 {
-    return kamak_json_mut_parse(kamak_call_builder(call), kamak_str_from_cstr(text));
+    return kamak_json_mut_parse(kamak_call_builder(call), kamak_str_from_cstr(text), NULL);
 }
 
 static kamak_status add_block(kamak_call *call, const char *block)

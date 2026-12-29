@@ -215,7 +215,7 @@ static void open_endpoint(bool resumable)
         setup();
     }
     g_rng = 0;
-    kamak_http_options o = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options o = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     o.sse_replay_bytes = resumable ? 4096 : 0;
     CHECK(kamak_http_endpoint_create(g_srv, &o, &g_ep) == KAMAK_OK);
     static const char init[] =
@@ -233,7 +233,8 @@ static void open_endpoint(bool resumable)
     req.header_count = sizeof hdrs / sizeof hdrs[0];
     req.body = (kamak_str){init, sizeof init - 1};
     resp r = {0};
-    kamak_http_responder res = {r_start, r_write, r_end, &r};
+    kamak_http_responder res = {(uint32_t)sizeof(kamak_http_responder), r_start, r_write, r_end,
+                                &r};
     kamak_http_exchange *x = NULL;
     CHECK(kamak_http_handle(g_ep, &req, &res, &x) == KAMAK_OK);
     CHECK(r.status == 200 && r.ends == 1 && r.sid[0] != '\0');
@@ -264,7 +265,8 @@ static void run_adapter(const char *p, size_t size, const kamak__http_request_he
     req.header_count = h->header_count;
     req.body = (kamak_str){p + h->head_len, body_len};
     resp r = {0};
-    kamak_http_responder res = {r_start, r_write, r_end, &r};
+    kamak_http_responder res = {(uint32_t)sizeof(kamak_http_responder), r_start, r_write, r_end,
+                                &r};
     kamak_http_exchange *x = NULL;
     kamak_status st = kamak_http_handle(g_ep, &req, &res, &x);
     CHECK(st == KAMAK_OK || st == KAMAK_PENDING);

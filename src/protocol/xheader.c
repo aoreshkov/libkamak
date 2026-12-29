@@ -44,7 +44,7 @@ bool kamak__ascii_ieq(kamak_str a, kamak_str b)
 #define KAMAK__HDR_MAX_DEPTH 32
 
 typedef struct hdr_walk {
-    kamak_arena *arena;
+    kamak__arena *arena;
     kamak__hdr_param params[KAMAK__MAX_HDR_PARAMS];
     size_t count;
     kamak_str path[KAMAK__HDR_MAX_DEPTH];
@@ -127,14 +127,14 @@ static void record_header(hdr_walk *w, const kamak_json *schema, const kamak_jso
         return; /* validation only */
     }
     kamak_str *copy = kamak__arena_alloc_n(w->arena, w->depth, sizeof(kamak_str));
-    kamak_str hcopy = kamak_arena_strdup(w->arena, name);
+    kamak_str hcopy = kamak__arena_strdup(w->arena, name);
     if (copy == NULL || hcopy.ptr == NULL) {
         w->oom = true;
         return;
     }
     for (size_t i = 0; i < w->depth; i++) {
         if (w->copied[i].ptr == NULL) {
-            w->copied[i] = kamak_arena_strdup(w->arena, w->path[i]);
+            w->copied[i] = kamak__arena_strdup(w->arena, w->path[i]);
             if (w->copied[i].ptr == NULL) {
                 w->oom = true;
                 return;
@@ -223,7 +223,7 @@ static void walk_schema(hdr_walk *w, const kamak_json *schema, bool reachable, b
     }
 }
 
-kamak_status kamak__xhdr_collect(const kamak_allocator *alloc, kamak_arena *arena,
+kamak_status kamak__xhdr_collect(const kamak_allocator *alloc, kamak__arena *arena,
                                  const kamak_json *schema, kamak__hdr_param **out, size_t *count,
                                  const char **reason)
 {
@@ -292,17 +292,17 @@ static bool plain_safe(kamak_str v)
     return !sentinel;
 }
 
-kamak_status kamak__xhdr_encode(kamak_arena *arena, kamak_str value, kamak_str *out)
+kamak_status kamak__xhdr_encode(kamak__arena *arena, kamak_str value, kamak_str *out)
 {
     if (plain_safe(value)) {
-        *out = kamak_arena_strdup(arena, value);
+        *out = kamak__arena_strdup(arena, value);
         return out->ptr != NULL ? KAMAK_OK : KAMAK_ERR_NO_MEMORY;
     }
     size_t n = kamak__base64_encoded_len(value.len, KAMAK__B64_STD);
     if (n == SIZE_MAX || n > SIZE_MAX - 16) {
         return KAMAK_ERR_LIMIT_EXCEEDED;
     }
-    char *buf = kamak_arena_alloc(arena, n + 12, 1);
+    char *buf = kamak__arena_alloc(arena, n + 12, 1);
     if (buf == NULL) {
         return KAMAK_ERR_NO_MEMORY;
     }
@@ -350,7 +350,7 @@ bool kamak__xhdr_mirrored(const kamak_json *value)
     return t == KAMAK_JSON_STRING || t == KAMAK_JSON_BOOL || kamak__xhdr_integer(value, &i);
 }
 
-kamak_status kamak__xhdr_render(kamak_arena *arena, const kamak_json *value, kamak_str *out,
+kamak_status kamak__xhdr_render(kamak__arena *arena, const kamak_json *value, kamak_str *out,
                                 bool *present)
 {
     *present = false;
@@ -383,7 +383,7 @@ kamak_status kamak__xhdr_render(kamak_arena *arena, const kamak_json *value, kam
         if (i < 0) {
             num[--at] = '-';
         }
-        *out = kamak_arena_strdup(arena, (kamak_str){num + at, sizeof num - at});
+        *out = kamak__arena_strdup(arena, (kamak_str){num + at, sizeof num - at});
         *present = out->ptr != NULL;
         return *present ? KAMAK_OK : KAMAK_ERR_NO_MEMORY;
     }

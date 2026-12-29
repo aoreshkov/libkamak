@@ -212,7 +212,7 @@ static kamak_status send_msg(kamak_server *srv, kamak_session *s, kamak_conn *co
     in.message = kamak_str_from_cstr(json);
     in.session = s;
     in.conn = conn;
-    kamak_sink sink = {gate_send, gate_done, g};
+    kamak_sink sink = {(uint32_t)sizeof(kamak_sink), gate_send, gate_done, g};
     return kamak_server_dispatch(srv, &in, &sink);
 }
 
@@ -247,6 +247,36 @@ static void end_sink(void *arg)
 
 /* ---- Sessions -------------------------------------------------------------- */
 
+/* A sink whose struct_size is not usable clears the one before it. */
+UTEST(notify, session_sink_struct_size)
+{
+    static const uint32_t sizes[] = {0, (uint32_t)sizeof(kamak_sink) + 8};
+    for (size_t i = 0; i < 2; i++) {
+        kamak_server *srv = server();
+        ASSERT_TRUE(srv != NULL);
+        kamak_session *s = NULL;
+        ASSERT_EQ(KAMAK_OK, kamak_session_create(srv, &s));
+        gate notes;
+        gate replies;
+        gate_init(&notes);
+        gate_init(&replies);
+        kamak_sink sink = {(uint32_t)sizeof(kamak_sink), gate_send, NULL, &notes};
+        kamak_session_set_sink(s, &sink);
+        ASSERT_EQ(KAMAK_OK, send_msg(srv, s, NULL, &replies, INITIALIZE));
+        ASSERT_EQ(KAMAK_OK, send_msg(srv, s, NULL, &replies, INITIALIZED));
+        EXPECT_EQ(KAMAK_OK, kamak_server_notify_list_changed(srv, KAMAK_LIST_TOOLS));
+        EXPECT_EQ((size_t)1, gate_count(&notes));
+        sink.struct_size = sizes[i];
+        kamak_session_set_sink(s, &sink);
+        EXPECT_EQ(KAMAK_OK, kamak_server_notify_list_changed(srv, KAMAK_LIST_TOOLS));
+        EXPECT_EQ((size_t)1, gate_count(&notes));
+        kamak_session_destroy(s);
+        kamak_server_destroy(srv);
+        gate_dispose(&notes);
+        gate_dispose(&replies);
+    }
+}
+
 UTEST(notify, blocked_session_sink)
 {
     static const bool destroy[] = {false, true};
@@ -259,7 +289,7 @@ UTEST(notify, blocked_session_sink)
         gate replies;
         gate_init(&notes);
         gate_init(&replies);
-        kamak_sink sink = {gate_send, NULL, &notes};
+        kamak_sink sink = {(uint32_t)sizeof(kamak_sink), gate_send, NULL, &notes};
         kamak_session_set_sink(s, &sink);
         ASSERT_EQ(KAMAK_OK, send_msg(srv, s, NULL, &replies, INITIALIZE));
         ASSERT_EQ(KAMAK_OK, send_msg(srv, s, NULL, &replies, INITIALIZED));
@@ -351,7 +381,7 @@ UTEST(notify, session_sinks_replaced_during_sends)
     for (int i = 0; i < 2000 || kamak__atomic_load(&sinks[0].calls) < 1000; i++) {
         race_sink *cur = &sinks[i % 2];
         kamak__atomic_store(&cur->live, 1);
-        kamak_sink sink = {race_send, NULL, cur};
+        kamak_sink sink = {(uint32_t)sizeof(kamak_sink), race_send, NULL, cur};
         kamak_session_set_sink(s, &sink);
         kamak__atomic_store(&sinks[1 - i % 2].live, 0); /* replaced: not called again */
     }
@@ -659,7 +689,7 @@ static void cancel_thread(void *arg)
         in.message = kamak_str_from_cstr(msg);
         in.conn = x->conn;
         in.session = x->s;
-        kamak_sink sink = {null_send, NULL, NULL};
+        kamak_sink sink = {(uint32_t)sizeof(kamak_sink), null_send, NULL, NULL};
         if (kamak_server_dispatch(x->srv, &in, &sink) != KAMAK_OK) {
             abort();
         }
@@ -705,14 +735,14 @@ UTEST(notify, overlapping_cancellations)
         kamak_inbound in = KAMAK_INBOUND_INIT;
         in.conn = conn;
         in.session = s;
-        kamak_sink quiet = {null_send, NULL, NULL};
+        kamak_sink quiet = {(uint32_t)sizeof(kamak_sink), null_send, NULL, NULL};
         in.message =
             KAMAK_STR("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{"
                       "\"protocolVersion\":\"2025-11-25\",\"capabilities\":{"
                       "\"elicitation\":{}},\"clientInfo\":{\"name\":\"c\",\"version\":\"1\"}"
                       "}}");
         ASSERT_EQ(KAMAK_OK, kamak_server_dispatch(srv, &in, &quiet));
-        kamak_sink sink = {null_send, count_done, &done};
+        kamak_sink sink = {(uint32_t)sizeof(kamak_sink), null_send, count_done, &done};
         for (int i = 0; i < 4; i++) {
             char msg[128];
             (void)snprintf(msg, sizeof msg,

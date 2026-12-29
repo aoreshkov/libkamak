@@ -24,7 +24,7 @@ static void sub_unref(kamak__sub *s)
     const kamak_allocator *alloc = s->srv->alloc;
     kamak_conn *conn = s->conn;
     kamak_json_doc_free(s->doc);
-    kamak_arena_destroy(s->arena);
+    kamak__arena_destroy(s->arena);
     kamak__free(alloc, s);
     kamak__conn_unref(conn);
 }
@@ -216,7 +216,7 @@ static kamak_status parse_filter(kamak__sub *s, const kamak_json *filter, const 
             }
         }
         if (ok && srv->opts.resource_updates && n != 0) {
-            s->uris = kamak_arena_alloc(s->arena, n * sizeof(kamak_str), 0);
+            s->uris = kamak__arena_alloc(s->arena, n * sizeof(kamak_str), 0);
             if (s->uris == NULL) {
                 return KAMAK_ERR_NO_MEMORY;
             }
@@ -229,7 +229,7 @@ static kamak_status parse_filter(kamak__sub *s, const kamak_json *filter, const 
                 if (!kamak__subscribe_allowed(srv, text, in)) {
                     continue; /* not honored, so not acknowledged */
                 }
-                s->uris[s->uri_count] = kamak_arena_strdup(s->arena, text);
+                s->uris[s->uri_count] = kamak__arena_strdup(s->arena, text);
                 if (s->uris[s->uri_count].ptr == NULL) {
                     return KAMAK_ERR_NO_MEMORY;
                 }
@@ -255,7 +255,7 @@ static kamak_status parse_filter(kamak__sub *s, const kamak_json *filter, const 
         }
         if (ok) {
             if (n != 0) {
-                s->tasks = kamak_arena_alloc(s->arena, n * sizeof *s->tasks, 0);
+                s->tasks = kamak__arena_alloc(s->arena, n * sizeof *s->tasks, 0);
                 if (s->tasks == NULL) {
                     return KAMAK_ERR_NO_MEMORY;
                 }
@@ -336,7 +336,7 @@ kamak_status kamak__sub_open(kamak_server *srv, const kamak_sink *sink, kamak_js
     kamak__atomic_store(&s->refs, 1);
     kamak__atomic_store(&s->busy, 2); /* open, and sending the acknowledgement */
     kamak_json_builder *b = NULL;
-    kamak_status st = kamak_arena_create(srv->alloc, 512, 0, &s->arena);
+    kamak_status st = kamak__arena_create(srv->alloc, 512, 0, &s->arena);
     if (st == KAMAK_OK) {
         st = kamak_json_builder_create(srv->alloc, &b);
     }
@@ -383,7 +383,7 @@ kamak_status kamak__sub_open(kamak_server *srv, const kamak_sink *sink, kamak_js
     }
     if (st != KAMAK_OK) {
         kamak_free(srv->alloc, text);
-        kamak_arena_destroy(s->arena);
+        kamak__arena_destroy(s->arena);
         kamak__free(srv->alloc, s);
         return st; /* KAMAK_ERR_PARSE: invalid filter; the caller answers */
     }

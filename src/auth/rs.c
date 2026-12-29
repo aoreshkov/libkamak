@@ -17,7 +17,7 @@
 
 struct kamak__auth_rs {
     const kamak_allocator *alloc;
-    kamak_arena *arena;
+    kamak__arena *arena;
     kamak_str resource;
     kamak_str *required;
     size_t required_n;
@@ -194,7 +194,7 @@ static bool list_ok(const kamak_str *in, size_t n)
     return in != NULL || n == 0;
 }
 
-static kamak_status copy_strs(kamak_arena *a, const kamak_str *in, size_t n, bool scopes,
+static kamak_status copy_strs(kamak__arena *a, const kamak_str *in, size_t n, bool scopes,
                               kamak_str **out)
 {
     *out = NULL;
@@ -210,7 +210,7 @@ static kamak_status copy_strs(kamak_arena *a, const kamak_str *in, size_t n, boo
         if (scopes ? !valid_scope(in[i]) : !server_url(in[i], &p)) {
             return KAMAK_ERR_INVALID_ARGUMENT;
         }
-        (*out)[i] = kamak_arena_strdup(a, in[i]);
+        (*out)[i] = kamak__arena_strdup(a, in[i]);
         if ((*out)[i].ptr == NULL) {
             return KAMAK_ERR_NO_MEMORY;
         }
@@ -268,7 +268,7 @@ static kamak_status build_metadata(kamak__auth_rs *rs, const kamak_auth_resource
     if (st != KAMAK_OK) {
         return st == KAMAK_ERR_NO_MEMORY ? st : KAMAK_ERR_INVALID_ARGUMENT;
     }
-    rs->metadata = kamak_arena_strdup(rs->arena, (kamak_str){text, len});
+    rs->metadata = kamak__arena_strdup(rs->arena, (kamak_str){text, len});
     kamak_free(rs->alloc, text);
     return rs->metadata.ptr != NULL ? KAMAK_OK : KAMAK_ERR_NO_MEMORY;
 }
@@ -286,7 +286,7 @@ static kamak_status derive_metadata_url(kamak__auth_rs *rs, const url_parts *res
     }
     size_t wk = sizeof KAMAK__AUTH_WELL_KNOWN - 1;
     size_t head = res->scheme.len + 3 + res->authority.len;
-    char *p = kamak_arena_alloc(rs->arena, head + wk + path.len + 1, 1);
+    char *p = kamak__arena_alloc(rs->arena, head + wk + path.len + 1, 1);
     if (p == NULL) {
         return KAMAK_ERR_NO_MEMORY;
     }
@@ -331,9 +331,9 @@ kamak_status kamak__auth_rs_create(const kamak_allocator *alloc,
     rs->ctx = o.user;
     kamak_str *servers = NULL;
     kamak_str *supported = NULL;
-    kamak_status st = kamak_arena_create(alloc, 0, 0, &rs->arena);
+    kamak_status st = kamak__arena_create(alloc, 0, 0, &rs->arena);
     if (st == KAMAK_OK) {
-        rs->resource = kamak_arena_strdup(rs->arena, o.resource);
+        rs->resource = kamak__arena_strdup(rs->arena, o.resource);
         st = rs->resource.ptr != NULL ? KAMAK_OK : KAMAK_ERR_NO_MEMORY;
     }
     if (st == KAMAK_OK) {
@@ -355,7 +355,7 @@ kamak_status kamak__auth_rs_create(const kamak_allocator *alloc,
                 st = KAMAK_ERR_INVALID_ARGUMENT;
                 break;
             }
-            rs->audiences[i] = kamak_arena_strdup(rs->arena, o.audiences[i]);
+            rs->audiences[i] = kamak__arena_strdup(rs->arena, o.audiences[i]);
             st = rs->audiences[i].ptr != NULL ? KAMAK_OK : KAMAK_ERR_NO_MEMORY;
         }
         rs->audience_n = o.audience_count;
@@ -367,7 +367,7 @@ kamak_status kamak__auth_rs_create(const kamak_allocator *alloc,
         if (o.metadata_url.len == 0) {
             st = derive_metadata_url(rs, &res);
         } else {
-            rs->metadata_url = kamak_arena_strdup(rs->arena, o.metadata_url);
+            rs->metadata_url = kamak__arena_strdup(rs->arena, o.metadata_url);
             st = rs->metadata_url.ptr != NULL ? KAMAK_OK : KAMAK_ERR_NO_MEMORY;
             if (st == KAMAK_OK && parse_url(rs->metadata_url, &meta)) {
                 rs->metadata_path = meta.path.len != 0 ? meta.path : KAMAK_STR("/");
@@ -392,7 +392,7 @@ void kamak__auth_rs_destroy(kamak__auth_rs *rs)
     if (rs == NULL) {
         return;
     }
-    kamak_arena_destroy(rs->arena);
+    kamak__arena_destroy(rs->arena);
     kamak__free(rs->alloc, rs);
 }
 

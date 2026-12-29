@@ -56,7 +56,7 @@ static char *read_file(const char *path, size_t *len)
 static kamak_json_doc *parse(const char *text)
 {
     kamak_json_doc *doc = NULL;
-    kamak_json_error err;
+    kamak_json_error err = KAMAK_JSON_ERROR_INIT;
     if (kamak_json_parse(text, strlen(text), NULL, NULL, &doc, &err) != KAMAK_OK) {
         printf("bad test JSON (%s): %s\n", err.message, text);
         return NULL;
@@ -94,7 +94,7 @@ static kamak_schema *compile_opts(const char *schema, const kamak_schema_options
         return NULL;
     }
     kamak_schema *s = NULL;
-    kamak_json_error err;
+    kamak_json_error err = KAMAK_JSON_ERROR_INIT;
     kamak_status st = kamak_schema_compile(kamak_json_doc_root(doc), o, NULL, &s, &err);
     kamak_json_doc_free(doc);
     if (st != KAMAK_OK) {
@@ -168,8 +168,7 @@ static bool refused_opts(const char *schema, const kamak_schema_options *o, kama
         return false;
     }
     kamak_schema *s = (kamak_schema *)1;
-    kamak_json_error err;
-    memset(&err, 0, sizeof err);
+    kamak_json_error err = KAMAK_JSON_ERROR_INIT;
     kamak_status got = kamak_schema_compile(kamak_json_doc_root(doc), o, NULL, &s, &err);
     kamak_json_doc_free(doc);
     if (got == KAMAK_OK) {
@@ -332,7 +331,7 @@ static void run_case(const char *file, const kamak_json *tc, suite_stats *st)
     o.assert_formats = has_tag(tc, "format-assertion");
     const kamak_json *schema = kamak_json_obj_get(tc, KAMAK_STR("schema"));
     kamak_schema *s = NULL;
-    kamak_json_error err;
+    kamak_json_error err = KAMAK_JSON_ERROR_INIT;
     kamak_status cs = kamak_schema_compile(schema, &o, NULL, &s, &err);
     if (cs == KAMAK_ERR_UNSUPPORTED && strncmp(err.message, "unknown keyword", 15) == 0) {
         /* 2020-12 ignores unknown keywords: what KAMAK_SCHEMA_UNKNOWN_IGNORE is for. */
@@ -395,7 +394,7 @@ UTEST(schema, official_test_suite)
         char *text = read_file(path, &len);
         ASSERT_TRUE_MSG(text != NULL, path);
         kamak_json_doc *doc = NULL;
-        kamak_json_error err;
+        kamak_json_error err = KAMAK_JSON_ERROR_INIT;
         ASSERT_EQ(KAMAK_OK, kamak_json_parse(text, len, &lim, NULL, &doc, &err));
         free(text);
         kamak_json_iter it;
@@ -985,8 +984,9 @@ UTEST(schema, refuses_bad_schemas)
               "aaaaaaaaaaaaaaaa\":{\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
               "bbbbbbbbbbbbb\":1}}}");
     ASSERT_TRUE(doc != NULL);
-    kamak_json_error err;
+    kamak_json_error err = KAMAK_JSON_ERROR_INIT;
     memset(&err, 'x', sizeof err);
+    err.struct_size = (uint32_t)sizeof err;
     s = (kamak_schema *)1;
     EXPECT_EQ(KAMAK_ERR_UNSUPPORTED,
               kamak_schema_compile(kamak_json_doc_root(doc), NULL, NULL, &s, &err));
@@ -1200,7 +1200,7 @@ UTEST(schema, allocation_failures)
         test_alloc ta;
         test_alloc_init(&ta, fail_at);
         kamak_schema *s = NULL;
-        kamak_json_error err;
+        kamak_json_error err = KAMAK_JSON_ERROR_INIT;
         kamak_status st = kamak_schema_compile(kamak_json_doc_root(sdoc), NULL, &ta.base, &s, &err);
         if (st == KAMAK_OK) {
             compiled_once = true;
@@ -1264,7 +1264,7 @@ static kamak_schema *compile_def(const kamak_json *spec, const char *def)
     kamak_schema *s = NULL;
     kamak_schema_options o = KAMAK_SCHEMA_OPTIONS_INIT;
     o.assert_formats = true;
-    kamak_json_error err;
+    kamak_json_error err = KAMAK_JSON_ERROR_INIT;
     if (st == KAMAK_OK &&
         kamak_schema_compile(kamak_json_doc_root(doc), &o, NULL, &s, &err) != KAMAK_OK) {
         printf("%s: %s\n", def, err.message);
@@ -1299,7 +1299,7 @@ UTEST(schema, agrees_on_the_mcp_schemas)
         kamak_schema *s = NULL;
         kamak_schema_options o = KAMAK_SCHEMA_OPTIONS_INIT;
         o.assert_formats = true;
-        kamak_json_error err;
+        kamak_json_error err = KAMAK_JSON_ERROR_INIT;
         EXPECT_EQ_MSG(KAMAK_OK, kamak_schema_compile(kamak_json_doc_root(doc), &o, NULL, &s, &err),
                       err.message);
         kamak_schema_free(s);
@@ -1624,7 +1624,7 @@ static kamak_status compile_status(const char *schema, kamak_json_error *err)
 
 UTEST(schema, large_schemas)
 {
-    kamak_json_error err;
+    kamak_json_error err = KAMAK_JSON_ERROR_INIT;
     char *many =
         repeated("{\"$ref\":\"#a9999\",\"$defs\":{", "\"d#\":{\"$anchor\":\"a#\"}", 10000, "}}");
     ASSERT_TRUE(many != NULL);
@@ -1639,7 +1639,7 @@ UTEST(schema, large_schemas)
 
 UTEST(schema, compile_errors_keep_the_place)
 {
-    kamak_json_error err;
+    kamak_json_error err = KAMAK_JSON_ERROR_INIT;
     EXPECT_EQ(KAMAK_ERR_UNSUPPORTED,
               compile_status(
                   "{\"properties\":{\"address\":{\"$ref\":\"https://example.com/schemas/a/very/"
@@ -1756,7 +1756,7 @@ UTEST(schema, reports_below_long_names_count_as_steps)
 
 UTEST(schema, resolving_refs_is_bounded)
 {
-    kamak_json_error err;
+    kamak_json_error err = KAMAK_JSON_ERROR_INIT;
     char *refs = repeated("{\"allOf\":[", "{\"$ref\":\"\\u0023/x-a/m99999\"}", 2000, "],\"x-a\":{");
     ASSERT_TRUE(refs != NULL);
     char *schema = repeated(refs, "\"m#\":true", 100000, "}}");
@@ -1783,7 +1783,7 @@ static void anchor_time(int *utest_result, size_t n, int64_t *took)
     char *head = with_long_name("{\"$defs\":{\"t\":{\"$anchor\":\"a\"},\"", n, "\":{\"allOf\":[");
     char *schema = head != NULL ? repeated(head, "{\"$ref\":\"\\u0023a\"}", 10000, "]}}}") : NULL;
     ASSERT_TRUE(schema != NULL);
-    kamak_json_error err;
+    kamak_json_error err = KAMAK_JSON_ERROR_INIT;
     int64_t start = utest_ns();
     EXPECT_EQ(KAMAK_OK, compile_status(schema, &err));
     *took = utest_ns() - start;
@@ -1801,7 +1801,7 @@ UTEST(schema, places_below_long_names_are_not_scanned_whole)
     EXPECT_LT(big, small * 10 + (int64_t)200000000);
 
     /* A cut place ends between characters, and nothing follows the cut. */
-    kamak_json_error err;
+    kamak_json_error err = KAMAK_JSON_ERROR_INIT;
     char *schema = repeated("{\"$defs\":{\"", "\xe2\x82\xac", 300, "~\":{\"$ref\":\"#none\"}}}");
     ASSERT_TRUE(schema != NULL);
     char *to = schema; /* repeated() puts commas */

@@ -161,6 +161,8 @@ void kamak_session_set_sink(kamak_session *s, const kamak_sink *sink)
     if (s == NULL) {
         return;
     }
+    kamak_sink to = KAMAK_SINK_INIT;
+    bool set = kamak__sink_resolve(sink, &to) == KAMAK_OK;
     kamak__spin_lock(&s->lock);
     unsigned old = s->notify_at;
     while (kamak__atomic_load(&s->notify_users[1 - old]) != 0) {
@@ -170,8 +172,7 @@ void kamak_session_set_sink(kamak_session *s, const kamak_sink *sink)
         kamak__spin_lock(&s->lock);
         old = s->notify_at;
     }
-    bool set = sink != NULL && sink->send != NULL && !s->closed;
-    s->notify[1 - old] = set ? *sink : (kamak_sink){NULL, NULL, NULL};
+    s->notify[1 - old] = set && !s->closed ? to : (kamak_sink)KAMAK_SINK_INIT;
     s->notify_at = 1 - old;
     kamak__spin_unlock(&s->lock);
     while (kamak__atomic_load(&s->notify_users[old]) != 0) {

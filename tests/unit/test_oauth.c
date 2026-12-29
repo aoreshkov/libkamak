@@ -933,7 +933,7 @@ UTEST(oauth, authorizes_refreshes_and_steps_up_over_loopback)
     a.scopes_supported_count = 1;
     a.verify = verify;
     a.operation_scopes = op_scopes;
-    kamak_http_options ho = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options ho = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     ho.auth = &a;
     /* Another process may take the free port before it is bound again: try some more. */
     for (int i = 0; i < 10 && hs == NULL; i++) {

@@ -102,7 +102,7 @@ static void resp_init(kamak__http_resp *r, got *g, bool sse, size_t max_event, s
 {
     memset(g, 0, sizeof *g);
     g->r = r;
-    kamak_http_callbacks cb = KAMAK_HTTP_CALLBACKS_INIT;
+    kamak_http_transfer_callbacks cb = KAMAK_HTTP_TRANSFER_CALLBACKS_INIT;
     cb.on_response = g_on_response;
     cb.on_data = g_on_data;
     cb.on_event = g_on_event;
@@ -317,7 +317,7 @@ UTEST(http_response, out_of_memory_sweep)
         got g;
         memset(&g, 0, sizeof g);
         kamak__http_resp r;
-        kamak_http_callbacks cb = KAMAK_HTTP_CALLBACKS_INIT;
+        kamak_http_transfer_callbacks cb = KAMAK_HTTP_TRANSFER_CALLBACKS_INIT;
         cb.on_response = g_on_response;
         cb.on_event = g_on_event;
         cb.user = &g;
@@ -770,7 +770,7 @@ static void srv_stop(srv *s)
 /* ---- What a transfer reported ---------------------------------------------------------- */
 
 typedef struct rec {
-    kamak_http_callbacks cb;
+    kamak_http_transfer_callbacks cb;
     kamak_http_transfer *t;
     int responses;
     int status;
@@ -871,7 +871,7 @@ static void r_done(void *user, kamak_status st, int http)
 static void rec_init(rec *r)
 {
     memset(r, 0, sizeof *r);
-    r->cb = (kamak_http_callbacks)KAMAK_HTTP_CALLBACKS_INIT;
+    r->cb = (kamak_http_transfer_callbacks)KAMAK_HTTP_TRANSFER_CALLBACKS_INIT;
     r->cb.on_response = r_response;
     r->cb.on_data = r_data;
     r->cb.on_event = r_event;
@@ -1506,7 +1506,7 @@ UTEST(http_agent, options_and_arguments)
     o.body = (kamak_str){NULL, 0};
     o.callbacks = NULL;
     EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_http_transfer_start(a, &o, NULL));
-    kamak_http_callbacks cb = r.cb;
+    kamak_http_transfer_callbacks cb = r.cb;
     cb.struct_size = 2;
     o.callbacks = &cb;
     EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_http_transfer_start(a, &o, NULL));
@@ -1523,7 +1523,7 @@ UTEST(http_agent, options_and_arguments)
     /* A callbacks struct from an older caller: only on_response and on_data. */
     rec old;
     rec_init(&old);
-    old.cb.struct_size = (uint32_t)offsetof(kamak_http_callbacks, on_event);
+    old.cb.struct_size = (uint32_t)offsetof(kamak_http_transfer_callbacks, on_event);
     o.callbacks = &old.cb;
     o.url = "http://127.0.0.1:1/"; /* refused: on_done is not known, so nothing is reported */
     o.total_timeout_ms = 2000;

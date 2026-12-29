@@ -15,7 +15,7 @@ typedef struct arena_block {
     unsigned char data[];
 } arena_block;
 
-struct kamak_arena {
+struct kamak__arena {
     const kamak_allocator *alloc;
     arena_block *head;
     size_t block_size;
@@ -31,7 +31,7 @@ static size_t arena_padding(const arena_block *b, size_t used, size_t align)
     return (size_t)(0u - (uintptr_t)(b->data + used)) & (align - 1);
 }
 
-static arena_block *arena_new_block(kamak_arena *a, size_t min_payload)
+static arena_block *arena_new_block(kamak__arena *a, size_t min_payload)
 {
     size_t payload = a->block_size > min_payload ? a->block_size : min_payload;
     if (a->max_bytes != 0) {
@@ -65,15 +65,15 @@ static arena_block *arena_new_block(kamak_arena *a, size_t min_payload)
     return b;
 }
 
-kamak_status kamak_arena_create(const kamak_allocator *alloc, size_t block_size, size_t max_bytes,
-                                kamak_arena **out)
+kamak_status kamak__arena_create(const kamak_allocator *alloc, size_t block_size, size_t max_bytes,
+                                 kamak__arena **out)
 {
     if (out == NULL) {
         return KAMAK_ERR_INVALID_ARGUMENT;
     }
     *out = NULL;
     alloc = kamak__alloc_or_default(alloc);
-    kamak_arena *a = kamak__malloc(alloc, sizeof *a);
+    kamak__arena *a = kamak__malloc(alloc, sizeof *a);
     if (a == NULL) {
         return KAMAK_ERR_NO_MEMORY;
     }
@@ -86,7 +86,7 @@ kamak_status kamak_arena_create(const kamak_allocator *alloc, size_t block_size,
     return KAMAK_OK;
 }
 
-static void arena_free_blocks(kamak_arena *a, arena_block *stop)
+static void arena_free_blocks(kamak__arena *a, arena_block *stop)
 {
     arena_block *b = a->head;
     while (b != stop) {
@@ -98,7 +98,7 @@ static void arena_free_blocks(kamak_arena *a, arena_block *stop)
     a->head = stop;
 }
 
-void kamak_arena_destroy(kamak_arena *arena)
+void kamak__arena_destroy(kamak__arena *arena)
 {
     if (arena == NULL) {
         return;
@@ -107,7 +107,7 @@ void kamak_arena_destroy(kamak_arena *arena)
     kamak__free(arena->alloc, arena);
 }
 
-void *kamak_arena_alloc(kamak_arena *arena, size_t size, size_t align)
+void *kamak__arena_alloc(kamak__arena *arena, size_t size, size_t align)
 {
     if (arena == NULL || size == 0) {
         return NULL;
@@ -144,7 +144,7 @@ void *kamak_arena_alloc(kamak_arena *arena, size_t size, size_t align)
     return b->data + pad;
 }
 
-kamak_str kamak_arena_strdup(kamak_arena *arena, kamak_str s)
+kamak_str kamak__arena_strdup(kamak__arena *arena, kamak_str s)
 {
     kamak_str r = {NULL, 0};
     size_t n;
@@ -154,7 +154,7 @@ kamak_str kamak_arena_strdup(kamak_arena *arena, kamak_str s)
     if (kamak__add_overflow(s.len, 1, &n)) {
         return r;
     }
-    char *p = kamak_arena_alloc(arena, n, 1);
+    char *p = kamak__arena_alloc(arena, n, 1);
     if (p == NULL) {
         return r;
     }
@@ -167,7 +167,7 @@ kamak_str kamak_arena_strdup(kamak_arena *arena, kamak_str s)
     return r;
 }
 
-void kamak_arena_reset(kamak_arena *arena)
+void kamak__arena_reset(kamak__arena *arena)
 {
     if (arena == NULL || arena->head == NULL) {
         return;
@@ -181,7 +181,7 @@ void kamak_arena_reset(kamak_arena *arena)
     oldest->used = 0;
 }
 
-size_t kamak_arena_footprint(const kamak_arena *arena)
+size_t kamak__arena_footprint(const kamak__arena *arena)
 {
     return arena != NULL ? arena->footprint : 0;
 }

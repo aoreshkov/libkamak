@@ -26,7 +26,7 @@ typedef struct kamak__http_field {
 
 typedef struct kamak__http_resp {
     const kamak_allocator *alloc;
-    kamak_http_callbacks cb;
+    kamak_http_transfer_callbacks cb;
     bool want_sse; /* read a text/event-stream body as events */
     size_t max_body;
     kamak__buf bytes; /* names and values of the header block being read */
@@ -47,8 +47,8 @@ typedef struct kamak__http_resp {
  * 16 MiB; @p max_body 0: 64 MiB.
  */
 KAMAK__HIDDEN void kamak__http_resp_init(kamak__http_resp *r, const kamak_allocator *alloc,
-                                         const kamak_http_callbacks *cb, bool sse, size_t max_event,
-                                         size_t max_body);
+                                         const kamak_http_transfer_callbacks *cb, bool sse,
+                                         size_t max_event, size_t max_body);
 KAMAK__HIDDEN void kamak__http_resp_dispose(kamak__http_resp *r);
 
 /*

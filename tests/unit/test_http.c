@@ -253,7 +253,7 @@ static void rb_mcp(req_builder *b, const char *body, const char *method, const c
 
 static int handle(kamak_http_endpoint *ep, req_builder *b, resp *r)
 {
-    kamak_http_responder res = {r_start, r_write, r_end, r};
+    kamak_http_responder res = {(uint32_t)sizeof(kamak_http_responder), r_start, r_write, r_end, r};
     kamak_http_exchange *x = NULL;
     kamak_status st = kamak_http_handle(ep, &b->req, &res, &x);
     if (st == KAMAK_PENDING) {
@@ -290,7 +290,8 @@ UTEST(http_adapter, reads_only_the_callers_struct_size)
     ASSERT_TRUE(req != NULL);
     resp r;
     resp_init(&r);
-    kamak_http_responder res = {r_start, r_write, r_end, &r};
+    kamak_http_responder res = {(uint32_t)sizeof(kamak_http_responder), r_start, r_write, r_end,
+                                &r};
     kamak_http_exchange *x = NULL;
     kamak_status st = kamak_http_handle(ep, req, &res, &x);
     EXPECT_TRUE(st == KAMAK_OK || st == KAMAK_PENDING);
@@ -307,7 +308,7 @@ UTEST(http_adapter, reads_only_the_callers_struct_size)
     EXPECT_EQ(KAMAK_ERR_UNSUPPORTED, kamak_http_endpoint_metadata(ep, &b.req, &res));
     EXPECT_EQ(0, r.status);
     kamak_http_endpoint_destroy(ep);
-    kamak_http_options o = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options o = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     o.struct_size = (uint32_t)(sizeof o + 8);
     EXPECT_EQ(KAMAK_ERR_UNSUPPORTED, kamak_http_endpoint_create(srv, &o, &ep));
     kamak_auth_resource_options a = KAMAK_AUTH_RESOURCE_OPTIONS_INIT;
@@ -371,7 +372,7 @@ UTEST(http_adapter, transport_rules)
     EXPECT_EQ(200, handle(ep, &b, &r));
 
     kamak_http_endpoint_destroy(ep);
-    kamak_http_options o = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options o = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     o.max_body_bytes = 16;
     static const kamak_str hosts[] = {KAMAK_STR_INIT("mcp.example.com")};
     o.allowed_hosts = hosts;
@@ -443,7 +444,7 @@ UTEST(http_adapter, hosts_and_origins)
     static const kamak_str hosts[] = {KAMAK_STR_INIT("a.example"), KAMAK_STR_INIT("b.example:81")};
     static const kamak_str origins[] = {KAMAK_STR_INIT("https://app.example"),
                                         KAMAK_STR_INIT("https://two.example:8443")};
-    kamak_http_options o = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options o = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     o.allowed_hosts = hosts;
     o.allowed_host_count = 2;
     o.allowed_origins = origins;
@@ -516,7 +517,8 @@ UTEST(http_adapter, methods_and_media_types)
     }
 
     /* Requests that cannot be handled at all: nothing is sent. */
-    kamak_http_responder res = {r_start, r_write, r_end, &r};
+    kamak_http_responder res = {(uint32_t)sizeof(kamak_http_responder), r_start, r_write, r_end,
+                                &r};
     kamak_http_exchange *x = NULL;
     resp_init(&r);
     rb_init(&b, "POST", "");
@@ -525,9 +527,17 @@ UTEST(http_adapter, methods_and_media_types)
     rb_init(&b, "POST", "");
     b.req.principal = (kamak_str){NULL, 1};
     EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_http_handle(ep, &b.req, &res, &x));
-    res.end = NULL;
     rb_init(&b, "POST", "");
+    res.struct_size = 0;
     EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_http_handle(ep, &b.req, &res, &x));
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_http_endpoint_metadata(ep, &b.req, &res));
+    res.struct_size = (uint32_t)sizeof res + 8; /* from a newer libkamak */
+    EXPECT_EQ(KAMAK_ERR_UNSUPPORTED, kamak_http_handle(ep, &b.req, &res, &x));
+    EXPECT_EQ(KAMAK_ERR_UNSUPPORTED, kamak_http_endpoint_metadata(ep, &b.req, &res));
+    res.struct_size = (uint32_t)sizeof res;
+    res.end = NULL;
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_http_handle(ep, &b.req, &res, &x));
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_http_handle(ep, &b.req, NULL, &x));
     EXPECT_EQ(0, r.status);
     EXPECT_EQ(0, r.ended);
     kamak_http_endpoint_destroy(ep);
@@ -794,7 +804,8 @@ UTEST(http_adapter, legacy_sessions)
     rb_hdr(&b, "MCP-Protocol-Version", "2025-11-25");
     resp stream;
     resp_init(&stream);
-    kamak_http_responder res = {r_start, r_write, r_end, &stream};
+    kamak_http_responder res = {(uint32_t)sizeof(kamak_http_responder), r_start, r_write, r_end,
+                                &stream};
     kamak_http_exchange *gx = NULL;
     ASSERT_EQ(KAMAK_PENDING, kamak_http_handle(ep, &b.req, &res, &gx));
     EXPECT_EQ(200, stream.status);
@@ -825,7 +836,7 @@ UTEST(http_adapter, legacy_sessions)
     kamak_http_endpoint_destroy(ep);
 
     /* Full: the least recently used idle session makes room; idle ones expire. */
-    kamak_http_options o = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options o = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     o.max_sessions = 2;
     o.session_idle_timeout_ms = 30;
     ASSERT_EQ(KAMAK_OK, kamak_http_endpoint_create(srv, &o, &ep));
@@ -967,7 +978,8 @@ static void race_get(void *arg)
     rb_session(&b, "GET", c->sid, NULL, NULL);
     resp r;
     resp_init(&r);
-    kamak_http_responder res = {r_start, r_write, r_end, &r};
+    kamak_http_responder res = {(uint32_t)sizeof(kamak_http_responder), r_start, r_write, r_end,
+                                &r};
     kamak_http_exchange *x = NULL;
     race_wait(c);
     if (kamak_http_handle(c->ep, &b.req, &res, &x) == KAMAK_PENDING) {
@@ -998,7 +1010,7 @@ UTEST(http_adapter, get_racing_delete_leaves_no_stale_stream)
     race_ctx c;
     memset(&c, 0, sizeof c);
     /* Without stream resumption, then with it: a left stream then waits for a resume. */
-    kamak_http_options o = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options o = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     for (int pass = 0; pass < 2; pass++) {
         o.sse_replay_bytes = pass == 0 ? 0 : 65536;
         ASSERT_EQ(KAMAK_OK, kamak_http_endpoint_create(srv, &o, &c.ep));
@@ -1042,7 +1054,8 @@ UTEST(http_adapter, disconnect_cancels_and_streams_keep_alive)
     req_builder b;
     resp r;
     resp_init(&r);
-    kamak_http_responder res = {r_start, r_write, r_end, &r};
+    kamak_http_responder res = {(uint32_t)sizeof(kamak_http_responder), r_start, r_write, r_end,
+                                &r};
 
     /* A deferred call; the client goes away before it completes. */
     rb_mcp(&b, TOOL_CALL("1", "defer"), "tools/call", "defer");
@@ -1083,7 +1096,7 @@ UTEST(http_adapter, disconnect_cancels_and_streams_keep_alive)
 
 static kamak_http_endpoint *replay_endpoint(kamak_server *srv, size_t bytes, uint32_t timeout_ms)
 {
-    kamak_http_options o = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options o = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     o.sse_replay_bytes = bytes;
     o.sse_replay_timeout_ms = timeout_ms;
     kamak_http_endpoint *ep = NULL;
@@ -1096,7 +1109,7 @@ static kamak_http_exchange *start_deferred(kamak_http_endpoint *ep, const char *
     req_builder b;
     rb_legacy(&b, LEGACY_CALL("7", "defer"), sid);
     resp_init(r);
-    kamak_http_responder res = {r_start, r_write, r_end, r};
+    kamak_http_responder res = {(uint32_t)sizeof(kamak_http_responder), r_start, r_write, r_end, r};
     kamak_http_exchange *x = NULL;
     kamak__mutex_lock(&g_def.mu);
     g_def.call = NULL;
@@ -1119,7 +1132,7 @@ static int resume(kamak_http_endpoint *ep, const char *sid, const char *last_id,
     rb_session(&b, "GET", sid, "2025-11-25", NULL);
     rb_hdr(&b, "Last-Event-ID", last_id);
     resp_init(r);
-    kamak_http_responder res = {r_start, r_write, r_end, r};
+    kamak_http_responder res = {(uint32_t)sizeof(kamak_http_responder), r_start, r_write, r_end, r};
     *out = NULL;
     kamak_status st = kamak_http_handle(ep, &b.req, &res, out);
     return st == KAMAK_OK || st == KAMAK_PENDING ? r->status : -1;
@@ -1496,7 +1509,8 @@ UTEST(http_adapter, a_silent_deferred_call_is_resumable)
     req_builder b;
     rb_legacy(&b, LEGACY_CALL("8", "defer"), sid);
     resp_init(&r);
-    kamak_http_responder gone = {r_start_gone, r_write, r_end, &r};
+    kamak_http_responder gone = {(uint32_t)sizeof(kamak_http_responder), r_start_gone, r_write,
+                                 r_end, &r};
     ASSERT_EQ(KAMAK_PENDING, kamak_http_handle(ep, &b.req, &gone, &x));
     kamak_http_exchange_close(x);
     EXPECT_TRUE(kamak_call_is_cancelled(g_def.call));
@@ -1517,7 +1531,8 @@ UTEST(http_adapter, a_silent_deferred_call_is_resumable)
     rb_hdr(&b, "Mcp-Session-Id", sid);
     rb_hdr(&b, "MCP-Protocol-Version", "2025-03-26");
     resp_init(&r);
-    kamak_http_responder res = {r_start, r_write, r_end, &r};
+    kamak_http_responder res = {(uint32_t)sizeof(kamak_http_responder), r_start, r_write, r_end,
+                                &r};
     ASSERT_EQ(KAMAK_PENDING, kamak_http_handle(ep, &b.req, &res, &x));
     EXPECT_EQ(0, r.status);
     kamak_http_exchange_close(x);
@@ -1551,7 +1566,8 @@ UTEST(http_adapter, a_resumed_stream_always_ends)
     rb_session(&b, "GET", sid, "2025-11-25", NULL);
     rb_hdr(&b, "Last-Event-ID", last);
     resp_init(&g);
-    kamak_http_responder gone = {r_start_gone, r_write, r_end, &g};
+    kamak_http_responder gone = {(uint32_t)sizeof(kamak_http_responder), r_start_gone, r_write,
+                                 r_end, &g};
     kamak_http_exchange *y = NULL;
     EXPECT_EQ(KAMAK_OK, kamak_http_handle(ep, &b.req, &gone, &y));
     EXPECT_TRUE(y == NULL);
@@ -1599,7 +1615,8 @@ UTEST(http_adapter, a_failed_write_ends_the_response_once)
     resp r;
     rb_legacy(&b, LEGACY_CALL("7", "defer"), sid);
     resp_init(&r);
-    kamak_http_responder res = {r_start, r_write_maybe, r_end, &r};
+    kamak_http_responder res = {(uint32_t)sizeof(kamak_http_responder), r_start, r_write_maybe,
+                                r_end, &r};
     kamak_http_exchange *x = NULL;
     g_writes_fail = false;
     ASSERT_EQ(KAMAK_PENDING, kamak_http_handle(ep, &b.req, &res, &x));
@@ -1619,7 +1636,8 @@ UTEST(http_adapter, a_failed_write_ends_the_response_once)
     rb_session(&b, "GET", sid, "2025-11-25", NULL);
     rb_hdr(&b, "Last-Event-ID", last);
     resp_init(&g);
-    kamak_http_responder again = {r_start, r_write_maybe, r_end, &g};
+    kamak_http_responder again = {(uint32_t)sizeof(kamak_http_responder), r_start, r_write_maybe,
+                                  r_end, &g};
     kamak_http_exchange *y = NULL;
     g_writes_fail = false;
     ASSERT_EQ(KAMAK_PENDING, kamak_http_handle(ep, &b.req, &again, &y));
@@ -1705,7 +1723,7 @@ UTEST(http_adapter, a_long_request_does_not_use_up_the_idle_time)
     kamak_server *srv = make_server();
     ASSERT_TRUE(srv != NULL);
     kamak__mutex_init(&g_def.mu);
-    kamak_http_options o = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options o = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     o.session_idle_timeout_ms = 400;
     kamak_http_endpoint *ep = NULL;
     ASSERT_EQ(KAMAK_OK, kamak_http_endpoint_create(srv, &o, &ep));
@@ -1738,7 +1756,7 @@ UTEST(http_adapter, disconnected_streams_are_limited)
     kamak_server *srv = make_server();
     ASSERT_TRUE(srv != NULL);
     kamak__mutex_init(&g_def.mu);
-    kamak_http_options o = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options o = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     o.sse_replay_bytes = 65536;
     o.max_sessions = 9;
     kamak_http_endpoint *ep = NULL;
@@ -1788,7 +1806,7 @@ static kamak_http_exchange *open_stream(kamak_http_endpoint *ep, const char *sid
     req_builder b;
     rb_session(&b, "GET", sid, "2025-11-25", NULL);
     resp_init(r);
-    kamak_http_responder res = {r_start, r_write, r_end, r};
+    kamak_http_responder res = {(uint32_t)sizeof(kamak_http_responder), r_start, r_write, r_end, r};
     kamak_http_exchange *x = NULL;
     return kamak_http_handle(ep, &b.req, &res, &x) == KAMAK_PENDING ? x : NULL;
 }
@@ -2541,7 +2559,7 @@ UTEST(http_server, unread_responses_do_not_spin_and_time_out)
     o.idle_timeout_ms = 200; /* the stale deadline the loop used to spin on */
     o.drain_timeout_ms = 500;
     o.max_header_bytes = 1024;
-    kamak_http_options ho = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options ho = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     ho.max_body_bytes = 1024; /* a small input buffer: the jam comes sooner */
     o.http = &ho;
     kamak_http_server *hs = NULL;
@@ -2610,7 +2628,7 @@ UTEST(http_server, adapter_options_struct_size_is_checked)
     kamak_server *srv = make_server();
     ASSERT_TRUE(srv != NULL);
     kamak_http_server_options o = KAMAK_HTTP_SERVER_OPTIONS_INIT;
-    kamak_http_options ho = {0}; /* struct_size left at 0 */
+    kamak_http_endpoint_options ho = {0}; /* struct_size left at 0 */
     o.http = &ho;
     kamak_http_server *hs = NULL;
     EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_http_server_create(srv, &o, &hs));
@@ -2629,7 +2647,7 @@ UTEST(http_server, accepts_the_largest_body_limit)
     kamak_http_server_options o = KAMAK_HTTP_SERVER_OPTIONS_INIT;
     o.workers = 1;
     o.header_timeout_ms = 300;
-    kamak_http_options ho = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options ho = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     ho.max_body_bytes = SIZE_MAX;
     o.http = &ho;
     kamak_http_server *hs = NULL;
@@ -2928,7 +2946,7 @@ UTEST(http_server, running_handlers_see_the_cancellation)
         kamak_http_server_options o = KAMAK_HTTP_SERVER_OPTIONS_INIT;
         o.workers = 1;
         o.drain_timeout_ms = mode == DRAIN || mode == RESUMABLE ? 50 : 8000;
-        kamak_http_options ho = KAMAK_HTTP_OPTIONS_INIT;
+        kamak_http_endpoint_options ho = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
         ho.sse_replay_bytes = mode == RESUMABLE ? 65536 : 0;
         o.http = &ho;
         kamak_http_server *hs = NULL;
@@ -3041,7 +3059,8 @@ UTEST(http_adapter, oom_sweep)
                "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"subscriptions/listen\",\"params\":{" META
                ",\"notifications\":{\"toolsListChanged\":true}}}",
                "subscriptions/listen", NULL);
-        kamak_http_responder res = {r_start, r_write, r_end, &r};
+        kamak_http_responder res = {(uint32_t)sizeof(kamak_http_responder), r_start, r_write, r_end,
+                                    &r};
         kamak_http_exchange *x = NULL;
         kamak_status st = kamak_http_handle(ep, &b.req, &res, &x);
         EXPECT_TRUE(st == KAMAK_OK || st == KAMAK_PENDING);
@@ -3168,7 +3187,8 @@ UTEST(http_adapter, a_get_stream_that_cannot_start_is_not_kept)
         resp r;
         rb_session(&b, "GET", sid, "2025-11-25", NULL);
         resp_init(&r);
-        kamak_http_responder res = {r_start_maybe, r_write_maybe, r_end, &r};
+        kamak_http_responder res = {(uint32_t)sizeof(kamak_http_responder), r_start_maybe,
+                                    r_write_maybe, r_end, &r};
         kamak_http_exchange *x = NULL;
         kamak_status st = kamak_http_handle(ep, &b.req, &res, &x);
         if (i < 3) {
@@ -3381,7 +3401,7 @@ UTEST(http_server, pipelined_requests_in_a_small_buffer)
 {
     kamak_server *srv = make_server();
     ASSERT_TRUE(srv != NULL);
-    kamak_http_options ho = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options ho = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     ho.max_body_bytes = 512;
     kamak_http_server_options o = KAMAK_HTTP_SERVER_OPTIONS_INIT;
     o.healthz = true;
@@ -3609,7 +3629,7 @@ UTEST(http_auth, metadata_reads_only_the_callers_struct_size)
     kamak_server *srv = make_auth_server();
     ASSERT_TRUE(srv != NULL);
     kamak_auth_resource_options a = auth_options();
-    kamak_http_options o = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options o = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     o.auth = &a;
     kamak_http_endpoint *ep = NULL;
     ASSERT_EQ(KAMAK_OK, kamak_http_endpoint_create(srv, &o, &ep));
@@ -3619,7 +3639,8 @@ UTEST(http_auth, metadata_reads_only_the_callers_struct_size)
     ASSERT_TRUE(req != NULL);
     resp r;
     resp_init(&r);
-    kamak_http_responder res = {r_start, r_write, r_end, &r};
+    kamak_http_responder res = {(uint32_t)sizeof(kamak_http_responder), r_start, r_write, r_end,
+                                &r};
     EXPECT_EQ(KAMAK_OK, kamak_http_endpoint_metadata(ep, req, &res));
     EXPECT_EQ(405, r.status);
     free(req);
@@ -3642,7 +3663,7 @@ UTEST(http_auth, the_documentation_link_may_have_a_query_and_a_fragment)
     for (size_t i = 0; i < sizeof links / sizeof links[0]; i++) {
         kamak_auth_resource_options a = auth_options();
         a.resource_documentation = kamak_str_from_cstr(links[i].url);
-        kamak_http_options o = KAMAK_HTTP_OPTIONS_INIT;
+        kamak_http_endpoint_options o = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
         o.auth = &a;
         kamak_http_endpoint *ep = NULL;
         EXPECT_EQ(links[i].want, kamak_http_endpoint_create(srv, &o, &ep));
@@ -3651,7 +3672,8 @@ UTEST(http_auth, the_documentation_link_may_have_a_query_and_a_fragment)
             resp r;
             rb_init(&b, "GET", "");
             resp_init(&r);
-            kamak_http_responder res = {r_start, r_write, r_end, &r};
+            kamak_http_responder res = {(uint32_t)sizeof(kamak_http_responder), r_start, r_write,
+                                        r_end, &r};
             EXPECT_EQ(KAMAK_OK, kamak_http_endpoint_metadata(ep, &b.req, &res));
             EXPECT_TRUE(strstr(r.body, links[i].url) != NULL);
         }
@@ -3665,7 +3687,7 @@ UTEST(http_auth, challenges_and_grants)
     kamak_server *srv = make_auth_server();
     ASSERT_TRUE(srv != NULL);
     kamak_auth_resource_options a = auth_options();
-    kamak_http_options o = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options o = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     o.auth = &a;
     kamak_http_endpoint *ep = NULL;
     ASSERT_EQ(KAMAK_OK, kamak_http_endpoint_create(srv, &o, &ep));
@@ -3723,7 +3745,8 @@ UTEST(http_auth, challenges_and_grants)
     kamak_str path = kamak_http_endpoint_metadata_path(ep);
     EXPECT_TRUE(kamak_str_eq(path, KAMAK_STR("/.well-known/oauth-protected-resource/mcp")));
     rb_init(&b, "GET", "");
-    kamak_http_responder res = {r_start, r_write, r_end, &r};
+    kamak_http_responder res = {(uint32_t)sizeof(kamak_http_responder), r_start, r_write, r_end,
+                                &r};
     resp_init(&r);
     EXPECT_EQ(KAMAK_OK, kamak_http_endpoint_metadata(ep, &b.req, &res));
     EXPECT_EQ(200, r.status);
@@ -3760,7 +3783,7 @@ UTEST(http_auth, batches_need_the_scopes_of_everything_in_them)
     kamak_server *srv = make_auth_server();
     ASSERT_TRUE(srv != NULL);
     kamak_auth_resource_options a = auth_options();
-    kamak_http_options o = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options o = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     o.auth = &a;
     kamak_http_endpoint *ep = NULL;
     ASSERT_EQ(KAMAK_OK, kamak_http_endpoint_create(srv, &o, &ep));
@@ -3820,7 +3843,7 @@ UTEST(http_auth, sessions_are_bound_to_the_principal)
     ASSERT_TRUE(srv != NULL);
     kamak_auth_resource_options a = auth_options();
     a.operation_scopes = NULL;
-    kamak_http_options o = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options o = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     o.auth = &a;
     kamak_http_endpoint *ep = NULL;
     ASSERT_EQ(KAMAK_OK, kamak_http_endpoint_create(srv, &o, &ep));
@@ -3915,7 +3938,7 @@ UTEST(http_auth, a_principal_evicts_its_own_sessions_first)
 {
     kamak_server *srv = make_server();
     ASSERT_TRUE(srv != NULL);
-    kamak_http_options o = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options o = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     o.max_sessions = 3;
     kamak_http_endpoint *ep = NULL;
     ASSERT_EQ(KAMAK_OK, kamak_http_endpoint_create(srv, &o, &ep));
@@ -3946,7 +3969,7 @@ UTEST(http_auth, left_streams_do_not_push_out_other_principals)
 {
     kamak_server *srv = make_server();
     ASSERT_TRUE(srv != NULL);
-    kamak_http_options o = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options o = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     o.max_sessions = 3;
     o.sse_replay_bytes = 4096;
     kamak_http_endpoint *ep = NULL;
@@ -3962,7 +3985,8 @@ UTEST(http_auth, left_streams_do_not_push_out_other_principals)
         rb_session(&b, "GET", bob, "2025-11-25", NULL);
         b.req.principal = KAMAK_STR("bob");
         resp_init(&r);
-        kamak_http_responder res = {r_start, r_write, r_end, &r};
+        kamak_http_responder res = {(uint32_t)sizeof(kamak_http_responder), r_start, r_write, r_end,
+                                    &r};
         kamak_http_exchange *x = NULL;
         ASSERT_EQ(KAMAK_PENDING, kamak_http_handle(ep, &b.req, &res, &x));
         kamak_http_exchange_close(x);
@@ -3985,7 +4009,8 @@ UTEST(http_auth, left_streams_do_not_push_out_other_principals)
         rb_session(&b, "GET", sid[i], "2025-11-25", NULL);
         b.req.principal = KAMAK_STR("bob");
         resp_init(&r[i]);
-        kamak_http_responder res = {r_start, r_write, r_end, &r[i]};
+        kamak_http_responder res = {(uint32_t)sizeof(kamak_http_responder), r_start, r_write, r_end,
+                                    &r[i]};
         ASSERT_EQ(KAMAK_PENDING, kamak_http_handle(ep, &b.req, &res, &x[i]));
     }
     req_builder b;
@@ -4005,7 +4030,7 @@ UTEST(http_auth, options_are_validated)
 {
     kamak_server *srv = make_auth_server();
     ASSERT_TRUE(srv != NULL);
-    kamak_http_options o = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options o = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     kamak_auth_resource_options a;
     o.auth = &a;
     kamak_http_endpoint *ep = NULL;
@@ -4097,7 +4122,7 @@ UTEST(http_auth, builtin_server_routes_the_metadata)
     a.audiences = audiences;
     a.audience_count = 1;
     kamak_http_server_options o = KAMAK_HTTP_SERVER_OPTIONS_INIT;
-    kamak_http_options ho = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options ho = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     ho.auth = &a;
     o.http = &ho;
     o.workers = 1;
@@ -4164,7 +4189,7 @@ UTEST(http_adapter, initialize_racing_eviction_leaves_no_session_behind)
 {
     kamak_server *srv = make_server();
     ASSERT_TRUE(srv != NULL);
-    kamak_http_options o = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options o = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     o.max_sessions = 1;
     evict_ctx c;
     memset(&c, 0, sizeof c);

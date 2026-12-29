@@ -395,10 +395,11 @@ static kamak_status render_payload(kamak_json_builder *b, kamak_json_mut *obj, k
         return st;
     }
     const char *field = held->status == TS_COMPLETED ? "result" : "error";
-    kamak_json_mut *v = held->payload != NULL
-                            ? kamak_json_mut_parse(b, (kamak_str){held->payload, held->payload_len})
-                            : kamak_json_mut_parse(b, (kamak_str){internal_error_json,
-                                                                  sizeof internal_error_json - 1});
+    kamak_json_mut *v =
+        held->payload != NULL
+            ? kamak_json_mut_parse(b, (kamak_str){held->payload, held->payload_len}, NULL)
+            : kamak_json_mut_parse(
+                  b, (kamak_str){internal_error_json, sizeof internal_error_json - 1}, NULL);
     if (st == KAMAK_OK) {
         st = kamak_json_mut_obj_put(b, obj, kamak_str_from_cstr(field), v);
     }
@@ -608,7 +609,7 @@ kamak_status kamak_call_create_task(kamak_call *call)
        sink is not used again. */
     kamak__atomic_store(&call->finished, 1);
     kamak_sink sink = call->sink;
-    call->sink = (kamak_sink){null_send, NULL, NULL};
+    call->sink = (kamak_sink){(uint32_t)sizeof(kamak_sink), null_send, NULL, NULL};
     (void)sink.send(sink.ctx, (kamak_str){text, len}, KAMAK_SINK_FINAL);
     kamak_free(alloc, text);
     if (sink.done != NULL) {
