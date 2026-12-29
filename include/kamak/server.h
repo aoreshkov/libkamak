@@ -78,6 +78,7 @@ typedef struct kamak_state_key {
  * change of status or status message. Each notification carries the task as
  * `tasks/get` would return it. A subscription on another process than the
  * task's is not acknowledged for it, and the client polls instead.
+ * **Experimental**: may change in a minor release (see VERSIONING.md).
  */
 typedef struct kamak_task_options {
     uint32_t struct_size; /**< sizeof(kamak_task_options); set by the INIT macro. */
@@ -123,9 +124,9 @@ typedef struct kamak_server_options {
      */
     const kamak_str *versions;
     size_t version_count; /**< 0: 2026-07-28, 2025-11-25, 2025-06-18 and 2025-03-26. */
-    /** Limits applied to every inbound message, copied by create. NULL: #KAMAK_JSON_LIMITS_INIT. */
+    /** Limits applied to every inbound message, copied by create. NULL: the defaults. */
     const kamak_json_limits *limits;
-    size_t page_size;                /**< Items per list page. Default 100. */
+    size_t page_size;                /**< Items per list page. 0: 100. */
     kamak_cache_hint discover_cache; /**< `ttlMs`/`cacheScope` of `server/discover`. */
     kamak_cache_hint list_cache;     /**< Default hint of list results and resource reads. */
     /** Declare the `logging` capability. Deprecated feature: log to stderr or use OpenTelemetry. */
@@ -134,10 +135,10 @@ typedef struct kamak_server_options {
     bool omit_server_info;             /**< Do not add `serverInfo` to result `_meta`. */
     const kamak_state_key *state_keys; /**< Key ring; [0] seals. NULL: a random per-process key. */
     size_t state_key_count;            /**< Number of entries in @ref state_keys. */
-    uint32_t state_ttl_ms;             /**< Lifetime of sealed `requestState`. Default 10 min. */
-    uint32_t max_input_rounds;         /**< Multi round-trip retries per request. Default 8. */
-    uint32_t max_input_requests;       /**< `inputRequests` per result. Default 16. */
-    size_t max_state_bytes;            /**< Handler state per request. Default 16 KiB. */
+    uint32_t state_ttl_ms;             /**< Lifetime of sealed `requestState`. 0: 10 min. */
+    uint32_t max_input_rounds;         /**< Multi round-trip retries per request. 0: 8. */
+    uint32_t max_input_requests;       /**< `inputRequests` per result. 0: 16. */
+    size_t max_state_bytes;            /**< Handler state per request. 0: 16 KiB. */
     /**
      * Fills @p buf with cryptographically secure random bytes. NULL: the OS
      * CSPRNG. This and @ref now_ms_fn run on every thread that uses the
@@ -211,50 +212,7 @@ typedef struct kamak_server_options {
 } kamak_server_options;
 
 /** Initializes an ::kamak_server_options with its defaults. */
-#ifdef __cplusplus
-#  define KAMAK_SERVER_OPTIONS_INIT                                                                \
-      {(uint32_t)sizeof(kamak_server_options),                                                     \
-       NULL,                                                                                       \
-       {{NULL, 0}, {NULL, 0}, {NULL, 0}, {NULL, 0}, {NULL, 0}, {NULL, 0}},                         \
-       {NULL, 0},                                                                                  \
-       NULL,                                                                                       \
-       0,                                                                                          \
-       NULL,                                                                                       \
-       100,                                                                                        \
-       {0, KAMAK_CACHE_PRIVATE},                                                                   \
-       {0, KAMAK_CACHE_PRIVATE},                                                                   \
-       false,                                                                                      \
-       false,                                                                                      \
-       NULL,                                                                                       \
-       0,                                                                                          \
-       600000u,                                                                                    \
-       8u,                                                                                         \
-       16u,                                                                                        \
-       (size_t)16 * 1024,                                                                          \
-       NULL,                                                                                       \
-       NULL,                                                                                       \
-       NULL,                                                                                       \
-       0u,                                                                                         \
-       false,                                                                                      \
-       NULL,                                                                                       \
-       NULL,                                                                                       \
-       NULL,                                                                                       \
-       NULL,                                                                                       \
-       NULL,                                                                                       \
-       false,                                                                                      \
-       NULL,                                                                                       \
-       NULL,                                                                                       \
-       NULL}
-#else
-/* Designated, so that the deprecated `logging` member is not named. */
-#  define KAMAK_SERVER_OPTIONS_INIT                                                                \
-      {.struct_size = (uint32_t)sizeof(kamak_server_options),                                      \
-       .page_size = 100,                                                                           \
-       .state_ttl_ms = 600000u,                                                                    \
-       .max_input_rounds = 8u,                                                                     \
-       .max_input_requests = 16u,                                                                  \
-       .max_state_bytes = (size_t)16 * 1024}
-#endif
+#define KAMAK_SERVER_OPTIONS_INIT KAMAK_STRUCT_INIT(kamak_server_options)
 
 /**
  * Creates a server. Register its tools, resources and prompts, then call
@@ -318,7 +276,10 @@ typedef struct kamak_tool_annotations {
     kamak_hint open_world;  /**< `openWorldHint`: reaches outside entities, such as the web. */
 } kamak_tool_annotations;
 
-/** Whether a tool may run as a task (see kamak_call_create_task()). */
+/**
+ * Whether a tool may run as a task (see kamak_call_create_task()).
+ * **Experimental**: may change in a minor release (see VERSIONING.md).
+ */
 typedef enum kamak_task_support {
     KAMAK_TASK_FORBIDDEN = 0, /**< Never: kamak_call_create_task() is refused. */
     KAMAK_TASK_OPTIONAL = 1,  /**< When the request allows it (kamak_call_tasks_available()). */
@@ -488,7 +449,10 @@ KAMAK_NODISCARD KAMAK_API kamak_status kamak_server_remove_prompt(kamak_server *
  * adding one fails with #KAMAK_ERR_INVALID_ARGUMENT.
  */
 
-/** Features of the server that an extension can depend on, as bits. */
+/**
+ * Features of the server that an extension can depend on, as bits.
+ * **Experimental**: may change in a minor release (see VERSIONING.md).
+ */
 typedef enum kamak_server_feature {
     KAMAK_FEATURE_TOOLS = 1u << 0,      /**< The server declares `tools`. */
     KAMAK_FEATURE_PROMPTS = 1u << 1,    /**< The server declares `prompts`. */
@@ -497,7 +461,10 @@ typedef enum kamak_server_feature {
     KAMAK_FEATURE_TASKS = 1u << 4       /**< kamak_server_options.tasks is set. */
 } kamak_server_feature;
 
-/** An extension of the server. Strings and arrays are copied when it is added. */
+/**
+ * An extension of the server. Strings and arrays are copied when it is added.
+ * **Experimental**: may change in a minor release (see VERSIONING.md).
+ */
 typedef struct kamak_extension_def {
     uint32_t struct_size; /**< sizeof(kamak_extension_def); set by the INIT macro. */
     /**
@@ -536,13 +503,20 @@ typedef struct kamak_extension_def {
  * server cannot be started any more, so it never runs with half an extension.
  * @return #KAMAK_ERR_DUPLICATE_KEY if the id is taken, also by an extension
  * the library implements (#KAMAK_EXTENSION_TASKS), enabled or not.
+ * **Experimental**: may change in a minor release (see VERSIONING.md).
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_server_add_extension(kamak_server *srv,
                                                                   const kamak_extension_def *def);
-/** True if the extension @p id is registered, or is #KAMAK_EXTENSION_TASKS and enabled. */
+/**
+ * True if the extension @p id is registered, or is #KAMAK_EXTENSION_TASKS and enabled.
+ * **Experimental**: may change in a minor release (see VERSIONING.md).
+ */
 KAMAK_API bool kamak_server_has_extension(const kamak_server *srv, kamak_str id);
 
-/** What a custom method is. */
+/**
+ * What a custom method is.
+ * **Experimental**: may change in a minor release (see VERSIONING.md).
+ */
 typedef enum kamak_method_kind {
     KAMAK_METHOD_REQUEST = 1,     /**< A request from the client, answered with a result. */
     KAMAK_METHOD_NOTIFICATION = 2 /**< A notification, in either direction. */
@@ -556,6 +530,7 @@ typedef enum kamak_method_kind {
  * a schema with `additionalProperties: false` need not name them. It must name
  * `ttlMs` and `cacheScope` in a result whose handler calls
  * kamak_call_set_cache(). Absent params are checked as an empty object.
+ * **Experimental**: may change in a minor release (see VERSIONING.md).
  */
 typedef struct kamak_method_def {
     uint32_t struct_size;   /**< sizeof(kamak_method_def); set by the INIT macro. */
@@ -609,6 +584,7 @@ typedef struct kamak_method_def {
  * - #KAMAK_ERR_NOT_FOUND: kamak_method_def::extension is not registered;
  * - the status of kamak_json_parse() or kamak_schema_compile() for a schema;
  * - #KAMAK_ERR_INVALID_ARGUMENT.
+ * **Experimental**: may change in a minor release (see VERSIONING.md).
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_server_add_method(kamak_server *srv,
                                                                const kamak_method_def *def);
@@ -646,6 +622,7 @@ KAMAK_NODISCARD KAMAK_API kamak_status kamak_server_add_method(kamak_server *srv
  * @ref done; cancel what no longer has a reader with kamak_conn_cancel_all().
  */
 typedef struct kamak_sink {
+    uint32_t struct_size; /**< sizeof(kamak_sink); set by the INIT macro. */
     /**
      * One serialized JSON-RPC message or array of responses, without a trailing newline. It holds
      * CR or LF bytes only as whitespace inside a raw value (kamak_json_mut_raw()); a sink that
@@ -656,6 +633,9 @@ typedef struct kamak_sink {
     void (*done)(void *ctx);
     void *ctx; /**< Passed to @ref send and @ref done. */
 } kamak_sink;
+
+/** Initializes an ::kamak_sink. Set at least `send`. */
+#define KAMAK_SINK_INIT KAMAK_STRUCT_INIT(kamak_sink)
 
 /** One inbound message and the facts the transport knows about it. */
 typedef struct kamak_inbound {
@@ -755,7 +735,8 @@ KAMAK_API void kamak_session_destroy(kamak_session *session);
  * Sets the channel for messages that belong to no request: list_changed and
  * `resources/updated` notifications (stdio output, an HTTP GET stream). Only
  * `send` is used, with flags 0, possibly from several threads at once. NULL
- * clears it. Waits for calls of the previous sink in progress, without
+ * clears it, and so does a sink without `send` or with a `struct_size` of 0
+ * or larger than this libkamak knows. Waits for calls of the previous sink in progress, without
  * sleeping; once this returns, it is not called again. Do not call this from
  * `send`.
  */
@@ -843,9 +824,13 @@ KAMAK_API size_t kamak_server_subscription_count(kamak_server *srv);
  * Cancels every unfinished task (for shutdown): handlers still working see
  * kamak_call_is_cancelled(), and tasks waiting for input end at once. Wait for
  * the handlers to complete their calls before kamak_server_destroy().
+ * **Experimental**: may change in a minor release (see VERSIONING.md).
  */
 KAMAK_API void kamak_server_cancel_tasks(kamak_server *srv);
-/** Number of tasks held (any status). */
+/**
+ * Number of tasks held (any status).
+ * **Experimental**: may change in a minor release (see VERSIONING.md).
+ */
 KAMAK_API size_t kamak_server_task_count(kamak_server *srv);
 
 /* ------------------------------------------------------------------------- */
@@ -888,6 +873,7 @@ KAMAK_API bool kamak_call_client_has(const kamak_call *call, unsigned caps);
 /**
  * The settings object the client declared for extension @p id in this
  * request's capabilities, or NULL if it did not declare it.
+ * **Experimental**: may change in a minor release (see VERSIONING.md).
  */
 KAMAK_API const kamak_json *kamak_call_client_extension(const kamak_call *call, kamak_str id);
 /** The authenticated caller (::kamak_inbound.principal). Empty: none. */
@@ -961,6 +947,7 @@ KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_progress(kamak_call *call, dou
  * client may not know the extension. #KAMAK_ERR_UNSUPPORTED in a session of an
  * earlier revision, #KAMAK_ERR_INVALID_ARGUMENT in the handler of a
  * notification, which has no stream.
+ * **Experimental**: may change in a minor release (see VERSIONING.md).
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_notify(kamak_call *call, kamak_str method,
                                                          kamak_str params);
@@ -1048,6 +1035,7 @@ KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_set_completion_total(kamak_cal
  * Replaces members set earlier. Refused like kamak_call_set_result_field() if
  * it has a member the engine owns. Custom requests only; a result never set is
  * an empty object.
+ * **Experimental**: may change in a minor release (see VERSIONING.md).
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_set_result(kamak_call *call,
                                                              kamak_json_mut *object);
@@ -1076,7 +1064,10 @@ KAMAK_API kamak_status kamak_call_fail(kamak_call *call, int64_t code, kamak_str
  * #KAMAK_OK with a result.
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_require(kamak_call *call, unsigned caps);
-/** The same for extension @p id: the client must have declared it. */
+/**
+ * The same for extension @p id: the client must have declared it.
+ * **Experimental**: may change in a minor release (see VERSIONING.md).
+ */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_require_extension(kamak_call *call, kamak_str id);
 
 /* ------------------------------------------------------------------------- */
@@ -1122,6 +1113,7 @@ KAMAK_API uint32_t kamak_call_round(const kamak_call *call);
  * revision, to a tool that allows tasks, on a server with
  * kamak_server_options.tasks, from a client that declared the extension in
  * this request's capabilities.
+ * **Experimental**: may change in a minor release (see VERSIONING.md).
  */
 KAMAK_API bool kamak_call_tasks_available(const kamak_call *call);
 
@@ -1135,16 +1127,21 @@ KAMAK_API bool kamak_call_tasks_available(const kamak_call *call);
  * kamak_task_options.max_tasks or kamak_task_options.max_tasks_per_principal,
  * #KAMAK_ERR_CANCELLED if the request was cancelled, #KAMAK_ERR_INVALID_ARGUMENT
  * if the call is already a task.
+ * **Experimental**: may change in a minor release (see VERSIONING.md).
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_create_task(kamak_call *call);
 
-/** The task's id, or empty if the call is not a task. */
+/**
+ * The task's id, or empty if the call is not a task.
+ * **Experimental**: may change in a minor release (see VERSIONING.md).
+ */
 KAMAK_API kamak_str kamak_call_task_id(const kamak_call *call);
 
 /**
  * Sets the task's `statusMessage`, a description of its current state that
  * `tasks/get` returns (empty clears it). Callable from any thread until the
  * call completes. #KAMAK_ERR_INVALID_ARGUMENT if the call is not a task.
+ * **Experimental**: may change in a minor release (see VERSIONING.md).
  */
 KAMAK_NODISCARD KAMAK_API kamak_status kamak_call_set_task_message(kamak_call *call,
                                                                    kamak_str message);

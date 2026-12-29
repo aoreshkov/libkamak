@@ -19,6 +19,11 @@
 #include "test_alloc.h"
 #include "utest.h"
 
+/* Options for kamak_memory_transport_create(), as an argument. */
+#define MEMORY_OPTIONS(is_http)                                                                    \
+    (&(kamak_memory_transport_options){                                                            \
+        .struct_size = (uint32_t)sizeof(kamak_memory_transport_options), .http = (is_http)})
+
 /* ------------------------------------------------------------------------- */
 /* Scripted transport                                                        */
 /* ------------------------------------------------------------------------- */
@@ -60,6 +65,9 @@ static void s_attach(void *ctx, kamak_client *client)
 
 static kamak_status s_send(void *ctx, const kamak_client_message *m)
 {
+    if (m->struct_size != sizeof *m) {
+        return KAMAK_ERR_INTERNAL; /* the engine sets it */
+    }
     script *s = ctx;
     if (s->fail_send != KAMAK_OK) {
         return s->fail_send;
@@ -1469,7 +1477,8 @@ static kamak_status h_confirm(kamak_call *call, void *user)
     if (resp == NULL || !kamak_call_state(call, &state, &len)) {
         kamak_json_builder *b = kamak_call_builder(call);
         kamak_json_mut *schema = kamak_json_mut_parse(
-            b, KAMAK_STR("{\"type\":\"object\",\"properties\":{\"ok\":{\"type\":\"boolean\"}}}"));
+            b, KAMAK_STR("{\"type\":\"object\",\"properties\":{\"ok\":{\"type\":\"boolean\"}}}"),
+            NULL);
         kamak_status st =
             kamak_call_request_elicitation(call, KAMAK_STR("confirm"), KAMAK_STR("Sure?"), schema);
         if (st == KAMAK_OK) {
@@ -1519,7 +1528,7 @@ static kamak_server *e2e_server(void)
 static kamak_client *e2e_client(kamak_server *srv, bool http, const kamak_allocator *alloc)
 {
     kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
-    if (kamak_memory_transport_create(srv, http, &tr) != KAMAK_OK) {
+    if (kamak_memory_transport_create(srv, MEMORY_OPTIONS(http), &tr) != KAMAK_OK) {
         return NULL;
     }
     kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
@@ -1590,7 +1599,7 @@ UTEST(client, completion_and_implementation_details)
 
     for (int http = 0; http < 2; http++) {
         kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
-        ASSERT_EQ(KAMAK_OK, kamak_memory_transport_create(srv, http != 0, &tr));
+        ASSERT_EQ(KAMAK_OK, kamak_memory_transport_create(srv, MEMORY_OPTIONS(http != 0), &tr));
         kamak_client_options co = KAMAK_CLIENT_OPTIONS_INIT;
         co.info.name = KAMAK_STR("e2e");
         co.info.version = KAMAK_STR("1");
@@ -1658,7 +1667,7 @@ UTEST(client, completion_and_implementation_details)
     const char *const bad_icons[] = {"[{\"src\":1}]", "[1]", "{}", "[", "\"x\""};
     for (size_t i = 0; i < sizeof bad_icons / sizeof bad_icons[0]; i++) {
         kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
-        ASSERT_EQ(KAMAK_OK, kamak_memory_transport_create(srv, false, &tr));
+        ASSERT_EQ(KAMAK_OK, kamak_memory_transport_create(srv, NULL, &tr));
         kamak_client_options co = KAMAK_CLIENT_OPTIONS_INIT;
         co.info.name = KAMAK_STR("e2e");
         co.info.version = KAMAK_STR("1");
@@ -1691,14 +1700,20 @@ UTEST(client, transport_constructors_write_only_the_callers_struct_size)
     } box;
     memset(&box, 0xAB, sizeof box);
     box.tr.struct_size = 0; /* not initialized with KAMAK_CLIENT_TRANSPORT_INIT */
-    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_memory_transport_create(srv, false, &box.tr));
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_memory_transport_create(srv, NULL, &box.tr));
     EXPECT_EQ(0u, bytes_not((const char *)&box + 4, sizeof box - 4, 0xAB));
-    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_memory_transport_create(srv, false, NULL));
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_memory_transport_create(srv, NULL, NULL));
+    kamak_memory_transport_options mo = KAMAK_MEMORY_TRANSPORT_OPTIONS_INIT;
+    kamak_client_transport unused = KAMAK_CLIENT_TRANSPORT_INIT;
+    mo.struct_size = 0;
+    EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_memory_transport_create(srv, &mo, &unused));
+    mo.struct_size = (uint32_t)sizeof mo + 8;
+    EXPECT_EQ(KAMAK_ERR_UNSUPPORTED, kamak_memory_transport_create(srv, &mo, &unused));
 
     /* A caller built when the struct ended before `session`. */
     size_t old = offsetof(kamak_client_transport, session);
     box.tr.struct_size = (uint32_t)old;
-    ASSERT_EQ(KAMAK_OK, kamak_memory_transport_create(srv, false, &box.tr));
+    ASSERT_EQ(KAMAK_OK, kamak_memory_transport_create(srv, NULL, &box.tr));
     EXPECT_EQ(old, (size_t)box.tr.struct_size);
     EXPECT_EQ(0u, bytes_not((const char *)&box + old, sizeof box - old, 0xAB));
     kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
@@ -1715,7 +1730,7 @@ UTEST(client, transport_constructors_write_only_the_callers_struct_size)
     /* A caller built against a newer, longer struct: this library's part is filled in. */
     memset(&box, 0xAB, sizeof box);
     box.tr.struct_size = (uint32_t)sizeof box;
-    ASSERT_EQ(KAMAK_OK, kamak_memory_transport_create(srv, false, &box.tr));
+    ASSERT_EQ(KAMAK_OK, kamak_memory_transport_create(srv, NULL, &box.tr));
     EXPECT_EQ(sizeof box.tr, (size_t)box.tr.struct_size);
     EXPECT_EQ(0u, bytes_not(box.after, sizeof box.after, 0xAB));
     box.tr.destroy(box.tr.ctx);
@@ -2419,7 +2434,7 @@ UTEST(client_era, scripted_transport_session_hook)
 static kamak_client *legacy_e2e_client(kamak_server *srv, const kamak_str *versions, size_t n)
 {
     kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
-    if (kamak_memory_transport_create(srv, false, &tr) != KAMAK_OK) {
+    if (kamak_memory_transport_create(srv, NULL, &tr) != KAMAK_OK) {
         return NULL;
     }
     kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
@@ -2561,7 +2576,7 @@ static kamak_status h_meta(kamak_call *call, void *user)
                 call, kamak_str_from_cstr(meta_rounds[i].key),
                 kamak_str_from_cstr(meta_rounds[i].method),
                 kamak_json_mut_parse(kamak_call_builder(call),
-                                     kamak_str_from_cstr(meta_rounds[i].params)));
+                                     kamak_str_from_cstr(meta_rounds[i].params), NULL));
             if (st != KAMAK_OK) {
                 return st;
             }
@@ -2607,7 +2622,7 @@ UTEST(client_e2e, input_requests_carry_meta)
 
         unsigned seen = 0;
         kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
-        ASSERT_EQ(KAMAK_OK, kamak_memory_transport_create(srv, false, &tr));
+        ASSERT_EQ(KAMAK_OK, kamak_memory_transport_create(srv, NULL, &tr));
         kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
         o.info.name = KAMAK_STR("cli");
         o.info.version = KAMAK_STR("1");
@@ -3724,7 +3739,7 @@ static kamak_client *validating_e2e_client(kamak_server *srv, bool http,
                                            const kamak_allocator *alloc)
 {
     kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
-    if (kamak_memory_transport_create(srv, http, &tr) != KAMAK_OK) {
+    if (kamak_memory_transport_create(srv, MEMORY_OPTIONS(http), &tr) != KAMAK_OK) {
         return NULL;
     }
     kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
@@ -4208,7 +4223,7 @@ UTEST(client_e2e, legacy_oom_sweep)
         ta.fail_at = ta.calls + k;
         long failures = ta.failures;
         kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
-        ASSERT_EQ(KAMAK_OK, kamak_memory_transport_create(srv, false, &tr));
+        ASSERT_EQ(KAMAK_OK, kamak_memory_transport_create(srv, NULL, &tr));
         kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
         o.allocator = &ta.base;
         o.info.name = KAMAK_STR("e2e");
@@ -4965,7 +4980,7 @@ UTEST(client_e2e, nothing_arrives_for_a_cancelled_exchange)
     ASSERT_EQ(KAMAK_OK, kamak_server_add_tool(srv, &t));
     ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
     kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
-    ASSERT_EQ(KAMAK_OK, kamak_memory_transport_create(srv, true, &tr));
+    ASSERT_EQ(KAMAK_OK, kamak_memory_transport_create(srv, MEMORY_OPTIONS(true), &tr));
     kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
     o.info.name = KAMAK_STR("c");
     o.info.version = KAMAK_STR("1");

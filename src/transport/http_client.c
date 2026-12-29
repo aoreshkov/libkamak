@@ -614,7 +614,7 @@ static kamak_status start_transfer(hc *t, hx *x, uint32_t total_ms,
         }
         /* HTTP+SSE: messages go to the endpoint of the stream. */
         bool to_endpoint = x->kind == HX_POST && x->body != NULL && t->endpoint != NULL;
-        kamak_http_callbacks cb = KAMAK_HTTP_CALLBACKS_INIT;
+        kamak_http_transfer_callbacks cb = KAMAK_HTTP_TRANSFER_CALLBACKS_INIT;
         cb.on_response = on_finish == NULL ? on_response : NULL;
         cb.on_data = on_finish == NULL ? on_data : NULL;
         cb.on_event = on_finish == NULL ? on_event : NULL;

@@ -103,7 +103,7 @@ static kamak_status stream(const char *url, const char *token, kamak_str body)
         return st;
     }
     answer a = {0};
-    kamak_http_callbacks cb = KAMAK_HTTP_CALLBACKS_INIT;
+    kamak_http_transfer_callbacks cb = KAMAK_HTTP_TRANSFER_CALLBACKS_INIT;
     cb.on_response = on_head;
     cb.on_data = on_body;
     cb.on_event = on_event;

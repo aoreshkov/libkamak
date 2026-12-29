@@ -217,7 +217,7 @@ int main(int argc, char **argv)
      * a local server against DNS rebinding. A public server lists its own
      * host names in allowed_hosts and allowed_origins.
      */
-    kamak_http_options http = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options http = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     kamak_auth_resource_options auth = KAMAK_AUTH_RESOURCE_OPTIONS_INIT;
     kamak_str servers[1];
     static const kamak_str required[] = {KAMAK_STR_INIT("mcp:tools")};

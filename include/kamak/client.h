@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /**
  * @file client.h
- * @brief MCP client engine (protocol revisions 2026-07-28 and 2025-11-25).
+ * @brief MCP client engine (protocol revision 2026-07-28, with sessions of the
+ *        2024-11-05 to 2025-11-25 revisions).
  *
  * The engine is sans-I/O: it builds outbound messages and hands them to an
  * ::kamak_client_transport, and the transport hands every inbound message back
@@ -90,8 +91,17 @@ typedef struct kamak_client_input kamak_client_input;
 /* Transport interface                                                       */
 /* ------------------------------------------------------------------------- */
 
-/** One outbound message. Everything it points to is borrowed for the call. */
+/**
+ * One outbound message, filled in by the engine. Everything it points to is
+ * borrowed for the call.
+ */
 typedef struct kamak_client_message {
+    /**
+     * The size of the struct the engine filled in. A transport that uses a
+     * member added in a later release than the libkamak it may run with checks
+     * first that this covers it.
+     */
+    uint32_t struct_size;
     /**
      * Nonzero for a request: names the exchange. Pass it back with every
      * message that answers or relates to the request. 0 for notifications.
@@ -247,7 +257,7 @@ typedef struct kamak_client_options {
     const kamak_str *versions;
     /** 0: #KAMAK_PROTOCOL_LATEST, then 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05. */
     size_t version_count;
-    /** Limits applied to every inbound message, copied by create. NULL: #KAMAK_JSON_LIMITS_INIT. */
+    /** Limits applied to every inbound message, copied by create. NULL: the defaults. */
     const kamak_json_limits *limits;
     /** Answers `elicitation/create`; declares the `elicitation` (form) capability. */
     kamak_client_input_fn on_elicit;
@@ -436,6 +446,7 @@ typedef void (*kamak_client_progress_fn)(kamak_client_request *request, double p
  * is the task's `statusMessage`, or empty; it and @p task_id are valid only
  * during the call. The request's own outcome follows through `on_done` as
  * usual.
+ * **Experimental**: may change in a minor release (see VERSIONING.md).
  */
 typedef void (*kamak_client_task_fn)(kamak_client_request *request, kamak_str task_id,
                                      kamak_task_status status, kamak_str message, void *user);
@@ -597,7 +608,10 @@ kamak_client_listen(kamak_client *client, const kamak_listen_filter *filter,
  * (for example across a restart). The results are the raw `Task` objects.
  */
 
-/** `tasks/get`: the task's current state. */
+/**
+ * `tasks/get`: the task's current state.
+ * **Experimental**: may change in a minor release (see VERSIONING.md).
+ */
 KAMAK_NODISCARD KAMAK_API kamak_status
 kamak_client_get_task(kamak_client *client, kamak_str task_id,
                       const kamak_client_request_options *options, kamak_client_request **out);
@@ -605,11 +619,15 @@ kamak_client_get_task(kamak_client *client, kamak_str task_id,
  * `tasks/update`: answers some or all of an `input_required` task's input
  * requests. @p input_responses is a JSON object of responses keyed like
  * `inputRequests`.
+ * **Experimental**: may change in a minor release (see VERSIONING.md).
  */
 KAMAK_NODISCARD KAMAK_API kamak_status
 kamak_client_update_task(kamak_client *client, kamak_str task_id, kamak_str input_responses,
                          const kamak_client_request_options *options, kamak_client_request **out);
-/** `tasks/cancel`. */
+/**
+ * `tasks/cancel`.
+ * **Experimental**: may change in a minor release (see VERSIONING.md).
+ */
 KAMAK_NODISCARD KAMAK_API kamak_status
 kamak_client_cancel_task(kamak_client *client, kamak_str task_id,
                          const kamak_client_request_options *options, kamak_client_request **out);
@@ -654,7 +672,10 @@ KAMAK_API bool kamak_client_request_cached(const kamak_client_request *request);
 /** The request's method. */
 KAMAK_API kamak_str kamak_client_request_method(const kamak_client_request *request);
 
-/** The id of the task the server turned the request into, or empty. */
+/**
+ * The id of the task the server turned the request into, or empty.
+ * **Experimental**: may change in a minor release (see VERSIONING.md).
+ */
 KAMAK_API kamak_str kamak_client_request_task_id(const kamak_client_request *request);
 
 /**
@@ -741,11 +762,23 @@ KAMAK_API void kamak_client_input_fail(kamak_client_input *input, kamak_status s
 /** An MCP server engine (kamak/server.h). */
 typedef struct kamak_server kamak_server;
 
+/** Options for kamak_memory_transport_create(). */
+typedef struct kamak_memory_transport_options {
+    uint32_t struct_size; /**< sizeof(kamak_memory_transport_options); set by the INIT macro. */
+    /**
+     * Behave like Streamable HTTP: the server sees the request metadata
+     * headers and validates them, and each request is its own cancellable
+     * exchange. Default false: behave like stdio.
+     */
+    bool http;
+} kamak_memory_transport_options;
+
+/** Initializes an ::kamak_memory_transport_options with its defaults. */
+#define KAMAK_MEMORY_TRANSPORT_OPTIONS_INIT KAMAK_STRUCT_INIT(kamak_memory_transport_options)
+
 /**
  * A transport that dispatches to @p server in-process, for tests and
- * embedding. With @p http true it behaves like Streamable HTTP: the server
- * sees the request metadata headers and validates them, and each request is
- * its own cancellable exchange. Otherwise it behaves like stdio. The server
+ * embedding. @p options may be NULL. The server
  * must outlive the client. Set @p out to #KAMAK_CLIENT_TRANSPORT_INIT first.
  *
  * kamak_client_destroy() cancels the requests in flight and waits, without a
@@ -753,9 +786,9 @@ typedef struct kamak_server kamak_server;
  * (#KAMAK_PENDING) must be completed first, or by another thread: a thread that
  * destroys the client before completing the call itself waits forever.
  */
-KAMAK_NODISCARD KAMAK_API kamak_status kamak_memory_transport_create(kamak_server *server,
-                                                                     bool http,
-                                                                     kamak_client_transport *out);
+KAMAK_NODISCARD KAMAK_API kamak_status
+kamak_memory_transport_create(kamak_server *server, const kamak_memory_transport_options *options,
+                              kamak_client_transport *out);
 
 KAMAK_END_DECLS
 

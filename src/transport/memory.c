@@ -209,7 +209,7 @@ static kamak_status m_send(void *ctx, const kamak_client_message *msg)
     x->next = t->xs;
     t->xs = x;
     kamak__mutex_unlock(&t->mu);
-    kamak_sink sink = {x_send, x_done, x};
+    kamak_sink sink = {(uint32_t)sizeof(kamak_sink), x_send, x_done, x};
     kamak_status st = kamak_server_dispatch(t->srv, &in, &sink);
     if (st != KAMAK_OK && st != KAMAK_PENDING) {
         x_done(x); /* the engine did not take the exchange */
@@ -328,12 +328,21 @@ static void m_destroy(void *ctx)
     kamak__free(t->alloc, t);
 }
 
-kamak_status kamak_memory_transport_create(kamak_server *server, bool http,
+kamak_status kamak_memory_transport_create(kamak_server *server,
+                                           const kamak_memory_transport_options *options,
                                            kamak_client_transport *out)
 {
     if (server == NULL || !KAMAK__OUT_VALID(out)) {
         return KAMAK_ERR_INVALID_ARGUMENT;
     }
+    kamak_memory_transport_options o = KAMAK_MEMORY_TRANSPORT_OPTIONS_INIT;
+    if (options != NULL) {
+        if (!KAMAK__OPTS_VALID(options, kamak_memory_transport_options)) {
+            return KAMAK__OPTS_ERROR(options, kamak_memory_transport_options);
+        }
+        memcpy(&o, options, options->struct_size);
+    }
+    bool http = o.http;
     const kamak_allocator *alloc = kamak_allocator_default();
     mem_tr *t = kamak__calloc(alloc, 1, sizeof *t);
     if (t == NULL) {
@@ -354,7 +363,7 @@ kamak_status kamak_memory_transport_create(kamak_server *server, bool http,
     kamak__mutex_init(&t->mu);
     kamak__cond_init(&t->cv);
     if (t->session != NULL) {
-        kamak_sink unsolicited = {session_send, NULL, t};
+        kamak_sink unsolicited = {(uint32_t)sizeof(kamak_sink), session_send, NULL, t};
         kamak_session_set_sink(t->session, &unsolicited);
     }
     kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;

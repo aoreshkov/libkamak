@@ -94,7 +94,7 @@ static kamak_status serve_public(kamak_server *srv)
 {
     static const kamak_str hosts[] = {KAMAK_STR_INIT("mcp.example.com")};
     static const kamak_str origins[] = {KAMAK_STR_INIT("https://app.example.com")};
-    kamak_http_options http = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options http = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     http.allowed_hosts = hosts;
     http.allowed_host_count = 1;
     http.allowed_origins = origins; /* browsers send Origin; other clients usually do not */
@@ -106,7 +106,7 @@ static kamak_status serve_public(kamak_server *srv)
 }
 ```
 
-`kamak_http_options` holds everything about the MCP endpoint itself: these
+`kamak_http_endpoint_options` holds everything about the MCP endpoint itself: these
 checks, the body size limit, sessions, stream resumption and
 [authorization](authorization.md). It is the same struct for the built-in
 server and for the adapter below.
@@ -160,7 +160,11 @@ static kamak_http_exchange *on_kamak_request(kamak_http_endpoint *ep, kamak_str 
     req.headers = headers;
     req.header_count = header_count;
     req.body = body; /* the complete body */
-    kamak_http_responder responder = {res_start, res_write, res_end, res};
+    kamak_http_responder responder = KAMAK_HTTP_RESPONDER_INIT;
+    responder.start = res_start;
+    responder.write = res_write;
+    responder.end = res_end;
+    responder.ctx = res;
     kamak_http_exchange *x = NULL;
     kamak_status st = kamak_http_handle(ep, &req, &responder, &x);
     if (st != KAMAK_OK && st != KAMAK_PENDING) {
@@ -216,7 +220,7 @@ notifications sent while its client is away are kept for it, and a `GET`
 without `Last-Event-ID` replaces it with a new stream:
 
 ```c
-static void enable_stream_resumption(kamak_http_options *http)
+static void enable_stream_resumption(kamak_http_endpoint_options *http)
 {
     http->sse_replay_bytes = 256 * 1024;  /* events kept per stream */
     http->sse_replay_timeout_ms = 120000; /* how long a dropped stream waits */
@@ -260,7 +264,9 @@ static void channel_received(kamak_server *srv, kamak_conn *conn, kamak_session 
     in.message = message;
     in.conn = conn;                           /* scope of request ids, for cancellation */
     in.session = session;                     /* NULL: no sessions; `initialize` is refused */
-    kamak_sink sink = {channel_send, NULL, ch}; /* ch must outlive the exchange */
+    kamak_sink sink = KAMAK_SINK_INIT;
+    sink.send = channel_send;
+    sink.ctx = ch;                            /* must outlive the exchange */
     kamak_status st = kamak_server_dispatch(srv, &in, &sink);
     if (st != KAMAK_OK && st != KAMAK_PENDING) {
         fprintf(stderr, "dispatch: %s\n", kamak_status_str(st));
@@ -357,7 +363,9 @@ embeds a server it also uses:
 static kamak_status connect_in_process(kamak_server *srv, kamak_client **out)
 {
     kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
-    kamak_status st = kamak_memory_transport_create(srv, true /* behave like HTTP */, &tr);
+    kamak_memory_transport_options mo = KAMAK_MEMORY_TRANSPORT_OPTIONS_INIT;
+    mo.http = true; /* behave like HTTP */
+    kamak_status st = kamak_memory_transport_create(srv, &mo, &tr);
     if (st != KAMAK_OK) {
         return st;
     }
@@ -369,8 +377,8 @@ static kamak_status connect_in_process(kamak_server *srv, kamak_client **out)
 ```
 
 With `http` true, the server sees the request headers of Streamable HTTP and
-checks them, and each request is its own exchange; with false it behaves
-like stdio. The server must outlive the client.
+checks them, and each request is its own exchange; without it, or with NULL
+options, it behaves like stdio. The server must outlive the client.
 
 ## External event loops
 

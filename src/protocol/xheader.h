@@ -34,7 +34,7 @@ KAMAK__HIDDEN bool kamak__ascii_ieq(kamak_str a, kamak_str b);
  * KAMAK_ERR_INVALID_ARGUMENT with a static *reason for an invalid schema, or
  * KAMAK_ERR_NO_MEMORY.
  */
-KAMAK__HIDDEN kamak_status kamak__xhdr_collect(const kamak_allocator *alloc, kamak_arena *arena,
+KAMAK__HIDDEN kamak_status kamak__xhdr_collect(const kamak_allocator *alloc, kamak__arena *arena,
                                                const kamak_json *schema, kamak__hdr_param **out,
                                                size_t *count, const char **reason);
 
@@ -47,7 +47,7 @@ KAMAK__HIDDEN const kamak_json *kamak__xhdr_lookup(const kamak_json *arguments,
  * trailing whitespace and does not look like the sentinel, otherwise as
  * `=?base64?{base64 of the UTF-8 bytes}?=`. The result is in @p arena.
  */
-KAMAK__HIDDEN kamak_status kamak__xhdr_encode(kamak_arena *arena, kamak_str value, kamak_str *out);
+KAMAK__HIDDEN kamak_status kamak__xhdr_encode(kamak__arena *arena, kamak_str value, kamak_str *out);
 
 /* The value of an integer within the JavaScript safe range, however it is written (`42`, `42.0`,
  * `4.2e1`). False for anything else. */
@@ -62,7 +62,7 @@ KAMAK__HIDDEN bool kamak__xhdr_mirrored(const kamak_json *value);
  * kamak__xhdr_encode(), integers in decimal, booleans as `true`/`false`. Sets
  * *present to false (and succeeds) for values that are not mirrored.
  */
-KAMAK__HIDDEN kamak_status kamak__xhdr_render(kamak_arena *arena, const kamak_json *value,
+KAMAK__HIDDEN kamak_status kamak__xhdr_render(kamak__arena *arena, const kamak_json *value,
                                               kamak_str *out, bool *present);
 
 #endif /* KAMAK_XHEADER_H */

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "internal.h"
 #include "kamak/kamak.h"
 #include "spec_examples.h"
 #include "test_alloc.h"
@@ -26,7 +27,7 @@ UTEST(json, parse_and_access)
 {
     const char *text = "{\"id\":42,\"neg\":-7,\"pi\":3.25,\"ok\":true,\"name\":\"caf\\u00e9\","
                        "\"nul\":null,\"list\":[1,\"two\",[3]],\"obj\":{\"k\":\"v\"}}";
-    kamak_json_error err;
+    kamak_json_error err = KAMAK_JSON_ERROR_INIT;
     kamak_json_doc *doc = NULL;
     ASSERT_EQ(KAMAK_OK, kamak_json_parse(text, strlen(text), NULL, NULL, &doc, &err));
     const kamak_json *root = kamak_json_doc_root(doc);
@@ -167,7 +168,7 @@ static char *nested(int depth, const char *inner)
 
 UTEST(json, depth_limit)
 {
-    kamak_json_error err;
+    kamak_json_error err = KAMAK_JSON_ERROR_INIT;
     kamak_json_doc *doc = NULL;
     char *ok = nested(64, "");
     ASSERT_EQ(KAMAK_OK, kamak_json_parse(ok, strlen(ok), NULL, NULL, &doc, &err));
@@ -189,10 +190,10 @@ UTEST(json, depth_limit)
     free(str);
 
     kamak_json_limits lim = KAMAK_JSON_LIMITS_INIT;
-    lim.max_depth = 0;
-    ASSERT_EQ(KAMAK_OK, parse_lim("\"scalar\"", &lim, &doc));
+    lim.max_depth = 1;
+    ASSERT_EQ(KAMAK_OK, parse_lim("[1]", &lim, &doc));
     kamak_json_doc_free(doc);
-    ASSERT_EQ(KAMAK_ERR_LIMIT_EXCEEDED, parse_lim("[]", &lim, &doc));
+    ASSERT_EQ(KAMAK_ERR_LIMIT_EXCEEDED, parse_lim("[[]]", &lim, &doc));
 }
 
 UTEST(json, duplicate_keys)
@@ -269,9 +270,96 @@ UTEST(json, limits_struct_versioning)
     ASSERT_EQ(KAMAK_ERR_LIMIT_EXCEEDED, parse_lim("[[1]]", &lim, &doc));
 }
 
+/* A limit of 0 is its default. */
+UTEST(json, zero_limits_are_the_defaults)
+{
+    const struct {
+        const kamak_json_limits lim;
+    } cases[] = {
+        {KAMAK_JSON_LIMITS_INIT},
+        {{.struct_size = (uint32_t)sizeof(kamak_json_limits), .max_depth = 64}},
+        {{.struct_size = (uint32_t)sizeof(uint32_t)}}, /* only struct_size: nothing else is read */
+    };
+    size_t string_max = (size_t)1024 * 1024;
+    size_t input_max = 4 * string_max;
+    size_t items_max = 100000;
+    char *buf = malloc(input_max + 1);
+    ASSERT_TRUE(buf != NULL);
+    for (size_t i = 0; i < KAMAK__ARRAY_LEN(cases); i++) {
+        const kamak_json_limits *lim = &cases[i].lim;
+        kamak_json_doc *doc = NULL;
+        for (size_t over = 0; over < 2; over++) {
+            kamak_status want = over ? KAMAK_ERR_LIMIT_EXCEEDED : KAMAK_OK;
+            size_t depth = 64 + over;
+            memset(buf, '[', depth);
+            memset(buf + depth, ']', depth);
+            EXPECT_EQ(want, kamak_json_parse(buf, 2 * depth, lim, NULL, &doc, NULL));
+            kamak_json_doc_free(doc);
+            size_t len = string_max + over;
+            memset(buf, 'a', len + 2);
+            buf[0] = buf[len + 1] = '"';
+            EXPECT_EQ(want, kamak_json_parse(buf, len + 2, lim, NULL, &doc, NULL));
+            kamak_json_doc_free(doc);
+            size_t items = items_max + over;
+            buf[0] = '[';
+            for (size_t k = 0; k < items; k++) {
+                buf[1 + 2 * k] = '1';
+                buf[2 + 2 * k] = k + 1 < items ? ',' : ']';
+            }
+            EXPECT_EQ(want, kamak_json_parse(buf, 1 + 2 * items, lim, NULL, &doc, NULL));
+            kamak_json_doc_free(doc);
+            memset(buf, ' ', input_max + over);
+            buf[0] = '1';
+            EXPECT_EQ(want, kamak_json_parse(buf, input_max + over, lim, NULL, &doc, NULL));
+            kamak_json_doc_free(doc);
+        }
+    }
+    free(buf);
+}
+
+/* A kamak_json_error that was not initialized is refused and not written to. */
+UTEST(json, error_struct_versioning)
+{
+    struct {
+        kamak_json_error err;
+        unsigned char after[16];
+    } box;
+    kamak_json_doc *doc = NULL;
+    kamak_json_partial *p = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak_json_partial_create(NULL, NULL, &p));
+    ASSERT_EQ(KAMAK_OK, kamak_json_partial_append(p, "x", 1));
+    static const uint32_t small[] = {0, 3, (uint32_t)offsetof(kamak_json_error, message),
+                                     (uint32_t)offsetof(kamak_json_error, message) + 95};
+    for (size_t i = 0; i < KAMAK__ARRAY_LEN(small); i++) {
+        memset(&box, 0xAB, sizeof box);
+        box.err.struct_size = small[i];
+        EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT,
+                  kamak_json_parse("{}", 2, NULL, NULL, &doc, &box.err));
+        EXPECT_TRUE(doc == NULL);
+        EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_json_partial_finish(p, &doc, &box.err));
+        EXPECT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_json_partial_finish(NULL, &doc, &box.err));
+        kamak_json_partial_error(p, &box.err);
+        const unsigned char *bytes = (const unsigned char *)&box;
+        for (size_t k = sizeof(uint32_t); k < sizeof box; k++) {
+            ASSERT_EQ(0xAB, bytes[k]);
+        }
+    }
+    /* A newer caller's longer struct: the members known here are filled in. */
+    memset(&box, 0xAB, sizeof box);
+    box.err.struct_size = (uint32_t)sizeof box;
+    EXPECT_EQ(KAMAK_ERR_PARSE, kamak_json_parse("{", 1, NULL, NULL, &doc, &box.err));
+    EXPECT_EQ(KAMAK_ERR_PARSE, box.err.status);
+    EXPECT_NE('\0', box.err.message[0]);
+    EXPECT_EQ(sizeof box, (size_t)box.err.struct_size);
+    for (size_t k = 0; k < sizeof box.after; k++) {
+        ASSERT_EQ(0xAB, box.after[k]);
+    }
+    kamak_json_partial_free(p);
+}
+
 UTEST(json, error_details)
 {
-    kamak_json_error err;
+    kamak_json_error err = KAMAK_JSON_ERROR_INIT;
     kamak_json_doc *doc = NULL;
     ASSERT_EQ(KAMAK_ERR_PARSE, kamak_json_parse("[1,,2]", 6, NULL, NULL, &doc, &err));
     ASSERT_EQ(KAMAK_ERR_PARSE, err.status);
@@ -281,7 +369,7 @@ UTEST(json, error_details)
 
 static size_t error_offset(const char *text, const kamak_json_limits *lim, kamak_status want)
 {
-    kamak_json_error err;
+    kamak_json_error err = KAMAK_JSON_ERROR_INIT;
     kamak_json_doc *doc = NULL;
     kamak_status st = kamak_json_parse(text, strlen(text), lim, NULL, &doc, &err);
     kamak_json_doc_free(doc);
@@ -337,7 +425,7 @@ UTEST(json, a_value_is_placed_once)
     kamak_json_builder_free(b);
 
     ASSERT_EQ(KAMAK_OK, kamak_json_builder_create(NULL, &b));
-    kamak_json_mut *obj = kamak_json_mut_parse(b, KAMAK_STR("{\"a\":{\"b\":1}}"));
+    kamak_json_mut *obj = kamak_json_mut_parse(b, KAMAK_STR("{\"a\":{\"b\":1}}"), NULL);
     kamak_json_mut *inner = kamak_json_mut_obj_get(obj, KAMAK_STR("a"));
     ASSERT_TRUE(inner != NULL);
     EXPECT_EQ(KAMAK_OK, kamak_json_mut_obj_put(b, obj, KAMAK_STR("a"), inner)); /* where it is */
@@ -390,9 +478,9 @@ UTEST(json, builder)
     ASSERT_EQ(KAMAK_OK, kamak_json_mut_obj_put(b, root, KAMAK_STR("jsonrpc"),
                                                kamak_json_mut_string(b, KAMAK_STR("2.0"))));
     ASSERT_EQ(KAMAK_OK, kamak_json_mut_obj_put(b, root, KAMAK_STR("list"), arr));
-    ASSERT_EQ(KAMAK_OK,
-              kamak_json_mut_obj_put(b, root, KAMAK_STR("schema"),
-                                     kamak_json_mut_parse(b, KAMAK_STR("{\"type\":\"object\"}"))));
+    ASSERT_EQ(KAMAK_OK, kamak_json_mut_obj_put(
+                            b, root, KAMAK_STR("schema"),
+                            kamak_json_mut_parse(b, KAMAK_STR("{\"type\":\"object\"}"), NULL)));
     /* Put replaces an existing member. */
     ASSERT_EQ(KAMAK_OK, kamak_json_mut_obj_put(b, root, KAMAK_STR("jsonrpc"),
                                                kamak_json_mut_string(b, KAMAK_STR("2.0"))));
@@ -452,7 +540,7 @@ UTEST(json, builder_sticky_errors)
     kamak_json_builder_free(b);
 
     ASSERT_EQ(KAMAK_OK, kamak_json_builder_create(NULL, &b));
-    ASSERT_TRUE(kamak_json_mut_parse(b, KAMAK_STR("{bad")) == NULL);
+    ASSERT_TRUE(kamak_json_mut_parse(b, KAMAK_STR("{bad"), NULL) == NULL);
     ASSERT_EQ(KAMAK_ERR_PARSE, kamak_json_builder_status(b));
     kamak_json_builder_free(b);
 
@@ -550,7 +638,7 @@ UTEST(json, spec_examples_roundtrip)
         char *text = read_file(kamak_spec_examples[i], &len);
         ASSERT_TRUE(text != NULL);
         kamak_json_doc *doc = NULL;
-        kamak_json_error err;
+        kamak_json_error err = KAMAK_JSON_ERROR_INIT;
         kamak_status st = kamak_json_parse(text, len, NULL, NULL, &doc, &err);
         if (st != KAMAK_OK) {
             printf("%s: %s at %zu\n", kamak_spec_examples[i], err.message, err.offset);
@@ -684,12 +772,12 @@ UTEST(json, raw_values_are_checked)
         /* Sticky: once failed, raw values are not created either. */
         if (cases[i].want != KAMAK_OK) {
             EXPECT_TRUE(kamak_json_mut_raw(b, KAMAK_STR("1"), NULL) == NULL);
-            EXPECT_TRUE(kamak_json_mut_parse_ex(b, KAMAK_STR("1"), NULL) == NULL);
+            EXPECT_TRUE(kamak_json_mut_parse(b, KAMAK_STR("1"), NULL) == NULL);
         }
         kamak_json_builder_free(b);
     }
     EXPECT_TRUE(kamak_json_mut_raw(NULL, KAMAK_STR("1"), NULL) == NULL);
-    EXPECT_TRUE(kamak_json_mut_parse_ex(NULL, KAMAK_STR("1"), NULL) == NULL);
+    EXPECT_TRUE(kamak_json_mut_parse(NULL, KAMAK_STR("1"), NULL) == NULL);
 }
 
 UTEST(json, parse_ex_applies_its_limits)
@@ -698,7 +786,7 @@ UTEST(json, parse_ex_applies_its_limits)
     ASSERT_EQ(KAMAK_OK, kamak_json_builder_create(NULL, &b));
     kamak_json_limits small = KAMAK_JSON_LIMITS_INIT;
     small.max_string_bytes = 2;
-    EXPECT_TRUE(kamak_json_mut_parse_ex(b, KAMAK_STR("\"abc\""), &small) == NULL);
+    EXPECT_TRUE(kamak_json_mut_parse(b, KAMAK_STR("\"abc\""), &small) == NULL);
     EXPECT_EQ(KAMAK_ERR_LIMIT_EXCEEDED, kamak_json_builder_status(b));
     kamak_json_builder_free(b);
 
@@ -710,13 +798,13 @@ UTEST(json, parse_ex_applies_its_limits)
     big[0] = '[';
     big[n - 1] = ']';
     ASSERT_EQ(KAMAK_OK, kamak_json_builder_create(NULL, &b));
-    EXPECT_TRUE(kamak_json_mut_parse(b, (kamak_str){big, n}) == NULL);
+    EXPECT_TRUE(kamak_json_mut_parse(b, (kamak_str){big, n}, NULL) == NULL);
     EXPECT_EQ(KAMAK_ERR_LIMIT_EXCEEDED, kamak_json_builder_status(b));
     kamak_json_builder_free(b);
     kamak_json_limits large = KAMAK_JSON_LIMITS_INIT;
     large.max_input_bytes = n;
     ASSERT_EQ(KAMAK_OK, kamak_json_builder_create(NULL, &b));
-    kamak_json_mut *v = kamak_json_mut_parse_ex(b, (kamak_str){big, n}, &large);
+    kamak_json_mut *v = kamak_json_mut_parse(b, (kamak_str){big, n}, &large);
     EXPECT_EQ(KAMAK_JSON_ARRAY, kamak_json_mut_type_of(v));
     char *out = mut_text(b, v);
     EXPECT_STREQ("[]", out);

@@ -106,8 +106,10 @@ static kamak_status tool_book(kamak_call *call, void *user)
     if (answer == NULL) {
         kamak_json_builder *jb = kamak_call_builder(call);
         kamak_json_mut *schema = kamak_json_mut_parse(
-            jb, KAMAK_STR("{\"type\":\"object\",\"properties\":{\"ok\":{\"type\":\"boolean\"}},"
-                          "\"required\":[\"ok\"]}"));
+            jb,
+            KAMAK_STR("{\"type\":\"object\",\"properties\":{\"ok\":{\"type\":\"boolean\"}},"
+                      "\"required\":[\"ok\"]}"),
+            NULL);
         kamak_status st = kamak_call_request_elicitation(call, KAMAK_STR("confirm"),
                                                          KAMAK_STR("Book the flight?"), schema);
         if (st != KAMAK_OK) {

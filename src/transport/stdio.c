@@ -202,7 +202,7 @@ static kamak_status dispatch_line(kamak_server *srv, stdio_state *s, kamak_conn 
     in.message = line;
     in.conn = conn;
     in.session = session;
-    kamak_sink sink = {sink_send, sink_done, s};
+    kamak_sink sink = {(uint32_t)sizeof(kamak_sink), sink_send, sink_done, s};
     kamak_status st = kamak_server_dispatch(srv, &in, &sink);
     if (st == KAMAK_OK || st == KAMAK_PENDING) {
         return KAMAK_OK;
@@ -262,7 +262,7 @@ kamak_status kamak_stdio_serve(kamak_server *srv, const kamak_stdio_options *opt
     kamak__mutex_init(&s.out_mu);
     kamak__mutex_init(&s.mu);
     kamak__cond_init(&s.cv);
-    kamak_sink unsolicited = {notify_send, NULL, &s};
+    kamak_sink unsolicited = {(uint32_t)sizeof(kamak_sink), notify_send, NULL, &s};
     kamak_session_set_sink(session, &unsolicited);
 
     enum { CHUNK = 64 * 1024 };

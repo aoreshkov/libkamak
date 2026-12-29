@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "internal.h"
 #include "kamak/kamak.h"
 #include "test_alloc.h"
 #include "utest.h"
@@ -61,50 +62,50 @@ UTEST(arena, alignment_strdup_and_reset)
 {
     test_alloc t;
     test_alloc_init(&t, -1);
-    kamak_arena *a = NULL;
-    ASSERT_EQ(KAMAK_OK, kamak_arena_create(&t.base, 256, 0, &a));
+    kamak__arena *a = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak__arena_create(&t.base, 256, 0, &a));
 
-    char *c = kamak_arena_alloc(a, 1, 1);
+    char *c = kamak__arena_alloc(a, 1, 1);
     ASSERT_TRUE(c != NULL);
-    uint64_t *q = kamak_arena_alloc(a, sizeof *q, _Alignof(uint64_t));
+    uint64_t *q = kamak__arena_alloc(a, sizeof *q, _Alignof(uint64_t));
     ASSERT_TRUE(q != NULL);
     ASSERT_EQ((uintptr_t)0, (uintptr_t)q % _Alignof(uint64_t));
-    void *m = kamak_arena_alloc(a, 3, 0);
+    void *m = kamak__arena_alloc(a, 3, 0);
     ASSERT_EQ((uintptr_t)0, (uintptr_t)m % TEST_MAX_ALIGN);
 
-    kamak_str s = kamak_arena_strdup(a, KAMAK_STR("hello"));
+    kamak_str s = kamak__arena_strdup(a, KAMAK_STR("hello"));
     ASSERT_EQ((size_t)5, s.len);
     ASSERT_STREQ("hello", s.ptr);
 
     /* Oversized request gets a dedicated block. */
-    void *big = kamak_arena_alloc(a, 10000, 0);
+    void *big = kamak__arena_alloc(a, 10000, 0);
     ASSERT_TRUE(big != NULL);
     memset(big, 0xAB, 10000);
-    size_t fp = kamak_arena_footprint(a);
+    size_t fp = kamak__arena_footprint(a);
     ASSERT_GT(fp, (size_t)10000);
 
-    kamak_arena_reset(a);
-    ASSERT_LT(kamak_arena_footprint(a), fp);
-    ASSERT_TRUE(kamak_arena_alloc(a, 8, 0) != NULL);
+    kamak__arena_reset(a);
+    ASSERT_LT(kamak__arena_footprint(a), fp);
+    ASSERT_TRUE(kamak__arena_alloc(a, 8, 0) != NULL);
 
-    kamak_arena_destroy(a);
+    kamak__arena_destroy(a);
     ASSERT_EQ(0L, t.live);
 }
 
 UTEST(arena, rejects_bad_requests)
 {
-    kamak_arena *a = NULL;
-    ASSERT_EQ(KAMAK_OK, kamak_arena_create(NULL, 0, 0, &a));
-    ASSERT_TRUE(kamak_arena_alloc(a, 0, 0) == NULL);
-    ASSERT_TRUE(kamak_arena_alloc(a, 8, 3) == NULL);                  /* not a power of two */
-    ASSERT_TRUE(kamak_arena_alloc(a, 8, TEST_MAX_ALIGN * 2) == NULL); /* over the maximum */
-    ASSERT_TRUE(kamak_arena_alloc(a, 8, TEST_MAX_ALIGN) != NULL);
-    ASSERT_TRUE(kamak_arena_alloc(a, SIZE_MAX, 1) == NULL); /* overflow */
-    ASSERT_TRUE(kamak_arena_alloc(a, SIZE_MAX - 8, 8) == NULL);
-    ASSERT_TRUE(kamak_arena_alloc(NULL, 8, 0) == NULL);
-    ASSERT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_arena_create(NULL, 0, 0, NULL));
-    kamak_arena_destroy(a);
-    kamak_arena_destroy(NULL);
+    kamak__arena *a = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak__arena_create(NULL, 0, 0, &a));
+    ASSERT_TRUE(kamak__arena_alloc(a, 0, 0) == NULL);
+    ASSERT_TRUE(kamak__arena_alloc(a, 8, 3) == NULL);                  /* not a power of two */
+    ASSERT_TRUE(kamak__arena_alloc(a, 8, TEST_MAX_ALIGN * 2) == NULL); /* over the maximum */
+    ASSERT_TRUE(kamak__arena_alloc(a, 8, TEST_MAX_ALIGN) != NULL);
+    ASSERT_TRUE(kamak__arena_alloc(a, SIZE_MAX, 1) == NULL); /* overflow */
+    ASSERT_TRUE(kamak__arena_alloc(a, SIZE_MAX - 8, 8) == NULL);
+    ASSERT_TRUE(kamak__arena_alloc(NULL, 8, 0) == NULL);
+    ASSERT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak__arena_create(NULL, 0, 0, NULL));
+    kamak__arena_destroy(a);
+    kamak__arena_destroy(NULL);
 }
 
 /* Blocks that are 8 bytes off maximal alignment, like malloc's on 32-bit Windows. */
@@ -124,63 +125,63 @@ static void off8_free(void *ctx, void *ptr)
 UTEST(arena, aligns_in_blocks_that_are_not)
 {
     kamak_allocator off8 = {off8_alloc, NULL, off8_free, NULL};
-    kamak_arena *a = NULL;
-    ASSERT_EQ(KAMAK_OK, kamak_arena_create(&off8, 256, 0, &a));
+    kamak__arena *a = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak__arena_create(&off8, 256, 0, &a));
     for (size_t size = 1; size < 600; size += 7) { /* also larger than a block */
         for (size_t align = 1; align <= TEST_MAX_ALIGN; align *= 2) {
-            unsigned char *p = kamak_arena_alloc(a, size, align);
+            unsigned char *p = kamak__arena_alloc(a, size, align);
             ASSERT_TRUE(p != NULL);
             ASSERT_EQ((uintptr_t)0, (uintptr_t)p % align);
             memset(p, 0xAB, size);
         }
     }
-    kamak_arena_destroy(a);
+    kamak__arena_destroy(a);
 }
 
 UTEST(arena, max_bytes_cap)
 {
-    kamak_arena *a = NULL;
-    ASSERT_EQ(KAMAK_OK, kamak_arena_create(NULL, 128, 1024, &a));
+    kamak__arena *a = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak__arena_create(NULL, 128, 1024, &a));
     int got = 0;
-    while (kamak_arena_alloc(a, 100, 1) != NULL) {
+    while (kamak__arena_alloc(a, 100, 1) != NULL) {
         got++;
         ASSERT_LT(got, 100);
     }
     ASSERT_GT(got, 0);
-    ASSERT_LE(kamak_arena_footprint(a), (size_t)1024);
-    kamak_arena_destroy(a);
+    ASSERT_LE(kamak__arena_footprint(a), (size_t)1024);
+    kamak__arena_destroy(a);
 }
 
 UTEST(arena, a_cap_below_the_block_size_is_usable)
 {
-    kamak_arena *a = NULL;
-    ASSERT_EQ(KAMAK_OK, kamak_arena_create(NULL, 0, 4096, &a)); /* a block is 4096 plus a header */
-    EXPECT_TRUE(kamak_arena_alloc(a, 1, 1) != NULL);
-    EXPECT_TRUE(kamak_arena_alloc(a, 3000, 1) != NULL);
-    EXPECT_TRUE(kamak_arena_alloc(a, 3000, 1) == NULL);
-    EXPECT_LE(kamak_arena_footprint(a), (size_t)4096);
-    kamak_arena_destroy(a);
+    kamak__arena *a = NULL;
+    ASSERT_EQ(KAMAK_OK, kamak__arena_create(NULL, 0, 4096, &a)); /* a block is 4096 plus a header */
+    EXPECT_TRUE(kamak__arena_alloc(a, 1, 1) != NULL);
+    EXPECT_TRUE(kamak__arena_alloc(a, 3000, 1) != NULL);
+    EXPECT_TRUE(kamak__arena_alloc(a, 3000, 1) == NULL);
+    EXPECT_LE(kamak__arena_footprint(a), (size_t)4096);
+    kamak__arena_destroy(a);
     /* What is left after a full block is usable too. */
-    ASSERT_EQ(KAMAK_OK, kamak_arena_create(NULL, 1024, 2048, &a));
-    EXPECT_TRUE(kamak_arena_alloc(a, 1024, 1) != NULL);
-    EXPECT_TRUE(kamak_arena_alloc(a, 512, 1) != NULL);
-    EXPECT_LE(kamak_arena_footprint(a), (size_t)2048);
-    kamak_arena_destroy(a);
+    ASSERT_EQ(KAMAK_OK, kamak__arena_create(NULL, 1024, 2048, &a));
+    EXPECT_TRUE(kamak__arena_alloc(a, 1024, 1) != NULL);
+    EXPECT_TRUE(kamak__arena_alloc(a, 512, 1) != NULL);
+    EXPECT_LE(kamak__arena_footprint(a), (size_t)2048);
+    kamak__arena_destroy(a);
 }
 
 UTEST(arena, out_of_memory)
 {
     test_alloc t;
     test_alloc_init(&t, 0);
-    kamak_arena *a = (kamak_arena *)&t; /* must be overwritten with NULL */
-    ASSERT_EQ(KAMAK_ERR_NO_MEMORY, kamak_arena_create(&t.base, 0, 0, &a));
+    kamak__arena *a = (kamak__arena *)&t; /* must be overwritten with NULL */
+    ASSERT_EQ(KAMAK_ERR_NO_MEMORY, kamak__arena_create(&t.base, 0, 0, &a));
     ASSERT_TRUE(a == NULL);
 
     test_alloc_init(&t, 1);
-    ASSERT_EQ(KAMAK_OK, kamak_arena_create(&t.base, 0, 0, &a));
-    ASSERT_TRUE(kamak_arena_alloc(a, 8, 0) == NULL);
-    ASSERT_TRUE(kamak_arena_alloc(a, 8, 0) != NULL);
-    kamak_arena_destroy(a);
+    ASSERT_EQ(KAMAK_OK, kamak__arena_create(&t.base, 0, 0, &a));
+    ASSERT_TRUE(kamak__arena_alloc(a, 8, 0) == NULL);
+    ASSERT_TRUE(kamak__arena_alloc(a, 8, 0) != NULL);
+    kamak__arena_destroy(a);
     ASSERT_EQ(0L, t.live);
 }
 

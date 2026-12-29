@@ -122,7 +122,7 @@ static kamak_status h_job(kamak_call *call, void *user)
         return kamak_call_add_text(call, KAMAK_STR("done"));
     }
     kamak_json_builder *b = kamak_call_builder(call);
-    kamak_json_mut *schema = kamak_json_mut_parse(b, KAMAK_STR("{\"type\":\"object\"}"));
+    kamak_json_mut *schema = kamak_json_mut_parse(b, KAMAK_STR("{\"type\":\"object\"}"), NULL);
     kamak_status s = kamak_call_request_elicitation(call, KAMAK_STR("q"), KAMAK_STR("?"), schema);
     return s == KAMAK_OK ? KAMAK_INPUT_REQUIRED : s;
 }
@@ -236,7 +236,7 @@ static kamak_status dispatch_on(kamak_server *srv, kamak_session *s, kamak_conn 
     in.principal = KAMAK_STR("fuzzer");
     in.session = s;
     in.conn = conn;
-    kamak_sink sink = {cap_send, cap_done, c};
+    kamak_sink sink = {(uint32_t)sizeof(kamak_sink), cap_send, cap_done, c};
     kamak_status st = kamak_server_dispatch(srv, &in, &sink);
     free(copy);
     CHECK(st == KAMAK_OK || st == KAMAK_PENDING);
@@ -392,7 +392,7 @@ static void run_session(char *msg, size_t len, bool fixed_init)
     CHECK(kamak_session_create(g_sess, &s) == KAMAK_OK);
     capture notes = {0};
     notes.notify_only = true;
-    kamak_sink note_sink = {cap_send, NULL, &notes};
+    kamak_sink note_sink = {(uint32_t)sizeof(kamak_sink), cap_send, NULL, &notes};
     kamak_session_set_sink(s, &note_sink);
     capture c[MAX_LINES + 2];
     size_t n = 0;

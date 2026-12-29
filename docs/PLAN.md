@@ -156,7 +156,7 @@ static kamak_status book_flight(kamak_call *call, void *user)
             return st != KAMAK_OK ? st
                                 : kamak_call_add_text(call, KAMAK_STR("this client cannot ask its user"));
         }
-        kamak_json_mut *schema = kamak_json_mut_parse(kamak_call_builder(call), KAMAK_STR(CONFIRM_SCHEMA));
+        kamak_json_mut *schema = kamak_json_mut_parse(kamak_call_builder(call), KAMAK_STR(CONFIRM_SCHEMA), NULL);
         kamak_status st = kamak_call_request_elicitation(call, KAMAK_STR("confirm"),
                                                      KAMAK_STR("Book this flight?"), schema);
         if (st == KAMAK_OK) {
@@ -614,7 +614,7 @@ Related prior art to study (not depend on) in P0: Espressif's ESP32 C SDK, for e
   - Entries are `kamak_poll_fd` (`fd`, `events`: `KAMAK_POLL_IN`, `KAMAK_POLL_OUT`, or `KAMAK_POLL_HANDLE` for a Windows event handle). Transports provide them through a new last member of `kamak_client_transport`, `fds`.
   - stdio: the pipe ends (event handles on Windows). Streamable HTTP: libcurl's sockets through `curl_multi_waitfds` (libcurl 8.11 and later) or `curl_multi_fdset`, with `curl_multi_timeout` bounded by pending reconnects.
   - The OAuth flow still blocks inside `kamak_client_poll()` (§11). A ready-made `kamak_loop` object was not added: the fd export covers the need.
-- **SSE stream replay** (#37; deferred from P4): with `kamak_http_options.sse_replay_bytes` set, a session's SSE response stream gives each event an `id` and keeps its latest events up to that many bytes.
+- **SSE stream replay** (#37; deferred from P4): with `kamak_http_endpoint_options.sse_replay_bytes` set, a session's SSE response stream gives each event an `id` and keeps its latest events up to that many bytes.
   - A client disconnect parks the stream instead of cancelling the request. A `GET` with the session id and `Last-Event-ID` replays the events after that id, then the stream carries on until the response. Resuming a stream that another connection still carries takes it over.
   - An id whose events are gone, or an unknown stream, gets 400 (404 stays for an expired session). A parked stream that is not resumed within `sse_replay_timeout_ms` (60 s by default) is cancelled.
   - The session's own `GET` stream (#41) gives its events ids too. The notifications sent while its client is away are kept and replayed to a `GET` with `Last-Event-ID`. A `GET` without it replaces a stream whose client has left; one while the stream is still connected gets 409. A left stream ends after `sse_replay_timeout_ms`, or on DELETE. Each session can hold up to `sse_replay_bytes` for it, so memory grows with `max_sessions` (`docs/DEPLOYMENT.md`).
@@ -657,7 +657,7 @@ Related prior art to study (not depend on) in P0: Espressif's ESP32 C SDK, for e
    - Local campaign of 2026-12-12: about 16 CPU-hours (24 workers × 40 min with libFuzzer's `-fork`), 468 M executions. Coverage rose from the old plateau of 3,755 edges to 4,177.
    - The nightly runs still start from the seeds, because the corpus is not kept between runs. Keeping it remains an option until OSS-Fuzz (P7) takes over.
 4. **P5 Authorization**: the next phase on the critical path.
-   - Resource server: done 2026-12-07. `kamak/auth.h`, set through `kamak_http_options.auth`.
+   - Resource server: done 2026-12-07. `kamak/auth.h`, set through `kamak_http_endpoint_options.auth`.
      - It serves the PRM document at the path-inserted well-known URI, through `kamak_http_endpoint_metadata()` or the built-in server's route.
      - It answers `401` (no token, with `resource_metadata` and the required `scope`), `400 invalid_request` (a malformed or repeated `Authorization`), `401 invalid_token` and `403 insufficient_scope`. The `403` lists every scope the operation needs.
      - Verification is left to the integrator's `verify` callback, which can use JWT validation or introspection. The library itself rejects a token whose reported audiences do not include the resource (or a configured audience), or whose expiry has passed. It does not trust the callback for these two.

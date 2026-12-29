@@ -25,8 +25,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     kamak_json_limits lim = KAMAK_JSON_LIMITS_INIT;
     lim.max_input_bytes = 1 << 20;
+    lim.max_depth = 64;
     kamak_json_doc *doc = NULL;
-    kamak_json_error err;
+    kamak_json_error err = KAMAK_JSON_ERROR_INIT;
     kamak_str input = {(const char *)data, size};
     kamak_status parsed = kamak_json_parse(input.ptr, input.len, &lim, NULL, &doc, &err);
     kamak_json_builder *rb = NULL;

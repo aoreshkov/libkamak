@@ -138,11 +138,51 @@ static inline char *kamak__malloc_str(const kamak_allocator *a, size_t len)
     return kamak__add_overflow(len, 1, &total) ? NULL : (char *)kamak__malloc(a, total);
 }
 
+/*
+ * A bump allocator. Allocations are released all at once by kamak__arena_reset()
+ * or kamak__arena_destroy(). Not thread-safe.
+ */
+typedef struct kamak__arena kamak__arena;
+
+/*
+ * Creates an arena.
+ *
+ * @param alloc      Backing allocator (NULL for the default). Must outlive the arena.
+ * @param block_size Preferred size of each backing block; 0 selects 4 KiB.
+ * @param max_bytes  Cap on the total size of the backing blocks, with their
+ *                   headers; 0 means unlimited. Allocations beyond the cap
+ *                   fail. The arena object itself, a few dozen bytes that also
+ *                   come from @p alloc, is not counted.
+ * @param out        Receives the arena.
+ */
+KAMAK_NODISCARD KAMAK__HIDDEN kamak_status kamak__arena_create(const kamak_allocator *alloc,
+                                                               size_t block_size, size_t max_bytes,
+                                                               kamak__arena **out);
+
+/* Destroys @p arena and every allocation made from it. */
+KAMAK__HIDDEN void kamak__arena_destroy(kamak__arena *arena);
+
+/*
+ * Allocates @p size bytes aligned to @p align: a power of two no greater than
+ * `alignof(max_align_t)`, or 0 for that maximum. Returns NULL on exhaustion, on
+ * overflow, on any other @p align, or if @p size is 0.
+ */
+KAMAK__HIDDEN void *kamak__arena_alloc(kamak__arena *arena, size_t size, size_t align);
+
+/* Copies @p s into the arena and NUL-terminates it. Returns {NULL, 0} on failure. */
+KAMAK__HIDDEN kamak_str kamak__arena_strdup(kamak__arena *arena, kamak_str s);
+
+/* Releases all allocations but keeps the first block for reuse. */
+KAMAK__HIDDEN void kamak__arena_reset(kamak__arena *arena);
+
+/* Total size of the backing blocks (for limits and metrics); see kamak__arena_create(). */
+KAMAK__HIDDEN size_t kamak__arena_footprint(const kamak__arena *arena);
+
 /* @p count elements of @p size bytes from @p arena; NULL if the size overflows. */
-static inline void *kamak__arena_alloc_n(kamak_arena *arena, size_t count, size_t size)
+static inline void *kamak__arena_alloc_n(kamak__arena *arena, size_t count, size_t size)
 {
     size_t total;
-    return kamak__mul_overflow(count, size, &total) ? NULL : kamak_arena_alloc(arena, total, 0);
+    return kamak__mul_overflow(count, size, &total) ? NULL : kamak__arena_alloc(arena, total, 0);
 }
 
 static inline void *kamak__realloc(const kamak_allocator *a, void *ptr, size_t old_size,
@@ -194,8 +234,14 @@ static inline void kamak__out_copy(void *out, const void *src, size_t size)
     memcpy(out, &n, sizeof n);
 }
 
-/* Copies the struct_size bytes of @p in over the defaults into @p out (NULL @p in: the defaults).
- * Fails as KAMAK__OPTS_ERROR would for a bad struct_size. */
+/* An optional kamak_json_error may be written: all members of its first version (0.4.0) are there.
+ * A larger one comes from a newer caller, who gets the members known here. */
+#define KAMAK__JSON_ERROR_OK(err)                                                                  \
+    ((err) == NULL ||                                                                              \
+     (err)->struct_size >= offsetof(kamak_json_error, message) + sizeof(err)->message)
+
+/* Copies the struct_size bytes of @p in into @p out and fills in the default of each limit that is
+ * 0 (NULL @p in: all of them). Fails as KAMAK__OPTS_ERROR would for a bad struct_size. */
 struct kamak_json_limits;
 kamak_status kamak__json_limits_resolve(const struct kamak_json_limits *in,
                                         struct kamak_json_limits *out);

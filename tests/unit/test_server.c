@@ -83,7 +83,7 @@ static kamak_status dispatch_p(kamak_server *srv, kamak_conn *conn, capture *c, 
     if (principal != NULL) {
         in.principal = kamak_str_from_cstr(principal);
     }
-    kamak_sink sink = {cap_send, cap_done, c};
+    kamak_sink sink = {(uint32_t)sizeof(kamak_sink), cap_send, cap_done, c};
     return kamak_server_dispatch(srv, &in, &sink);
 }
 
@@ -249,7 +249,7 @@ UTEST(server, reads_only_the_callers_struct_size)
     kamak_inbound *in = short_copy(&in_full, offsetof(kamak_inbound, principal));
     ASSERT_TRUE(in != NULL);
     capture c = {0};
-    kamak_sink sink = {cap_send, cap_done, &c};
+    kamak_sink sink = {(uint32_t)sizeof(kamak_sink), cap_send, cap_done, &c};
     EXPECT_EQ(KAMAK_OK, kamak_server_dispatch(srv, in, &sink));
     free(in);
     EXPECT_TRUE(strstr(cap_last(&c), "\"result\"") != NULL);
@@ -286,7 +286,10 @@ UTEST(server, lifecycle_and_registration_errors)
     ASSERT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_server_create(&o, &srv)); /* info missing */
     ASSERT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_server_create(NULL, &srv));
     kamak_str bad_version = KAMAK_STR("2024-11-05"); /* only the client implements it */
-    EXPECT_EQ(0, kamak_protocol_version_era(bad_version));
+    EXPECT_EQ(KAMAK_PROTOCOL_ERA_SESSION, kamak_protocol_version_era(bad_version));
+    EXPECT_EQ(KAMAK_PROTOCOL_ERA_STATELESS,
+              kamak_protocol_version_era(KAMAK_STR(KAMAK_PROTOCOL_2026_07_28)));
+    EXPECT_EQ(KAMAK_PROTOCOL_ERA_UNKNOWN, kamak_protocol_version_era(KAMAK_STR("2020-01-01")));
     o.info.name = KAMAK_STR("t");
     o.info.version = KAMAK_STR("1");
     o.versions = &bad_version;
@@ -327,8 +330,15 @@ UTEST(server, lifecycle_and_registration_errors)
     kamak_inbound in = KAMAK_INBOUND_INIT;
     in.message = KAMAK_STR("{}");
     ASSERT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_server_dispatch(srv, &in, NULL));
+    kamak_sink sink = {(uint32_t)sizeof(kamak_sink), cap_send, cap_done, &c};
+    sink.struct_size = 0;
+    ASSERT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_server_dispatch(srv, &in, &sink));
+    sink.struct_size = (uint32_t)sizeof sink + 8; /* from a newer libkamak */
+    ASSERT_EQ(KAMAK_ERR_UNSUPPORTED, kamak_server_dispatch(srv, &in, &sink));
+    sink.struct_size = (uint32_t)offsetof(kamak_sink, send); /* nothing set that is read */
+    ASSERT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_server_dispatch(srv, &in, &sink));
+    sink.struct_size = (uint32_t)sizeof sink;
     in.struct_size = 0;
-    kamak_sink sink = {cap_send, cap_done, &c};
     ASSERT_EQ(KAMAK_ERR_INVALID_ARGUMENT, kamak_server_dispatch(srv, &in, &sink));
     kamak_server_destroy(srv);
     kamak_server_destroy(NULL);
@@ -803,7 +813,7 @@ UTEST(server, complete_and_cancel_from_threads)
     locked_capture lc;
     memset(&lc, 0, sizeof lc);
     pthread_mutex_init(&lc.lock, NULL);
-    kamak_sink sink = {locked_send, locked_done, &lc};
+    kamak_sink sink = {(uint32_t)sizeof(kamak_sink), locked_send, locked_done, &lc};
     g_call_count = 0;
     for (int i = 0; i < THREADS; i++) {
         char req[256];
@@ -1263,7 +1273,7 @@ static kamak_status legacy_send(kamak_server *srv, kamak_session *s, capture *c,
     kamak_inbound in = KAMAK_INBOUND_INIT;
     in.message = kamak_str_from_cstr(json);
     in.session = s;
-    kamak_sink sink = {cap_send, cap_done, c};
+    kamak_sink sink = {(uint32_t)sizeof(kamak_sink), cap_send, cap_done, c};
     return kamak_server_dispatch(srv, &in, &sink);
 }
 
@@ -1635,7 +1645,7 @@ UTEST(server, batch_completes_from_threads)
     kamak_inbound in = KAMAK_INBOUND_INIT;
     in.message = kamak_str_from_cstr(body);
     in.session = s;
-    kamak_sink sink = {locked_send, locked_done, &lc};
+    kamak_sink sink = {(uint32_t)sizeof(kamak_sink), locked_send, locked_done, &lc};
     g_call_count = 0;
     ASSERT_EQ(KAMAK_PENDING, kamak_server_dispatch(srv, &in, &sink));
     ASSERT_EQ((size_t)THREADS, g_call_count);
@@ -1694,7 +1704,7 @@ static kamak_status send_as(kamak_server *srv, kamak_session *s, kamak_conn *con
     in.conn = conn;
     in.principal = KAMAK_STR("alice");
     in.scopes = KAMAK_STR("read");
-    kamak_sink sink = {cap_send, cap_done, c};
+    kamak_sink sink = {(uint32_t)sizeof(kamak_sink), cap_send, cap_done, c};
     return kamak_server_dispatch(srv, &in, &sink);
 }
 
@@ -1715,7 +1725,7 @@ UTEST(server, subscribe_check_decides_which_uris_are_watched)
     kamak_session *s = NULL;
     ASSERT_EQ(KAMAK_OK, kamak_session_create(srv, &s));
     capture notes = {0};
-    kamak_sink note_sink = {cap_send, NULL, &notes};
+    kamak_sink note_sink = {(uint32_t)sizeof(kamak_sink), cap_send, NULL, &notes};
     kamak_session_set_sink(s, &note_sink);
     capture c = {0};
     ASSERT_EQ(KAMAK_OK, send_as(srv, s, NULL, &c,
@@ -2580,7 +2590,7 @@ UTEST(server, legacy_session_oom_sweep)
             for (size_t i = 0; i < sizeof msgs / sizeof msgs[0]; i++) {
                 sent += legacy_send(srv, s, &c, msgs[i]) == KAMAK_OK;
             }
-            kamak_sink sink = {cap_send, cap_done, &notes};
+            kamak_sink sink = {(uint32_t)sizeof(kamak_sink), cap_send, cap_done, &notes};
             kamak_session_set_sink(s, &sink);
             kamak_status told = kamak_server_notify_resource_updated(srv, KAMAK_STR("test://a"));
             EXPECT_TRUE(told == KAMAK_OK || told == KAMAK_ERR_NO_MEMORY);
@@ -2675,7 +2685,7 @@ UTEST(server, notifications_wait_for_the_end_of_the_handshake)
         capture notes = {0};
         kamak_session *s = batch_session(srv, INIT_AS("2025-11-25"));
         ASSERT_TRUE(s != NULL);
-        kamak_sink sink = {cap_send, cap_done, &notes};
+        kamak_sink sink = {(uint32_t)sizeof(kamak_sink), cap_send, cap_done, &notes};
         kamak_session_set_sink(s, &sink);
         EXPECT_EQ(KAMAK_OK, kamak_server_notify_list_changed(srv, KAMAK_LIST_TOOLS));
         ASSERT_EQ(KAMAK_OK, legacy_send(srv, s, &c, PING(2)));
@@ -2725,7 +2735,7 @@ UTEST(server, messages_lost_for_memory)
     kamak_inbound in = KAMAK_INBOUND_INIT;
     in.message = KAMAK_STR(RUN(4, "ask"));
     in.session = s[0];
-    kamak_sink sink = {poor_send, poor_done, &poor};
+    kamak_sink sink = {(uint32_t)sizeof(kamak_sink), poor_send, poor_done, &poor};
     kamak_status st = kamak_server_dispatch(srv, &in, &sink);
     EXPECT_TRUE(st == KAMAK_OK || st == KAMAK_PENDING);
     EXPECT_EQ((size_t)1, poor.refused);
@@ -2759,8 +2769,8 @@ UTEST(server, messages_lost_for_memory)
     /* A session's notification: the other session still gets it, whichever is first. */
     for (size_t i = 0; i < 2; i++) {
         capture good = {0};
-        kamak_sink good_sink = {cap_send, NULL, &good};
-        kamak_sink poor_one = {poor_send, NULL, &poor};
+        kamak_sink good_sink = {(uint32_t)sizeof(kamak_sink), cap_send, NULL, &good};
+        kamak_sink poor_one = {(uint32_t)sizeof(kamak_sink), poor_send, NULL, &poor};
         poor.refused = 0;
         kamak_session_set_sink(s[i], &poor_one);
         kamak_session_set_sink(s[1 - i], &good_sink);
@@ -2855,7 +2865,7 @@ UTEST(server, legacy_lists_and_list_changes)
     kamak_session *s = batch_session(srv, INIT_AS("2025-11-25"));
     ASSERT_TRUE(s != NULL);
     capture notes = {0};
-    kamak_sink sink = {cap_send, cap_done, &notes};
+    kamak_sink sink = {(uint32_t)sizeof(kamak_sink), cap_send, cap_done, &notes};
     kamak_session_set_sink(s, &sink);
     capture c = {0};
     ASSERT_EQ(KAMAK_OK, legacy_send(srv, s, &c, LEGACY("resources/list", "{}")));
@@ -2920,7 +2930,7 @@ UTEST(server, legacy_resource_subscriptions_are_limited)
 
     /* Only the resources still subscribed to are announced. */
     capture notes = {0};
-    kamak_sink sink = {cap_send, cap_done, &notes};
+    kamak_sink sink = {(uint32_t)sizeof(kamak_sink), cap_send, cap_done, &notes};
     kamak_session_set_sink(s, &sink);
     EXPECT_EQ(KAMAK_OK, kamak_server_notify_resource_updated(srv, KAMAK_STR("file:///7")));
     EXPECT_EQ((size_t)0, notes.count);
@@ -3030,7 +3040,7 @@ UTEST(server, handlers_see_capabilities_and_scopes)
                            "\"sampling\":{\"tools\":{}}}}}}");
     in.scopes = KAMAK_STR("read administrator");
     capture c = {0};
-    kamak_sink sink = {cap_send, cap_done, &c};
+    kamak_sink sink = {(uint32_t)sizeof(kamak_sink), cap_send, cap_done, &c};
     ASSERT_EQ(KAMAK_OK, kamak_server_dispatch(srv, &in, &sink));
     EXPECT_TRUE(s.ran);
     EXPECT_TRUE(s.sampling);
@@ -3131,12 +3141,12 @@ static kamak_status h_request_input(kamak_call *call, void *user)
     const input_case *ic = user;
     kamak_json_builder *b = kamak_call_builder(call);
     kamak_json_mut *params =
-        ic->params != NULL ? kamak_json_mut_parse(b, kamak_str_from_cstr(ic->params)) : NULL;
+        ic->params != NULL ? kamak_json_mut_parse(b, kamak_str_from_cstr(ic->params), NULL) : NULL;
     g_input_got =
         kamak_call_request_input(call, KAMAK_STR("k"), kamak_str_from_cstr(ic->method), params);
     if (g_input_got == KAMAK_OK) {
         /* One per key, and no more than max_input_requests. */
-        kamak_json_mut *again = kamak_json_mut_parse(b, kamak_str_from_cstr(ic->params));
+        kamak_json_mut *again = kamak_json_mut_parse(b, kamak_str_from_cstr(ic->params), NULL);
         if (kamak_call_request_input(call, KAMAK_STR("k"), kamak_str_from_cstr(ic->method),
                                      again) != KAMAK_ERR_DUPLICATE_KEY ||
             kamak_call_request_input(call, KAMAK_STR("k2"), kamak_str_from_cstr(ic->method),

@@ -55,7 +55,7 @@ typedef struct hsess {
 struct kamak_http_endpoint {
     kamak_server *srv;
     const kamak_allocator *alloc;
-    kamak_arena *arena; /* copies of the allow-lists */
+    kamak__arena *arena; /* copies of the allow-lists */
     kamak_str *origins;
     size_t origin_count;
     bool any_origin;
@@ -135,7 +135,7 @@ static void streams_drop_all(kamak_http_endpoint *ep);
 /* Endpoint                                                                  */
 /* ------------------------------------------------------------------------- */
 
-static kamak_status copy_list(kamak_arena *a, const kamak_str *in, size_t n, kamak_str **out,
+static kamak_status copy_list(kamak__arena *a, const kamak_str *in, size_t n, kamak_str **out,
                               bool *any)
 {
     *out = NULL;
@@ -157,7 +157,7 @@ static kamak_status copy_list(kamak_arena *a, const kamak_str *in, size_t n, kam
         if (kamak_str_eq(in[i], KAMAK_STR("*"))) {
             *any = true;
         }
-        (*out)[i] = kamak_arena_strdup(a, in[i]);
+        (*out)[i] = kamak__arena_strdup(a, in[i]);
         if ((*out)[i].ptr == NULL) {
             return KAMAK_ERR_NO_MEMORY;
         }
@@ -165,20 +165,22 @@ static kamak_status copy_list(kamak_arena *a, const kamak_str *in, size_t n, kam
     return KAMAK_OK;
 }
 
-kamak_status kamak_http_endpoint_create(kamak_server *srv, const kamak_http_options *options,
+kamak_status kamak_http_endpoint_create(kamak_server *srv,
+                                        const kamak_http_endpoint_options *options,
                                         kamak_http_endpoint **out)
 {
     if (out == NULL) {
         return KAMAK_ERR_INVALID_ARGUMENT;
     }
     *out = NULL;
-    if (srv == NULL || (options != NULL && !KAMAK__OPTS_VALID(options, kamak_http_options))) {
-        return KAMAK__OPTS_ERROR(options, kamak_http_options);
+    if (srv == NULL ||
+        (options != NULL && !KAMAK__OPTS_VALID(options, kamak_http_endpoint_options))) {
+        return KAMAK__OPTS_ERROR(options, kamak_http_endpoint_options);
     }
     if (kamak__atomic_load(&srv->started) == 0) {
         return KAMAK_ERR_INVALID_ARGUMENT; /* it could only answer every request with an error */
     }
-    kamak_http_options o = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options o = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     if (options != NULL) {
         memcpy(&o, options, options->struct_size < sizeof o ? options->struct_size : sizeof o);
     }
@@ -197,7 +199,7 @@ kamak_status kamak_http_endpoint_create(kamak_server *srv, const kamak_http_opti
     ep->replay_bytes = ep->sessions_enabled ? o.sse_replay_bytes : 0;
     ep->replay_ms =
         o.sse_replay_timeout_ms != 0 ? o.sse_replay_timeout_ms : KAMAK__HTTP_DEFAULT_REPLAY_MS;
-    kamak_status st = kamak_arena_create(alloc, 0, 0, &ep->arena);
+    kamak_status st = kamak__arena_create(alloc, 0, 0, &ep->arena);
     if (st == KAMAK_OK) {
         st = copy_list(ep->arena, o.allowed_origins, o.allowed_origin_count, &ep->origins,
                        &ep->any_origin);
@@ -211,7 +213,7 @@ kamak_status kamak_http_endpoint_create(kamak_server *srv, const kamak_http_opti
         st = kamak__auth_rs_create(alloc, o.auth, &ep->auth);
     }
     if (st != KAMAK_OK) {
-        kamak_arena_destroy(ep->arena);
+        kamak__arena_destroy(ep->arena);
         kamak__free(alloc, ep);
         return st;
     }
@@ -247,7 +249,7 @@ void kamak_http_endpoint_destroy(kamak_http_endpoint *ep)
     kamak__cond_dispose(&ep->idle);
     kamak__mutex_dispose(&ep->mu);
     kamak__auth_rs_destroy(ep->auth);
-    kamak_arena_destroy(ep->arena);
+    kamak__arena_destroy(ep->arena);
     kamak__free(ep->alloc, ep);
 }
 
@@ -1593,7 +1595,7 @@ static kamak_status handle_get(kamak_http_endpoint *ep, const kamak_header *h, s
                                           ep->replay_bytes != 0, true);
         kamak__mutex_unlock(&x->mu);
         if (st == KAMAK_OK) {
-            kamak_sink sink = {stream_send, NULL, x};
+            kamak_sink sink = {(uint32_t)sizeof(kamak_sink), stream_send, NULL, x};
             kamak_session_set_sink(r->s, &sink);
         } else {
             r->stream = NULL; /* the client has gone: leave no stream that blocks the next GET */
@@ -1726,6 +1728,19 @@ kamak_status kamak_http_handle(kamak_http_endpoint *ep, const kamak_http_request
     return kamak__http_handle(ep, req, res, NULL, out);
 }
 
+/* Copies the struct_size bytes of the application's responder. */
+static kamak_status responder_resolve(const kamak_http_responder *in, kamak_http_responder *out)
+{
+    if (!KAMAK__OPTS_VALID(in, kamak_http_responder)) {
+        return KAMAK__OPTS_ERROR(in, kamak_http_responder);
+    }
+    memcpy(out, in, in->struct_size);
+    out->struct_size = (uint32_t)sizeof *out;
+    return out->start != NULL && out->write != NULL && out->end != NULL
+               ? KAMAK_OK
+               : KAMAK_ERR_INVALID_ARGUMENT;
+}
+
 kamak_status kamak__http_handle(kamak_http_endpoint *ep, const kamak_http_request *req,
                                 const kamak_http_responder *res, const kamak__http_watch *watch,
                                 kamak_http_exchange **out)
@@ -1733,10 +1748,12 @@ kamak_status kamak__http_handle(kamak_http_endpoint *ep, const kamak_http_reques
     if (out != NULL) {
         *out = NULL;
     }
-    if (ep == NULL || out == NULL || !KAMAK__OPTS_VALID(req, kamak_http_request) || res == NULL ||
-        res->start == NULL || res->write == NULL || res->end == NULL) {
+    if (ep == NULL || out == NULL || !KAMAK__OPTS_VALID(req, kamak_http_request)) {
         return KAMAK__OPTS_ERROR(req, kamak_http_request);
     }
+    kamak_http_responder to = KAMAK_HTTP_RESPONDER_INIT;
+    KAMAK__TRY(responder_resolve(res, &to));
+    res = &to;
     /* Only the struct_size bytes the caller has are read; later fields read as empty. */
     kamak_http_request full = KAMAK_HTTP_REQUEST_INIT;
     memcpy(&full, req, req->struct_size);
@@ -1874,7 +1891,7 @@ static kamak_status handle(kamak_http_endpoint *ep, const kamak_http_request *re
     in.headers = h;
     in.header_count = hn;
     in.session = session;
-    kamak_sink sink = {sink_send, sink_done, x};
+    kamak_sink sink = {(uint32_t)sizeof(kamak_sink), sink_send, sink_done, x};
     kamak_status st = kamak_server_dispatch(ep->srv, &in, &sink);
     if (provisional && !kamak_session_is_active(session)) {
         session_drop(ep, session); /* not an initialize after all */
@@ -2078,10 +2095,12 @@ kamak_str kamak_http_endpoint_metadata_path(const kamak_http_endpoint *ep)
 kamak_status kamak_http_endpoint_metadata(kamak_http_endpoint *ep, const kamak_http_request *req,
                                           const kamak_http_responder *res)
 {
-    if (ep == NULL || !KAMAK__OPTS_VALID(req, kamak_http_request) || res == NULL ||
-        res->start == NULL || res->write == NULL || res->end == NULL) {
+    if (ep == NULL || !KAMAK__OPTS_VALID(req, kamak_http_request)) {
         return KAMAK__OPTS_ERROR(req, kamak_http_request);
     }
+    kamak_http_responder to = KAMAK_HTTP_RESPONDER_INIT;
+    KAMAK__TRY(responder_resolve(res, &to));
+    res = &to;
     kamak_http_request full = KAMAK_HTTP_REQUEST_INIT; /* read only struct_size bytes */
     memcpy(&full, req, req->struct_size);
     req = &full;

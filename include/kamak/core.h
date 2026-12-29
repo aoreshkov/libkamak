@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /**
  * @file core.h
- * @brief Status codes, strings, allocators, arenas and version information.
+ * @brief Status codes, strings, allocators and version information.
  *
  * Conventions used by every libkamak header:
  *
@@ -15,7 +15,10 @@
  *   library reads only `struct_size` bytes, filling defaults for later fields, and
  *   refuses a struct larger than it knows with ::KAMAK_ERR_UNSUPPORTED. A struct the
  *   library fills in (a transport from its constructor) is initialised the same
- *   way, and the library writes only `struct_size` bytes of it. An option struct
+ *   way, and the library writes only `struct_size` bytes of it. So is
+ *   ::kamak_json_error, which must be initialised before every first use.
+ *   In option structs 0, NULL or an empty string selects the default, unless
+ *   the member says otherwise. An option struct
  *   points to another extensible struct (NULL: its defaults) rather than
  *   embedding it, and the library copies it at create.
  * - The `*_INIT` macros work in C11 and in C++11 and later.
@@ -225,46 +228,6 @@ KAMAK_API const kamak_allocator *kamak_allocator_default(void);
  * kamak_json_write()). @p alloc must be the allocator passed to that function.
  */
 KAMAK_API void kamak_free(const kamak_allocator *alloc, void *ptr);
-
-/**
- * A bump allocator. Allocations are released all at once by kamak_arena_reset()
- * or kamak_arena_destroy(). Not thread-safe.
- */
-typedef struct kamak_arena kamak_arena;
-
-/**
- * Creates an arena.
- *
- * @param alloc      Backing allocator (NULL for the default). Must outlive the arena.
- * @param block_size Preferred size of each backing block; 0 selects 4 KiB.
- * @param max_bytes  Cap on the total size of the backing blocks, with their
- *                   headers; 0 means unlimited. Allocations beyond the cap
- *                   fail. The arena object itself, a few dozen bytes that also
- *                   come from @p alloc, is not counted.
- * @param out        Receives the arena.
- */
-KAMAK_NODISCARD KAMAK_API kamak_status kamak_arena_create(const kamak_allocator *alloc,
-                                                          size_t block_size, size_t max_bytes,
-                                                          kamak_arena **out);
-
-/** Destroys @p arena and every allocation made from it. */
-KAMAK_API void kamak_arena_destroy(kamak_arena *arena);
-
-/**
- * Allocates @p size bytes aligned to @p align: a power of two no greater than
- * `alignof(max_align_t)`, or 0 for that maximum. Returns NULL on exhaustion, on
- * overflow, on any other @p align, or if @p size is 0.
- */
-KAMAK_API void *kamak_arena_alloc(kamak_arena *arena, size_t size, size_t align);
-
-/** Copies @p s into the arena and NUL-terminates it. Returns {NULL, 0} on failure. */
-KAMAK_API kamak_str kamak_arena_strdup(kamak_arena *arena, kamak_str s);
-
-/** Releases all allocations but keeps the first block for reuse. */
-KAMAK_API void kamak_arena_reset(kamak_arena *arena);
-
-/** Total size of the backing blocks (for limits and metrics); see kamak_arena_create(). */
-KAMAK_API size_t kamak_arena_footprint(const kamak_arena *arena);
 
 /* ------------------------------------------------------------------------- */
 /* Version                                                                   */

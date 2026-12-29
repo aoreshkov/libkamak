@@ -13,6 +13,11 @@
 #include "test_alloc.h"
 #include "utest.h"
 
+/* Options for kamak_memory_transport_create(), as an argument. */
+#define MEMORY_OPTIONS(is_http)                                                                    \
+    (&(kamak_memory_transport_options){                                                            \
+        .struct_size = (uint32_t)sizeof(kamak_memory_transport_options), .http = (is_http)})
+
 /* ---- In-memory sink ------------------------------------------------------- */
 
 enum { MAX_MSGS = 16 };
@@ -83,7 +88,7 @@ static kamak_status dispatch_on(kamak_server *srv, kamak_conn *conn, kamak_sessi
     in.session = s;
     in.principal = KAMAK_STR("alice");
     in.scopes = KAMAK_STR("read write");
-    kamak_sink sink = {cap_send, cap_done, c};
+    kamak_sink sink = {(uint32_t)sizeof(kamak_sink), cap_send, cap_done, c};
     return kamak_server_dispatch(srv, &in, &sink);
 }
 
@@ -551,13 +556,15 @@ static kamak_status h_search(kamak_call *call, void *user)
         return kamak_call_set_result_field(call, KAMAK_STR("hits"), kamak_json_mut_int64(b, 2));
     case R_OBJECT: {
         p->st[0] = kamak_call_set_result(call, kamak_json_mut_array(b));
-        p->st[1] =
-            kamak_call_set_result(call, kamak_json_mut_parse(b, KAMAK_STR("{\"resultType\":1}")));
-        p->st[2] = kamak_call_set_result(call, kamak_json_mut_parse(b, KAMAK_STR("{\"ttlMs\":1}")));
-        p->st[3] = kamak_call_set_result(call, kamak_json_mut_parse(b, KAMAK_STR("{\"_meta\":1}")));
+        p->st[1] = kamak_call_set_result(
+            call, kamak_json_mut_parse(b, KAMAK_STR("{\"resultType\":1}"), NULL));
+        p->st[2] =
+            kamak_call_set_result(call, kamak_json_mut_parse(b, KAMAK_STR("{\"ttlMs\":1}"), NULL));
+        p->st[3] =
+            kamak_call_set_result(call, kamak_json_mut_parse(b, KAMAK_STR("{\"_meta\":1}"), NULL));
         p->st[4] = kamak_call_set_cache(call, (kamak_cache_hint){60000, KAMAK_CACHE_PUBLIC});
         return kamak_call_set_result(
-            call, kamak_json_mut_parse(b, KAMAK_STR("{\"hits\":3,\"_meta\":{\"a/b\":1}}")));
+            call, kamak_json_mut_parse(b, KAMAK_STR("{\"hits\":3,\"_meta\":{\"a/b\":1}}"), NULL));
     }
     case R_WRONG:
         return kamak_call_set_result_field(call, KAMAK_STR("hits"),
@@ -959,7 +966,7 @@ UTEST(extension, received_notifications_run_their_handler)
         for (int with_meta = 0; with_meta < 2; with_meta++) {
             cap_reset(&c);
             in.message = kamak_str_from_cstr(with_meta ? seen : bare);
-            kamak_sink sink = {cap_send, cap_done, &c};
+            kamak_sink sink = {(uint32_t)sizeof(kamak_sink), cap_send, cap_done, &c};
             int before = h.runs;
             ASSERT_EQ(KAMAK_OK, kamak_server_dispatch(srv, &in, &sink));
             EXPECT_EQ((size_t)1, c.done);
@@ -1035,7 +1042,7 @@ UTEST(extension, a_deferred_notification_keeps_its_version)
         in.header_count = 2;
         in.message = kamak_str_from_cstr(bodies[i]);
         capture c = {0};
-        kamak_sink sink = {cap_send, cap_done, &c};
+        kamak_sink sink = {(uint32_t)sizeof(kamak_sink), cap_send, cap_done, &c};
         ASSERT_EQ(KAMAK_PENDING, kamak_server_dispatch(srv, &in, &sink));
         memset(version, 'x', sizeof text - 1);
         free(version);
@@ -1180,7 +1187,7 @@ UTEST(extension, a_long_stream_does_not_grow_the_call)
                            "\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\","
                            "\"io.modelcontextprotocol/clientCapabilities\":{}}}}");
     size_t sent = 0;
-    kamak_sink sink = {drop_send, NULL, &sent};
+    kamak_sink sink = {(uint32_t)sizeof(kamak_sink), drop_send, NULL, &sent};
     ASSERT_EQ(KAMAK_PENDING, kamak_server_dispatch(srv, &in, &sink));
     size_t before = a.live;
     for (int i = 1; i <= 2000; i++) {
@@ -1326,7 +1333,7 @@ UTEST(extension, round_trip_with_the_client)
         kamak_server *srv = search_server(NULL, NULL, &p, true);
         ASSERT_TRUE(srv != NULL);
         kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
-        ASSERT_EQ(KAMAK_OK, kamak_memory_transport_create(srv, http == 1, &tr));
+        ASSERT_EQ(KAMAK_OK, kamak_memory_transport_create(srv, MEMORY_OPTIONS(http == 1), &tr));
         int64_t noted = 0;
         kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
         o.info.name = KAMAK_STR("c");

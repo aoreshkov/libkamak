@@ -159,6 +159,7 @@ static inline kamak_json_mut *PMV(yyjson_mut_val *v)
 /* Parsing                                                                   */
 /* ------------------------------------------------------------------------- */
 
+/* @p err was checked with KAMAK__JSON_ERROR_OK. */
 static void set_error(kamak_json_error *err, kamak_status status, size_t offset, const char *msg)
 {
     if (err == NULL) {
@@ -171,19 +172,27 @@ static void set_error(kamak_json_error *err, kamak_status status, size_t offset,
 
 kamak_status kamak__json_limits_resolve(const kamak_json_limits *in, kamak_json_limits *out)
 {
-    const kamak_json_limits def = KAMAK_JSON_LIMITS_INIT;
-    *out = def;
-    if (in == NULL) {
-        return KAMAK_OK;
+    const kamak_json_limits zero = KAMAK_JSON_LIMITS_INIT;
+    *out = zero;
+    if (in != NULL) {
+        if (!KAMAK__OPTS_VALID(in, kamak_json_limits)) {
+            return KAMAK__OPTS_ERROR(in, kamak_json_limits);
+        }
+        memcpy(out, in, in->struct_size);
+        out->struct_size = (uint32_t)sizeof *out;
     }
-    if (in->struct_size < sizeof(uint32_t)) {
-        return KAMAK_ERR_INVALID_ARGUMENT;
+    if (out->max_depth == 0) {
+        out->max_depth = 64;
     }
-    if (in->struct_size > sizeof *out) {
-        return KAMAK_ERR_UNSUPPORTED; /* caller compiled against a newer libkamak */
+    if (out->max_input_bytes == 0) {
+        out->max_input_bytes = (size_t)4 * 1024 * 1024;
     }
-    memcpy(out, in, in->struct_size);
-    out->struct_size = (uint32_t)sizeof *out;
+    if (out->max_string_bytes == 0) {
+        out->max_string_bytes = (size_t)1024 * 1024;
+    }
+    if (out->max_container_items == 0) {
+        out->max_container_items = 100000;
+    }
     return KAMAK_OK;
 }
 
@@ -470,6 +479,9 @@ kamak_status kamak_json_parse(const char *data, size_t len, const kamak_json_lim
 {
     if (out != NULL) {
         *out = NULL;
+    }
+    if (!KAMAK__JSON_ERROR_OK(err)) {
+        return KAMAK_ERR_INVALID_ARGUMENT;
     }
     if (out == NULL || (data == NULL && len != 0)) {
         set_error(err, KAMAK_ERR_INVALID_ARGUMENT, 0, "invalid argument");
@@ -1040,8 +1052,8 @@ kamak_status kamak_json_mut_get_string(const kamak_json_mut *v, kamak_str *out)
     return KAMAK_OK;
 }
 
-kamak_json_mut *kamak_json_mut_parse_ex(kamak_json_builder *b, kamak_str text,
-                                        const kamak_json_limits *limits)
+kamak_json_mut *kamak_json_mut_parse(kamak_json_builder *b, kamak_str text,
+                                     const kamak_json_limits *limits)
 {
     if (b == NULL || b->status != KAMAK_OK) {
         return NULL;
@@ -1054,11 +1066,6 @@ kamak_json_mut *kamak_json_mut_parse_ex(kamak_json_builder *b, kamak_str text,
     kamak_json_mut *copy = kamak_json_mut_copy(b, kamak_json_doc_root(doc));
     kamak_json_doc_free(doc);
     return copy;
-}
-
-kamak_json_mut *kamak_json_mut_parse(kamak_json_builder *b, kamak_str text)
-{
-    return kamak_json_mut_parse_ex(b, text, NULL);
 }
 
 kamak_json_mut *kamak_json_mut_raw(kamak_json_builder *b, kamak_str text,

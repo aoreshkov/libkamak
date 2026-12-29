@@ -23,6 +23,11 @@
 #include "test_alloc.h"
 #include "utest.h"
 
+/* Options for kamak_memory_transport_create(), as an argument. */
+#define MEMORY_OPTIONS(is_http)                                                                    \
+    (&(kamak_memory_transport_options){                                                            \
+        .struct_size = (uint32_t)sizeof(kamak_memory_transport_options), .http = (is_http)})
+
 /* ---- In-memory sink ------------------------------------------------------- */
 
 enum { MAX_MSGS = 16 };
@@ -102,7 +107,7 @@ static kamak_status dispatch_full(kamak_server *srv, kamak_conn *conn, capture *
     in.http = headers != NULL;
     in.headers = headers;
     in.header_count = nheaders;
-    kamak_sink sink = {cap_send, cap_done, c};
+    kamak_sink sink = {(uint32_t)sizeof(kamak_sink), cap_send, cap_done, c};
     return kamak_server_dispatch(srv, &in, &sink);
 }
 
@@ -1162,7 +1167,7 @@ static kamak_status filter_send(void *ctx, const kamak_client_message *msg)
 static kamak_client *task_client(kamak_server *srv, bool tasks, bool http, const char *extra)
 {
     kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
-    if (kamak_memory_transport_create(srv, http, &tr) != KAMAK_OK) {
+    if (kamak_memory_transport_create(srv, MEMORY_OPTIONS(http), &tr) != KAMAK_OK) {
         return NULL;
     }
     g_inner_send = tr.send;
@@ -1506,7 +1511,7 @@ UTEST(client_tasks, answers_input_requests_with_tasks_update)
 
     /* The client's round limit counts the task's input rounds; the task is cancelled. */
     kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
-    ASSERT_EQ(KAMAK_OK, kamak_memory_transport_create(srv, false, &tr));
+    ASSERT_EQ(KAMAK_OK, kamak_memory_transport_create(srv, NULL, &tr));
     kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;
     o.info.name = KAMAK_STR("c");
     o.info.version = KAMAK_STR("1");

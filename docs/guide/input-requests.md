@@ -43,7 +43,7 @@ static kamak_status delete_project(kamak_call *call, void *user)
             b, KAMAK_STR("{\"type\":\"object\",\"properties\":{"
                        "\"really\":{\"type\":\"boolean\",\"title\":\"Delete everything?\"},"
                        "\"reason\":{\"type\":\"string\",\"maxLength\":200}},"
-                       "\"required\":[\"really\"]}"));
+                       "\"required\":[\"really\"]}"), NULL);
         kamak_status st = kamak_call_request_elicitation(
             call, KAMAK_STR("confirm"), KAMAK_STR("This deletes the project and its data."), schema);
         if (st != KAMAK_OK) {
@@ -95,7 +95,7 @@ static kamak_status transfer(kamak_call *call, void *user)
         kamak_json_builder *b = kamak_call_builder(call);
         kamak_json_mut *schema = kamak_json_mut_parse(
             b, KAMAK_STR("{\"type\":\"object\",\"properties\":{\"ok\":{\"type\":\"boolean\"}},"
-                       "\"required\":[\"ok\"]}"));
+                       "\"required\":[\"ok\"]}"), NULL);
         if (st == KAMAK_OK) {
             st = kamak_call_request_elicitation(call, KAMAK_STR("confirm"),
                                               KAMAK_STR("Transfer EUR 120.00?"), schema);
@@ -173,7 +173,7 @@ static kamak_status ask_to_sign_in(kamak_call *call)
     kamak_json_mut *params =
         kamak_json_mut_parse(b, KAMAK_STR("{\"mode\":\"url\",\"elicitationId\":\"signin-5f2c\","
                                       "\"url\":\"https://example.com/connect?session=5f2c\","
-                                      "\"message\":\"Sign in to your calendar to continue.\"}"));
+                                      "\"message\":\"Sign in to your calendar to continue.\"}"), NULL);
     kamak_status st = kamak_call_request_input(call, KAMAK_STR("signin"),
                                            KAMAK_STR(KAMAK_METHOD_ELICITATION_CREATE), params);
     return st != KAMAK_OK ? st : KAMAK_INPUT_REQUIRED;

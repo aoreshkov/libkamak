@@ -138,7 +138,7 @@ static kamak_schema *compile_t(const kamak_json *defs)
         kamak_schema_options o = KAMAK_SCHEMA_OPTIONS_INIT;
         o.assert_formats = true;
         o.max_steps = 100000;
-        kamak_json_error err;
+        kamak_json_error err = KAMAK_JSON_ERROR_INIT;
         st = kamak_schema_compile(kamak_json_doc_root(doc), &o, NULL, &s, &err);
         /* schema_check accepts a few shapes 2020-12 forbids ("type": ["null", "null"]), any
          * $schema, and reads "%" in a $ref literally; nested deeper than 256, the schema cannot
@@ -183,7 +183,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     o.max_steps = (sel & 4) ? 50 : 100000;
     o.max_depth = (sel & 8) ? 6 : 0;
     kamak_schema *s = NULL;
-    kamak_json_error err;
+    kamak_json_error err = KAMAK_JSON_ERROR_INIT;
     kamak_status st = kamak_schema_compile(kamak_json_doc_root(sdoc), &o, NULL, &s, &err);
     CHECK(st == KAMAK_OK || st == KAMAK_ERR_PARSE || st == KAMAK_ERR_UNSUPPORTED ||
           st == KAMAK_ERR_NOT_FOUND || st == KAMAK_ERR_LIMIT_EXCEEDED);

@@ -950,7 +950,7 @@ static kamak_schema *kamak_def_schema(const char *def)
     doc = NULL;
     kamak_schema_options o = KAMAK_SCHEMA_OPTIONS_INIT;
     o.assert_formats = true;
-    kamak_json_error err;
+    kamak_json_error err = KAMAK_JSON_ERROR_INIT;
     ok = ok && kamak_json_parse(text_out, len, NULL, NULL, &doc, NULL) == KAMAK_OK &&
          kamak_schema_compile(kamak_json_doc_root(doc), &o, NULL, &s, &err) == KAMAK_OK;
     kamak_free(NULL, text_out);

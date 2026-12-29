@@ -86,7 +86,8 @@ static kamak_status h_confirm(kamak_call *call, void *user)
     if (kamak_call_input_response(call, KAMAK_STR("confirm")) == NULL) {
         kamak_json_mut *schema = kamak_json_mut_parse(
             kamak_call_builder(call),
-            KAMAK_STR("{\"type\":\"object\",\"properties\":{\"ok\":{\"type\":\"boolean\"}}}"));
+            KAMAK_STR("{\"type\":\"object\",\"properties\":{\"ok\":{\"type\":\"boolean\"}}}"),
+            NULL);
         kamak_status st =
             kamak_call_request_elicitation(call, KAMAK_STR("confirm"), KAMAK_STR("Sure?"), schema);
         if (st == KAMAK_OK) {
@@ -1363,7 +1364,7 @@ UTEST(http_client, a_broken_stream_is_resumed_from_the_servers_replay)
     t.fn = h_steps;
     ASSERT_EQ(KAMAK_OK, kamak_server_add_tool(srv, &t));
     ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
-    kamak_http_options ao = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options ao = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     ao.sse_replay_bytes = 65536;
     kamak_http_server_options so = KAMAK_HTTP_SERVER_OPTIONS_INIT;
     so.workers = 2;
@@ -1439,7 +1440,7 @@ UTEST(http_client, a_broken_session_stream_is_resumed_from_the_servers_replay)
     kamak_server *srv = NULL;
     ASSERT_EQ(KAMAK_OK, kamak_server_create(&sopt, &srv));
     ASSERT_EQ(KAMAK_OK, kamak_server_start(srv));
-    kamak_http_options ao = KAMAK_HTTP_OPTIONS_INIT;
+    kamak_http_endpoint_options ao = KAMAK_HTTP_ENDPOINT_OPTIONS_INIT;
     ao.sse_replay_bytes = 65536;
     kamak_http_server_options so = KAMAK_HTTP_SERVER_OPTIONS_INIT;
     so.workers = 2;

@@ -65,7 +65,7 @@ To parse JSON of its own, an application uses `kamak_json_parse()`:
 static kamak_status load_config(const char *text, size_t len)
 {
     kamak_json_doc *doc = NULL;
-    kamak_json_error err;
+    kamak_json_error err = KAMAK_JSON_ERROR_INIT;
     kamak_status st =
         kamak_json_parse(text, len, NULL /* default limits */, NULL /* malloc */, &doc, &err);
     if (st != KAMAK_OK) {
@@ -84,7 +84,10 @@ lone surrogates, no duplicate member names), with no comments or trailing
 commas. `kamak_json_limits` bounds the input size, the nesting depth, the
 length of strings and the number of items, which matters for untrusted
 input. libkamak parses every inbound message with the limits in the server or
-client options (`limits`), whose defaults suit untrusted peers.
+client options (`limits`), whose defaults suit untrusted peers. A limit of 0
+is the default.
+
+Initialize the `kamak_json_error` as shown before passing it to a function.
 
 ## Building values
 
@@ -142,9 +145,8 @@ checked once.
 Two shortcuts help with fixed shapes:
 
 - `kamak_json_mut_parse()` parses JSON text into the builder, for a schema or a
-  template that is easier to write as text. `kamak_json_mut_parse_ex()` does
-  the same under explicit `kamak_json_limits`, for text larger than the
-  defaults allow.
+  template that is easier to write as text. Its last argument is NULL, or
+  explicit `kamak_json_limits` for text larger than the defaults allow.
 - `kamak_json_mut_copy()` copies a value of a parsed document, for example a
   part of the request to echo back.
 
@@ -218,7 +220,7 @@ static bool on_fragment(kamak_json_partial *p, kamak_str fragment)
 /* At the end of the stream: the arguments, or why there are none. */
 static kamak_status on_end(kamak_json_partial *p, kamak_json_doc **args)
 {
-    kamak_json_error err;
+    kamak_json_error err = KAMAK_JSON_ERROR_INIT;
     kamak_status st = kamak_json_partial_finish(p, args, &err);
     if (st != KAMAK_OK) {
         kamak_str text = kamak_json_partial_text(p); /* the whole text, even when invalid */

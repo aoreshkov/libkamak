@@ -27,7 +27,7 @@ Design goals (see [docs/PLAN.md](docs/PLAN.md)):
 
 | Component | Header | Status |
 |---|---|---|
-| Status codes, strings, UTF-8 validation, allocators, arenas | `kamak/core.h` | done |
+| Status codes, strings, UTF-8 validation, allocators | `kamak/core.h` | done |
 | JSON read/build (strict RFC 8259 + I-JSON, limits), incremental reading | `kamak/json.h` | done |
 | JSON Schema 2020-12 validator: compile once, validate many; every keyword but `pattern`, local references, exact numbers, `unevaluated*`, opt-in format checks. Opt-in checks of tool arguments (server) and structured results (client) | `kamak/schema.h` | done |
 | Incremental server-sent events parser (WHATWG rules, limits, reconnect state) | `kamak/sse.h` | done |
@@ -83,7 +83,7 @@ Other presets: `release`, `shared`, `asan` (ASan+UBSan), `tsan`, `msan`, `fuzz` 
 ### Using the library
 
 ```cmake
-find_package(kamak 0.3 REQUIRED)
+find_package(kamak 0.4 REQUIRED)
 target_link_libraries(app PRIVATE kamak::kamak)
 ```
 
@@ -93,7 +93,7 @@ or `pkg-config --cflags --libs kamak`.
 #include <kamak/kamak.h>
 
 kamak_json_doc *doc = NULL;
-kamak_json_error err;
+kamak_json_error err = KAMAK_JSON_ERROR_INIT;
 if (kamak_json_parse(buf, len, NULL /* default limits */, NULL /* malloc */, &doc, &err) != KAMAK_OK) {
     fprintf(stderr, "bad JSON at %zu: %s\n", err.offset, err.message);
 }

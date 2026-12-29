@@ -98,8 +98,6 @@ track sizes itself (the one above does only to count frees). Memory that
 libkamak returns to the application, such as the text of `kamak_json_write()`, is
 freed with `kamak_free()` and the same allocator.
 
-`kamak_arena` is a bump allocator for the application's own short-lived data.
-
 ## Limits
 
 Everything that comes from a peer is bounded. The defaults suit an
@@ -110,14 +108,14 @@ untrusted peer; raise them only for a known one.
 | Size of one message | `kamak_json_limits.max_input_bytes` (`limits` in the server and client options) | 4 MiB |
 | Nesting depth, string length, items per array or object | `kamak_json_limits` | 64, 1 MiB, 100,000 |
 | stdio line | `kamak_stdio_options.max_line_bytes`, `kamak_stdio_client_options.max_line_bytes` | 4 MiB |
-| HTTP request body, header section | `kamak_http_options.max_body_bytes`, `kamak_http_server_options.max_header_bytes` | 4 MiB, 16 KiB |
+| HTTP request body, header section | `kamak_http_endpoint_options.max_body_bytes`, `kamak_http_server_options.max_header_bytes` | 4 MiB, 16 KiB |
 | HTTP connections, timeouts | `kamak_http_server_options` | 256 connections, 10 s to receive a request, 60 s idle |
 | HTTP client message | `kamak_http_client_options.max_message_bytes` | 16 MiB |
 | HTTP agent body, event | `kamak_http_transfer_options.max_body_bytes`, `max_event_bytes` | 64 MiB, 16 MiB |
 | Response header section (HTTP client and agent) | fixed | 128 KiB, 1024 fields |
-| Disconnected streams waiting to be resumed | fixed, `kamak_http_options.max_sessions` | 8 per session, 1024 in all |
+| Disconnected streams waiting to be resumed | fixed, `kamak_http_endpoint_options.max_sessions` | 8 per session, 1024 in all |
 | Subscriptions per connection; watched URIs per session | fixed | 1024; 1 MiB |
-| Sessions | `kamak_http_options.max_sessions`, `session_idle_timeout_ms` | 1024, 30 min |
+| Sessions | `kamak_http_endpoint_options.max_sessions`, `session_idle_timeout_ms` | 1024, 30 min |
 | Input requests and rounds | `max_input_requests`, `max_input_rounds` (server and client) | 16, 8 |
 | Pages of `tools/list` whose tools a client remembers | fixed | 128 |
 | Sealed request state | `kamak_server_options.max_state_bytes`, `state_ttl_ms` | 16 KiB, 10 min |
@@ -211,7 +209,7 @@ use instead.
   the API; from 1.0 only a major release does. See
   [Versioning and compatibility](../../VERSIONING.md), which also explains how
   the `struct_size` of option structs keeps programs working across
-  releases.
+  releases, and what is still experimental.
 - `kamak_protocol_version_era()` classifies a protocol version, and
   `kamak_client_protocol_version()` and `kamak_call_protocol_version()` tell which
   one a connection or request uses.

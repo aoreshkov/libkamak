@@ -169,8 +169,8 @@ void kamak__server_warn(const kamak_server *srv, const kamak_str *parts, size_t 
 /* Copies def into a new extension that is not listed yet. */
 static kamak_status ext_new(kamak_server *srv, const kamak_extension_def *def, kamak__ext **out)
 {
-    kamak_arena *a = srv->arena;
-    kamak__ext *x = kamak_arena_alloc(a, sizeof *x, 0);
+    kamak__arena *a = srv->arena;
+    kamak__ext *x = kamak__arena_alloc(a, sizeof *x, 0);
     if (x == NULL) {
         return KAMAK_ERR_NO_MEMORY;
     }
@@ -178,7 +178,7 @@ static kamak_status ext_new(kamak_server *srv, const kamak_extension_def *def, k
     x->needs = def->needs;
     x->destroy = def->destroy;
     x->user = def->user;
-    x->id = kamak_arena_strdup(a, def->id);
+    x->id = kamak__arena_strdup(a, def->id);
     if (x->id.ptr == NULL) {
         return KAMAK_ERR_NO_MEMORY;
     }
@@ -188,7 +188,7 @@ static kamak_status ext_new(kamak_server *srv, const kamak_extension_def *def, k
             return KAMAK_ERR_NO_MEMORY;
         }
         for (size_t i = 0; i < def->depends_on_count; i++) {
-            x->depends_on[i] = kamak_arena_strdup(a, def->depends_on[i]);
+            x->depends_on[i] = kamak__arena_strdup(a, def->depends_on[i]);
             if (x->depends_on[i].ptr == NULL) {
                 return KAMAK_ERR_NO_MEMORY;
             }
@@ -384,7 +384,7 @@ kamak_status kamak_server_add_method(kamak_server *srv, const kamak_method_def *
     if (d.params_schema.len != 0 && srv->empty_args == NULL) {
         KAMAK__TRY(kamak_json_parse("{}", 2, NULL, srv->alloc, &srv->empty_args, NULL));
     }
-    kamak__custom *m = kamak_arena_alloc(srv->arena, sizeof *m, 0);
+    kamak__custom *m = kamak__arena_alloc(srv->arena, sizeof *m, 0);
     if (m == NULL) {
         return KAMAK_ERR_NO_MEMORY;
     }
@@ -393,8 +393,8 @@ kamak_status kamak_server_add_method(kamak_server *srv, const kamak_method_def *
     m->require_client = d.require_client;
     m->fn = d.fn;
     m->user = d.user;
-    m->name = kamak_arena_strdup(srv->arena, d.name);
-    m->extension = kamak_arena_strdup(srv->arena, d.extension);
+    m->name = kamak__arena_strdup(srv->arena, d.name);
+    m->extension = kamak__arena_strdup(srv->arena, d.extension);
     if (m->name.ptr == NULL || m->extension.ptr == NULL) {
         return KAMAK_ERR_NO_MEMORY;
     }

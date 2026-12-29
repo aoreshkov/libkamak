@@ -8,6 +8,21 @@
 /* Lifecycle                                                                 */
 /* ------------------------------------------------------------------------- */
 
+kamak_status kamak__sink_resolve(const kamak_sink *in, kamak_sink *out)
+{
+    kamak_sink full = KAMAK_SINK_INIT;
+    if (!KAMAK__OPTS_VALID(in, kamak_sink)) {
+        return KAMAK__OPTS_ERROR(in, kamak_sink);
+    }
+    memcpy(&full, in, in->struct_size);
+    full.struct_size = (uint32_t)sizeof full;
+    if (full.send == NULL) {
+        return KAMAK_ERR_INVALID_ARGUMENT;
+    }
+    *out = full;
+    return KAMAK_OK;
+}
+
 kamak_status kamak__call_new(kamak_server *srv, const kamak_sink *sink, kamak_call **out)
 {
     kamak_call *call = kamak__calloc(srv->alloc, 1, sizeof *call);
@@ -44,7 +59,7 @@ void kamak__call_release(kamak_call *call)
     kamak__buf_dispose(&call->new_state);
     kamak__buf_dispose(&call->state);
     kamak__buf_dispose(&call->err_msg);
-    kamak_arena_destroy(call->arena);
+    kamak__arena_destroy(call->arena);
     kamak__free(alloc, call->principal_buf);
     kamak__catalog_release(alloc, call->catalog);
     kamak__free(alloc, call->pending);
@@ -704,9 +719,9 @@ kamak_status kamak_call_uri_var(kamak_call *call, kamak_str name, kamak_str *out
             return KAMAK_ERR_NOT_FOUND;
         }
         if (call->arena == NULL) {
-            KAMAK__TRY(kamak_arena_create(call->srv->alloc, 512, 0, &call->arena));
+            KAMAK__TRY(kamak__arena_create(call->srv->alloc, 512, 0, &call->arena));
         }
-        char *buf = kamak_arena_alloc(call->arena, v->value.len + 1, 1);
+        char *buf = kamak__arena_alloc(call->arena, v->value.len + 1, 1);
         if (buf == NULL) {
             return KAMAK_ERR_NO_MEMORY;
         }

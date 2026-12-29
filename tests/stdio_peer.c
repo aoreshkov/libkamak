@@ -60,7 +60,7 @@ static kamak_status confirm(kamak_call *call, void *user)
         kamak_json_builder *b = kamak_call_builder(call);
         kamak_status st = kamak_call_request_elicitation(
             call, KAMAK_STR("ok"), KAMAK_STR("Sure?"),
-            kamak_json_mut_parse(b, KAMAK_STR("{\"type\":\"object\",\"properties\":{}}")));
+            kamak_json_mut_parse(b, KAMAK_STR("{\"type\":\"object\",\"properties\":{}}"), NULL));
         return st == KAMAK_OK ? KAMAK_INPUT_REQUIRED : st;
     }
     return kamak_call_add_text(call, KAMAK_STR("confirmed"));

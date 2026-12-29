@@ -29,7 +29,7 @@ static kamak_json_partial_state state_lim(const char *s, size_t len, const kamak
 {
     kamak_json_partial *p = feed_lim(s, len, lim);
     kamak_json_partial_state st = kamak_json_partial_state_of(p);
-    kamak_json_error e1;
+    kamak_json_error e1 = KAMAK_JSON_ERROR_INIT;
     kamak_json_partial_error(p, &e1);
     kamak_json_partial_free(p);
 
@@ -42,7 +42,7 @@ static kamak_json_partial_state state_lim(const char *s, size_t len, const kamak
             abort();
         }
     }
-    kamak_json_error e2;
+    kamak_json_error e2 = KAMAK_JSON_ERROR_INIT;
     kamak_json_partial_error(p, &e2);
     if (kamak_json_partial_state_of(p) != st || e1.status != e2.status || e1.offset != e2.offset ||
         kamak_json_partial_text(p).len != len) {
@@ -65,7 +65,7 @@ static void invalid_at_lim(const char *s, size_t len, const kamak_json_limits *l
         abort();
     }
     kamak_json_partial *p = feed_lim(s, len, lim);
-    kamak_json_error err;
+    kamak_json_error err = KAMAK_JSON_ERROR_INIT;
     kamak_json_partial_error(p, &err);
     *status = err.status;
     *offset = err.offset;
@@ -272,7 +272,7 @@ UTEST(json_partial, invalid)
     kamak_str t = kamak_json_partial_text(p);
     ASSERT_TRUE(kamak_str_eq(t, KAMAK_STR("{\"a\":xyz}")));
     ASSERT_EQ('\0', t.ptr[t.len]);
-    kamak_json_error err;
+    kamak_json_error err = KAMAK_JSON_ERROR_INIT;
     kamak_json_partial_error(p, &err);
     ASSERT_EQ(KAMAK_ERR_PARSE, err.status);
     ASSERT_EQ((size_t)5, err.offset);
@@ -282,6 +282,7 @@ UTEST(json_partial, invalid)
     /* No error in other states. */
     p = feed("[1");
     memset(&err, 0xAB, sizeof err);
+    err.struct_size = (uint32_t)sizeof err;
     kamak_json_partial_error(p, &err);
     ASSERT_EQ(KAMAK_OK, err.status);
     ASSERT_EQ((size_t)0, err.offset);
@@ -299,9 +300,11 @@ UTEST(json_partial, limits)
     ASSERT_EQ(KAMAK_JSON_PARTIAL_COMPLETE, state_lim("[{}]", 4, &lim));
     ASSERT_INVALID_LIM("[[[", &lim, KAMAK_ERR_LIMIT_EXCEEDED, 2);
     ASSERT_INVALID_LIM("{\"a\":[{", &lim, KAMAK_ERR_LIMIT_EXCEEDED, 6);
-    lim.max_depth = 0;
-    ASSERT_INVALID_LIM("[]", &lim, KAMAK_ERR_LIMIT_EXCEEDED, 0);
-    ASSERT_EQ(KAMAK_JSON_PARTIAL_COMPLETE, state_lim("1", 1, &lim));
+    lim.max_depth = 1;
+    ASSERT_INVALID_LIM("[[", &lim, KAMAK_ERR_LIMIT_EXCEEDED, 1);
+    ASSERT_EQ(KAMAK_JSON_PARTIAL_COMPLETE, state_lim("[1]", 3, &lim));
+    lim.max_depth = 0; /* the default */
+    ASSERT_EQ(KAMAK_JSON_PARTIAL_COMPLETE, state_lim("[[1]]", 5, &lim));
 
     lim = (kamak_json_limits)KAMAK_JSON_LIMITS_INIT;
     lim.max_string_bytes = 3;
@@ -332,10 +335,10 @@ UTEST(json_partial, limits)
     ASSERT_EQ(KAMAK_JSON_PARTIAL_INCOMPLETE, kamak_json_partial_state_of(p));
     kamak_json_partial_free(p);
 
-    lim.max_input_bytes = 0;
+    lim.max_input_bytes = 1;
     ASSERT_EQ(KAMAK_OK, kamak_json_partial_create(&lim, NULL, &p));
     ASSERT_EQ(KAMAK_OK, kamak_json_partial_append(p, "", 0));
-    ASSERT_EQ(KAMAK_ERR_LIMIT_EXCEEDED, kamak_json_partial_append(p, "1", 1));
+    ASSERT_EQ(KAMAK_ERR_LIMIT_EXCEEDED, kamak_json_partial_append(p, "10", 2));
     kamak_json_partial_free(p);
 
     /* The INVALID text is also bounded. */
@@ -372,7 +375,7 @@ UTEST(json_partial, finish)
 {
     kamak_json_partial *p = feed(" {\"a\":[1,\"b\"]} ");
     kamak_json_doc *doc = NULL;
-    kamak_json_error err;
+    kamak_json_error err = KAMAK_JSON_ERROR_INIT;
     ASSERT_EQ(KAMAK_OK, kamak_json_partial_finish(p, &doc, &err));
     const kamak_json *a = kamak_json_obj_get(kamak_json_doc_root(doc), KAMAK_STR("a"));
     ASSERT_EQ((size_t)2, kamak_json_size(a));

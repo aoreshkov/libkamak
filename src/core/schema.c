@@ -912,7 +912,7 @@ struct node {
 struct kamak_schema {
     const kamak_allocator *alloc;
     kamak_json_doc *doc; /* the copy the nodes point into */
-    kamak_arena *arena;  /* every node */
+    kamak__arena *arena; /* every node */
     node *root;
     uint32_t max_depth;
     uint32_t max_steps;
@@ -1296,7 +1296,7 @@ static kamak_str arena_str(cc *c, kamak_str s)
     if (s.len == 0) {
         return copy;
     }
-    copy = kamak_arena_strdup(c->s->arena, s);
+    copy = kamak__arena_strdup(c->s->arena, s);
     if (copy.ptr == NULL) {
         (void)nomem(c);
     }
@@ -2083,8 +2083,7 @@ static kamak_status copy_schema(kamak_schema *s, const kamak_json *schema, kamak
     lim.max_input_bytes = SIZE_MAX;
     lim.max_string_bytes = SIZE_MAX;
     lim.max_container_items = SIZE_MAX;
-    kamak_json_error perr;
-    st = kamak_json_parse(text_out, len, &lim, s->alloc, &s->doc, &perr);
+    st = kamak_json_parse(text_out, len, &lim, s->alloc, &s->doc, NULL);
     kamak_free(s->alloc, text_out);
     if (st != KAMAK_OK) {
         set_err(err, st,
@@ -2100,7 +2099,7 @@ void kamak_schema_free(kamak_schema *s)
     if (s == NULL) {
         return;
     }
-    kamak_arena_destroy(s->arena);
+    kamak__arena_destroy(s->arena);
     kamak_json_doc_free(s->doc);
     kamak__free(s->alloc, s);
 }
@@ -2111,6 +2110,9 @@ kamak_status kamak_schema_compile(const kamak_json *schema, const kamak_schema_o
 {
     if (out != NULL) {
         *out = NULL;
+    }
+    if (!KAMAK__JSON_ERROR_OK(err)) {
+        return KAMAK_ERR_INVALID_ARGUMENT;
     }
     if (schema == NULL || out == NULL) {
         set_err(err, KAMAK_ERR_INVALID_ARGUMENT, "invalid argument");
@@ -2135,7 +2137,7 @@ kamak_status kamak_schema_compile(const kamak_json *schema, const kamak_schema_o
     c.s = s;
     c.err = err;
     if ((st = copy_schema(s, schema, err)) == KAMAK_OK &&
-        (st = kamak_arena_create(alloc, 16384, 0, &s->arena)) != KAMAK_OK) {
+        (st = kamak__arena_create(alloc, 16384, 0, &s->arena)) != KAMAK_OK) {
         set_err(err, st, "out of memory");
     }
     if (st == KAMAK_OK) {

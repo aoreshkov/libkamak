@@ -141,9 +141,9 @@ static bool json_int(const kamak_json *v, int64_t *out)
 /* A version of the session-based era. Unknown versions are dated: older is legacy. */
 static bool version_is_legacy(kamak_str v)
 {
-    int era = kamak_protocol_version_era(v);
-    if (era >= 0) {
-        return era == 0;
+    kamak_protocol_era era = kamak_protocol_version_era(v);
+    if (era != KAMAK_PROTOCOL_ERA_UNKNOWN) {
+        return era == KAMAK_PROTOCOL_ERA_SESSION;
     }
     static const char first_modern[] = KAMAK_PROTOCOL_2026_07_28;
     return v.len >= sizeof first_modern - 1 &&
@@ -233,7 +233,7 @@ static kamak_status write_arena(kamak_client *c, kamak_json_builder *b, const ka
     char *text = NULL;
     size_t len = 0;
     KAMAK__TRY(kamak_json_mut_write(b, v, c->alloc, &text, &len));
-    *out = kamak_arena_strdup(c->arena, (kamak_str){text, len});
+    *out = kamak__arena_strdup(c->arena, (kamak_str){text, len});
     kamak__free(c->alloc, text);
     return out->ptr != NULL ? KAMAK_OK : KAMAK_ERR_NO_MEMORY;
 }
@@ -265,7 +265,7 @@ static kamak_status check_icons(const kamak_allocator *alloc, kamak_str text)
 
 static kamak_status client_init(kamak_client *c)
 {
-    KAMAK__TRY(kamak_arena_create(c->alloc, 1024, 0, &c->arena));
+    KAMAK__TRY(kamak__arena_create(c->alloc, 1024, 0, &c->arena));
     if (c->o.validate_structured_content) {
         /* Output schemas come from the server: by default, unknown keywords are ignored. */
         kamak_schema_options so = KAMAK_SCHEMA_OPTIONS_INIT;
@@ -301,12 +301,12 @@ static kamak_status client_init(kamak_client *c)
         return KAMAK_ERR_INVALID_ARGUMENT;
     }
     KAMAK__TRY(check_icons(c->alloc, in->icons));
-    c->o.info.name = kamak_arena_strdup(c->arena, in->name);
-    c->o.info.version = kamak_arena_strdup(c->arena, in->version);
-    c->o.info.title = kamak_arena_strdup(c->arena, in->title);
-    c->o.info.website_url = kamak_arena_strdup(c->arena, in->website_url);
-    c->o.info.description = kamak_arena_strdup(c->arena, in->description);
-    c->o.info.icons = kamak_arena_strdup(c->arena, in->icons);
+    c->o.info.name = kamak__arena_strdup(c->arena, in->name);
+    c->o.info.version = kamak__arena_strdup(c->arena, in->version);
+    c->o.info.title = kamak__arena_strdup(c->arena, in->title);
+    c->o.info.website_url = kamak__arena_strdup(c->arena, in->website_url);
+    c->o.info.description = kamak__arena_strdup(c->arena, in->description);
+    c->o.info.icons = kamak__arena_strdup(c->arena, in->icons);
     if (c->o.info.name.ptr == NULL || c->o.info.version.ptr == NULL ||
         (in->title.len != 0 && c->o.info.title.ptr == NULL) ||
         (in->website_url.len != 0 && c->o.info.website_url.ptr == NULL) ||
@@ -330,7 +330,7 @@ static kamak_status client_init(kamak_client *c)
         if (v.len == 0 || !kamak_utf8_valid(v)) {
             return KAMAK_ERR_INVALID_ARGUMENT;
         }
-        c->versions[i] = kamak_arena_strdup(c->arena, v);
+        c->versions[i] = kamak__arena_strdup(c->arena, v);
         if (c->versions[i].ptr == NULL) {
             return KAMAK_ERR_NO_MEMORY;
         }
@@ -353,7 +353,7 @@ static kamak_status client_init(kamak_client *c)
     if (extra.ptr == NULL && extra.len != 0) {
         return KAMAK_ERR_INVALID_ARGUMENT;
     }
-    c->o.extra_capabilities = kamak_arena_strdup(c->arena, extra);
+    c->o.extra_capabilities = kamak__arena_strdup(c->arena, extra);
     if (c->o.extra_capabilities.ptr == NULL && extra.len != 0) {
         return KAMAK_ERR_NO_MEMORY;
     }
@@ -574,7 +574,7 @@ static void rq_destroy(kamak_client_request *rq)
     kamak__free(c->alloc, rq->input_responses);
     kamak__free(c->alloc, rq->request_state);
     kamak__free(c->alloc, rq->task_message);
-    kamak_arena_destroy(rq->arena);
+    kamak__arena_destroy(rq->arena);
     kamak__free(c->alloc, rq);
 }
 
@@ -719,7 +719,8 @@ static kamak_status send_text(kamak_client *c, kamak_str method, kamak_str text,
     }
     kamak_header h = {KAMAK_STR("MCP-Protocol-Version"), c->version};
     bool with = c->http && legacy;
-    kamak_client_message m = {0, method, text, with ? &h : NULL, with ? 1 : 0};
+    kamak_client_message m = {
+        (uint32_t)sizeof(kamak_client_message), 0, method, text, with ? &h : NULL, with ? 1 : 0};
     return c->tr.send(c->tr.ctx, &m);
 }
 
@@ -862,7 +863,7 @@ static void client_free(kamak_client *c)
     kamak__cache_dispose(c);
     kamak__free(c->alloc, c->auth);
     kamak__tools_forget(c);
-    kamak_arena_destroy(c->arena);
+    kamak__arena_destroy(c->arena);
     kamak__free(c->alloc, c);
 }
 
@@ -893,7 +894,7 @@ static kamak_status put_client_info(const kamak_client *c, kamak_json_builder *b
     }
     if (c->o.info.icons.len != 0) {
         KAMAK__TRY(kamak_json_mut_obj_put(b, info, KAMAK_STR("icons"),
-                                          kamak_json_mut_parse(b, c->o.info.icons)));
+                                          kamak_json_mut_parse(b, c->o.info.icons, NULL)));
     }
     return kamak_json_mut_obj_put(b, obj, key, info);
 }
@@ -973,7 +974,7 @@ static kamak_status put_meta(kamak_client *c, kamak_client_request *rq, kamak_js
     KAMAK__TRY(kamak_json_mut_obj_put(b, meta, KAMAK_STR(KAMAK_META_PROTOCOL_VERSION),
                                       kamak_json_mut_string(b, c->version)));
     KAMAK__TRY(kamak_json_mut_obj_put(b, meta, KAMAK_STR(KAMAK_META_CLIENT_CAPABILITIES),
-                                      kamak_json_mut_parse(b, c->caps)));
+                                      kamak_json_mut_parse(b, c->caps, NULL)));
     if (!c->o.omit_client_info) {
         KAMAK__TRY(put_client_info(c, b, meta, KAMAK_STR(KAMAK_META_CLIENT_INFO)));
     }
@@ -989,12 +990,12 @@ static kamak_status put_meta(kamak_client *c, kamak_client_request *rq, kamak_js
     return KAMAK_OK;
 }
 
-static kamak_str concat(kamak_arena *arena, kamak_str a, kamak_str b)
+static kamak_str concat(kamak__arena *arena, kamak_str a, kamak_str b)
 {
     size_t size;
     char *p = kamak__add_overflow(a.len, b.len, &size) || kamak__add_overflow(size, 1, &size)
                   ? NULL
-                  : kamak_arena_alloc(arena, size, 1);
+                  : kamak__arena_alloc(arena, size, 1);
     if (p == NULL) {
         return (kamak_str){NULL, 0};
     }
@@ -1064,7 +1065,7 @@ static kamak_status compose(kamak_client *c, kamak_client_request *rq, char **te
 {
     kamak_json_builder *b = NULL;
     KAMAK__TRY(kamak_json_builder_create(c->alloc, &b));
-    kamak_json_mut *params = kamak_json_mut_parse(b, rq->params);
+    kamak_json_mut *params = kamak_json_mut_parse(b, rq->params, NULL);
     kamak_status st = put_app_meta(rq, b, params);
     if (st == KAMAK_OK) {
         st = rq->legacy ? put_legacy_meta(rq, b, params) : put_meta(c, rq, b, params);
@@ -1072,7 +1073,8 @@ static kamak_status compose(kamak_client *c, kamak_client_request *rq, char **te
     if (st == KAMAK_OK && !rq->legacy && rq->input_responses != NULL) {
         st = kamak_json_mut_obj_put(
             b, params, KAMAK_STR("inputResponses"),
-            kamak_json_mut_parse(b, (kamak_str){rq->input_responses, rq->input_responses_len}));
+            kamak_json_mut_parse(b, (kamak_str){rq->input_responses, rq->input_responses_len},
+                                 NULL));
     }
     if (st == KAMAK_OK && !rq->legacy && rq->request_state != NULL) {
         st = kamak_json_mut_obj_put(
@@ -1115,7 +1117,7 @@ static void send_round(kamak_client_request *rq)
     rq->session = c->sessions;
     if (rq->cacheable && rq->rounds == 0) {
         /* A private result is cached for the context it was asked under. */
-        rq->auth = kamak_arena_strdup(rq->arena, (kamak_str){c->auth, c->auth_len});
+        rq->auth = kamak__arena_strdup(rq->arena, (kamak_str){c->auth, c->auth_len});
         rq->cacheable = rq->auth.ptr != NULL;
     }
     char *text = NULL;
@@ -1128,7 +1130,12 @@ static void send_round(kamak_client_request *rq)
     }
     if (st == KAMAK_OK) {
         rq->state = KAMAK__RQ_SENT;
-        kamak_client_message m = {rq->exchange, rq->method, {text, len}, headers, header_count};
+        kamak_client_message m = {(uint32_t)sizeof(kamak_client_message),
+                                  rq->exchange,
+                                  rq->method,
+                                  {text, len},
+                                  headers,
+                                  header_count};
         st = c->tr.send(c->tr.ctx, &m);
     }
     kamak__free(c->alloc, text);
@@ -1189,9 +1196,9 @@ static kamak_status copy_app_meta(kamak_client_request *rq)
             }
         }
     }
-    rq->o.trace.traceparent = kamak_arena_strdup(rq->arena, t.traceparent);
-    rq->o.trace.tracestate = kamak_arena_strdup(rq->arena, t.tracestate);
-    rq->o.trace.baggage = kamak_arena_strdup(rq->arena, t.baggage);
+    rq->o.trace.traceparent = kamak__arena_strdup(rq->arena, t.traceparent);
+    rq->o.trace.tracestate = kamak__arena_strdup(rq->arena, t.tracestate);
+    rq->o.trace.baggage = kamak__arena_strdup(rq->arena, t.baggage);
     if ((t.traceparent.len != 0 && rq->o.trace.traceparent.ptr == NULL) ||
         (t.tracestate.len != 0 && rq->o.trace.tracestate.ptr == NULL) ||
         (t.baggage.len != 0 && rq->o.trace.baggage.ptr == NULL)) {
@@ -1225,7 +1232,7 @@ static kamak_status rq_create(kamak_client *c, kamak_str method, kamak_str param
         c->live->prev = rq;
     }
     c->live = rq;
-    kamak_status st = kamak_arena_create(c->alloc, 512, 0, &rq->arena);
+    kamak_status st = kamak__arena_create(c->alloc, 512, 0, &rq->arena);
     if (st == KAMAK_OK) {
         kamak_str text = params.len != 0 ? params : KAMAK_STR("{}");
         st = kamak_json_parse(text.ptr, text.len, NULL, c->alloc, &rq->params_doc, NULL);
@@ -1243,8 +1250,8 @@ static kamak_status rq_create(kamak_client *c, kamak_str method, kamak_str param
         st = kamak_json_write(root, c->alloc, &compact, &compact_len);
     }
     if (st == KAMAK_OK) {
-        rq->params = kamak_arena_strdup(rq->arena, (kamak_str){compact, compact_len});
-        rq->method = kamak_arena_strdup(rq->arena, method);
+        rq->params = kamak__arena_strdup(rq->arena, (kamak_str){compact, compact_len});
+        rq->method = kamak__arena_strdup(rq->arena, method);
         st = rq->params.ptr != NULL && rq->method.ptr != NULL ? KAMAK_OK : KAMAK_ERR_NO_MEMORY;
     }
     kamak__free(c->alloc, compact);
@@ -1455,7 +1462,7 @@ static void start_initialize(kamak_client *c)
                                     kamak_json_mut_string(b, c->legacy_version));
         if (st == KAMAK_OK) {
             st = kamak_json_mut_obj_put(b, params, KAMAK_STR("capabilities"),
-                                        kamak_json_mut_parse(b, c->caps));
+                                        kamak_json_mut_parse(b, c->caps, NULL));
         }
         if (st == KAMAK_OK) {
             st = put_client_info(c, b, params, KAMAK_STR("clientInfo"));
@@ -1668,7 +1675,7 @@ static kamak_status start_simple(kamak_client *c, const char *method, const char
                                     kamak_json_mut_string(b, value));
     }
     if (st == KAMAK_OK && obj_key != NULL && obj_text.len != 0) {
-        kamak_json_mut *v = kamak_json_mut_parse(b, obj_text);
+        kamak_json_mut *v = kamak_json_mut_parse(b, obj_text, NULL);
         st = kamak_json_mut_type_of(v) == KAMAK_JSON_OBJECT
                  ? kamak_json_mut_obj_put(b, params, kamak_str_from_cstr(obj_key), v)
                  : not_an_object(b, v);
@@ -1820,7 +1827,7 @@ kamak_status kamak_client_complete(kamak_client *c, bool prompt, kamak_str ref, 
         st = kamak_json_mut_obj_put(b, params, KAMAK_STR("argument"), arg);
     }
     if (st == KAMAK_OK && context_arguments.len != 0) {
-        kamak_json_mut *args = kamak_json_mut_parse(b, context_arguments);
+        kamak_json_mut *args = kamak_json_mut_parse(b, context_arguments, NULL);
         kamak_json_mut *ctx = kamak_json_mut_object(b);
         st = kamak_json_mut_type_of(args) == KAMAK_JSON_OBJECT
                  ? kamak_json_mut_obj_put(b, ctx, KAMAK_STR("arguments"), args)
@@ -2118,8 +2125,8 @@ static bool was_asked(const kamak_client_request *rq, kamak_str key)
 
 static bool note_asked(kamak_client_request *rq, kamak_str key)
 {
-    kamak__asked *a = kamak_arena_alloc(rq->arena, sizeof *a, 0);
-    kamak_str copy = kamak_arena_strdup(rq->arena, key);
+    kamak__asked *a = kamak__arena_alloc(rq->arena, sizeof *a, 0);
+    kamak_str copy = kamak__arena_strdup(rq->arena, key);
     if (a == NULL || copy.ptr == NULL) {
         return false;
     }
@@ -2255,7 +2262,7 @@ static kamak_status start_task_rq(kamak_client_request *owner, const char *metho
                                     kamak_json_mut_string(b, owner->task_id));
         if (st == KAMAK_OK && responses.len != 0) {
             st = kamak_json_mut_obj_put(b, params, KAMAK_STR("inputResponses"),
-                                        kamak_json_mut_parse(b, responses));
+                                        kamak_json_mut_parse(b, responses, NULL));
         }
         if (st == KAMAK_OK) {
             st = kamak_json_mut_write(b, params, c->alloc, &text, &len);
@@ -2583,7 +2590,7 @@ static void task_created(kamak_client_request *rq, kamak_json_doc *doc, const ka
         finish(rq, KAMAK_ERR_PROTOCOL);
         return;
     }
-    rq->task_id = kamak_arena_strdup(rq->arena, id);
+    rq->task_id = kamak__arena_strdup(rq->arena, id);
     if (rq->task_id.ptr == NULL) {
         kamak_json_doc_free(doc);
         finish(rq, KAMAK_ERR_NO_MEMORY);
@@ -2965,7 +2972,7 @@ static kamak_status reply_to_server(kamak_client *c, const kamak_json *id, kamak
     KAMAK__TRY(kamak_json_builder_create(c->alloc, &b));
     kamak_json_mut *msg;
     if (result.ptr != NULL) {
-        kamak_json_mut *r = kamak_json_mut_parse(b, result);
+        kamak_json_mut *r = kamak_json_mut_parse(b, result, NULL);
         msg = kamak_json_mut_type_of(r) == KAMAK_JSON_OBJECT ? kamak__rpc_result(b, id, r) : NULL;
     } else {
         msg = kamak__rpc_error(b, id, code, message, NULL);

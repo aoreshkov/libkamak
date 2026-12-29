@@ -50,29 +50,31 @@ typedef enum kamak_json_type {
     KAMAK_JSON_OBJECT = 6
 } kamak_json_type;
 
-/** Resource limits applied by kamak_json_parse(). */
+/** Resource limits applied by kamak_json_parse(). For no limit, set the member's largest value. */
 typedef struct kamak_json_limits {
-    uint32_t struct_size;       /**< sizeof(kamak_json_limits); set by #KAMAK_JSON_LIMITS_INIT. */
-    uint32_t max_depth;         /**< Maximum nesting of arrays/objects. Default 64. */
-    size_t max_input_bytes;     /**< Maximum document size. Default 4 MiB. */
-    size_t max_string_bytes;    /**< Maximum decoded length of one string or key. Default 1 MiB. */
-    size_t max_container_items; /**< Maximum elements of one array or members of one object. Default
+    uint32_t struct_size;       /**< sizeof(kamak_json_limits); set by the INIT macro. */
+    uint32_t max_depth;         /**< Maximum nesting of arrays/objects. 0: 64. */
+    size_t max_input_bytes;     /**< Maximum document size. 0: 4 MiB. */
+    size_t max_string_bytes;    /**< Maximum decoded length of one string or key. 0: 1 MiB. */
+    size_t max_container_items; /**< Maximum elements of one array or members of one object. 0:
                                    100000. */
     bool allow_duplicate_keys; /**< Accept repeated member names (first one wins). Default false. */
 } kamak_json_limits;
 
-/** Default limits, suitable for MCP messages received from untrusted peers. */
-#define KAMAK_JSON_LIMITS_INIT                                                                     \
-    {(uint32_t)sizeof(kamak_json_limits),                                                          \
-     64u,                                                                                          \
-     (size_t)4 * 1024 * 1024,                                                                      \
-     (size_t)1024 * 1024,                                                                          \
-     (size_t)100000,                                                                               \
-     false}
+/**
+ * Initializes an ::kamak_json_limits with its defaults, suitable for MCP messages received from
+ * untrusted peers.
+ */
+#define KAMAK_JSON_LIMITS_INIT KAMAK_STRUCT_INIT(kamak_json_limits)
 
-/** Details of a parse failure. */
+/**
+ * Details of a parse failure. Initialize it with #KAMAK_JSON_ERROR_INIT before passing it to a
+ * function: one that returns a status refuses a smaller `struct_size` with
+ * #KAMAK_ERR_INVALID_ARGUMENT, and none writes to such a struct. It can be used again as it is.
+ */
 typedef struct kamak_json_error {
-    kamak_status status; /**< Same value kamak_json_parse() returned. */
+    uint32_t struct_size; /**< sizeof(kamak_json_error); set by the INIT macro. */
+    kamak_status status;  /**< Same value kamak_json_parse() returned. */
     /**
      * Byte offset in the input where the problem was detected. For a string or container over a
      * limit, where it starts; for a repeated member name, where its object starts. 0 for errors
@@ -81,6 +83,9 @@ typedef struct kamak_json_error {
     size_t offset;
     char message[96]; /**< NUL-terminated English description. */
 } kamak_json_error;
+
+/** Initializes an ::kamak_json_error, with status #KAMAK_OK and an empty message. */
+#define KAMAK_JSON_ERROR_INIT KAMAK_STRUCT_INIT(kamak_json_error)
 
 /* ------------------------------------------------------------------------- */
 /* Reading                                                                   */
@@ -95,7 +100,7 @@ typedef struct kamak_json kamak_json;         /**< A value inside an ::kamak_jso
  *
  * @param data   The JSON text.
  * @param len    Its length in bytes.
- * @param limits NULL selects #KAMAK_JSON_LIMITS_INIT.
+ * @param limits NULL selects the defaults.
  * @param alloc  Allocator for the document; must outlive it. NULL for the default.
  * @param out    Receives the document on success; set to NULL on failure.
  * @param err    Optional; filled on failure.
@@ -216,22 +221,19 @@ KAMAK_API kamak_json_mut *kamak_json_mut_object(kamak_json_builder *b);
 /** Deep-copies an immutable value into the builder. */
 KAMAK_API kamak_json_mut *kamak_json_mut_copy(kamak_json_builder *b, const kamak_json *v);
 
-/** Parses @p text with default limits and copies the result into the builder. */
-KAMAK_API kamak_json_mut *kamak_json_mut_parse(kamak_json_builder *b, kamak_str text);
-
 /**
- * Like kamak_json_mut_parse(), with explicit limits.
+ * Parses @p text and copies the result into the builder.
  *
  * @param b      The builder that owns the result.
  * @param text   The JSON text.
- * @param limits NULL selects #KAMAK_JSON_LIMITS_INIT.
+ * @param limits NULL selects the defaults.
  * @return The value, or NULL with the error recorded in @p b: KAMAK_ERR_PARSE,
  *         KAMAK_ERR_INVALID_UTF8, KAMAK_ERR_LIMIT_EXCEEDED, KAMAK_ERR_DUPLICATE_KEY,
  *         KAMAK_ERR_NO_MEMORY, KAMAK_ERR_INVALID_ARGUMENT, or KAMAK_ERR_UNSUPPORTED if
  *         @p limits comes from a newer libkamak.
  */
-KAMAK_API kamak_json_mut *kamak_json_mut_parse_ex(kamak_json_builder *b, kamak_str text,
-                                                  const kamak_json_limits *limits);
+KAMAK_API kamak_json_mut *kamak_json_mut_parse(kamak_json_builder *b, kamak_str text,
+                                               const kamak_json_limits *limits);
 
 /**
  * A value that serialises as exactly @p text, whitespace and escapes included. Use it to
@@ -256,7 +258,7 @@ KAMAK_API kamak_json_mut *kamak_json_mut_parse_ex(kamak_json_builder *b, kamak_s
  *
  * @param b      The builder that owns the result.
  * @param text   One JSON value.
- * @param limits NULL selects #KAMAK_JSON_LIMITS_INIT.
+ * @param limits NULL selects the defaults.
  * @return The value, or NULL with the error recorded in @p b: KAMAK_ERR_PARSE,
  *         KAMAK_ERR_INVALID_UTF8, KAMAK_ERR_LIMIT_EXCEEDED, KAMAK_ERR_DUPLICATE_KEY,
  *         KAMAK_ERR_NO_MEMORY, KAMAK_ERR_INVALID_ARGUMENT, or KAMAK_ERR_UNSUPPORTED if
@@ -349,7 +351,7 @@ typedef enum kamak_json_partial_state {
 /**
  * Creates an empty accumulator.
  *
- * @param limits NULL selects #KAMAK_JSON_LIMITS_INIT. Copied.
+ * @param limits NULL selects the defaults. Copied.
  * @param alloc  Allocator for the accumulator and the documents it returns; must outlive them.
  *               NULL for the default.
  * @param out    Receives the accumulator; set to NULL on failure.

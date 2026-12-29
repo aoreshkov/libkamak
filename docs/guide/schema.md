@@ -18,7 +18,7 @@ the document can be freed right away:
 static kamak_status compile_schema(kamak_str text, kamak_schema **out)
 {
     kamak_json_doc *doc = NULL;
-    kamak_json_error err;
+    kamak_json_error err = KAMAK_JSON_ERROR_INIT;
     kamak_status st = kamak_json_parse(text.ptr, text.len, NULL, NULL, &doc, &err);
     if (st == KAMAK_OK) {
         st = kamak_schema_compile(kamak_json_doc_root(doc), NULL /* defaults */, NULL, out, &err);

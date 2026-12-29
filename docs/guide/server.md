@@ -159,7 +159,7 @@ static kamak_status current_conditions(kamak_call *call, void *user)
     /* A link the client can follow with resources/read. */
     kamak_json_mut *link = kamak_json_mut_parse(
         b, KAMAK_STR("{\"type\":\"resource_link\",\"uri\":\"weather://stations/42\","
-                   "\"name\":\"station-42\",\"mimeType\":\"application/json\"}"));
+                   "\"name\":\"station-42\",\"mimeType\":\"application/json\"}"), NULL);
     if (st == KAMAK_OK) {
         st = kamak_call_add_content(call, link); /* a NULL from a failed builder is reported here */
     }
@@ -479,7 +479,7 @@ static kamak_status with_meta(kamak_call *call, void *user)
 {
     (void)user;
     kamak_json_builder *b = kamak_call_builder(call);
-    kamak_json_mut *meta = kamak_json_mut_parse(b, KAMAK_STR("{\"com.example/region\":\"eu-west\"}"));
+    kamak_json_mut *meta = kamak_json_mut_parse(b, KAMAK_STR("{\"com.example/region\":\"eu-west\"}"), NULL);
     kamak_status st = kamak_call_set_result_field(call, KAMAK_STR("_meta"), meta);
     return st != KAMAK_OK ? st : kamak_call_add_text(call, KAMAK_STR("done"));
 }

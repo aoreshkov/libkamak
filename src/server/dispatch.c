@@ -2040,7 +2040,7 @@ static void batch_done(void *ctx)
 static void batch_message(kamak_server *srv, batch *b, const kamak_json *message,
                           const kamak_inbound *in)
 {
-    kamak_sink sink = {batch_send, batch_done, b};
+    kamak_sink sink = {(uint32_t)sizeof(kamak_sink), batch_send, batch_done, b};
     exchange ex = {srv, NULL, &sink, NULL, NULL, false, false};
     /* Of the messages that are lost for want of memory, only requests are answered. */
     kamak__rpc_msg msg;
@@ -2057,7 +2057,7 @@ static void batch_message(kamak_server *srv, batch *b, const kamak_json *message
     char *text = NULL;
     size_t len = 0;
     kamak_json_doc *doc = NULL;
-    kamak_json_error jerr = {KAMAK_OK, 0, ""};
+    kamak_json_error jerr = KAMAK_JSON_ERROR_INIT;
     kamak_status st = kamak_json_write(message, srv->alloc, &text, &len);
     if (st == KAMAK_OK) {
         kamak_json_limits limits = srv->limits;
@@ -2127,9 +2127,11 @@ kamak_status kamak_server_dispatch(kamak_server *srv, const kamak_inbound *in,
                                    const kamak_sink *sink)
 {
     if (srv == NULL || kamak__atomic_load(&srv->started) == 0 ||
-        !KAMAK__OPTS_VALID(in, kamak_inbound) || sink == NULL || sink->send == NULL) {
+        !KAMAK__OPTS_VALID(in, kamak_inbound)) {
         return KAMAK__OPTS_ERROR(in, kamak_inbound);
     }
+    kamak_sink to = KAMAK_SINK_INIT;
+    KAMAK__TRY(kamak__sink_resolve(sink, &to));
     /* Only the struct_size bytes the caller has are read; later fields read as zero. */
     kamak_inbound full = KAMAK_INBOUND_INIT;
     memcpy(&full, in, in->struct_size);
@@ -2140,13 +2142,13 @@ kamak_status kamak_server_dispatch(kamak_server *srv, const kamak_inbound *in,
         (in->scopes.ptr == NULL && in->scopes.len != 0)) {
         return KAMAK_ERR_INVALID_ARGUMENT;
     }
-    exchange ex = {srv, NULL, sink, NULL, NULL, false, false};
+    exchange ex = {srv, NULL, &to, NULL, NULL, false, false};
     if (kamak_json_builder_create(srv->alloc, &ex.b) != KAMAK_OK) {
         return KAMAK_ERR_NO_MEMORY;
     }
 
     kamak_json_doc *doc = NULL;
-    kamak_json_error jerr;
+    kamak_json_error jerr = KAMAK_JSON_ERROR_INIT;
     kamak_status st =
         kamak_json_parse(in->message.ptr, in->message.len, &srv->limits, srv->alloc, &doc, &jerr);
     kamak_status result = KAMAK_OK;

@@ -112,7 +112,7 @@ static kamak_status send_msg(kamak_server *srv, kamak_conn *conn, cap *c, const 
     in.http = headers != NULL;
     in.headers = headers;
     in.header_count = n;
-    kamak_sink sink = {cap_send, cap_done, c};
+    kamak_sink sink = {(uint32_t)sizeof(kamak_sink), cap_send, cap_done, c};
     return kamak_server_dispatch(srv, &in, &sink);
 }
 
@@ -204,7 +204,7 @@ UTEST(subscriptions, connection_close_ends_without_final_message)
     in.message = KAMAK_STR("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\","
                            "\"params\":{\"requestId\":7}}");
     in.conn = conn;
-    kamak_sink sink = {cap_send, cap_done, &c};
+    kamak_sink sink = {(uint32_t)sizeof(kamak_sink), cap_send, cap_done, &c};
     size_t before = c.count;
     EXPECT_EQ(KAMAK_OK, kamak_server_dispatch(srv, &in, &sink));
     EXPECT_EQ((size_t)1, c2.done);

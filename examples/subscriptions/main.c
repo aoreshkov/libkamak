@@ -101,7 +101,9 @@ int main(void)
         return 1;
     }
     kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
-    kamak_status st = kamak_memory_transport_create(srv, true, &tr);
+    kamak_memory_transport_options mo = KAMAK_MEMORY_TRANSPORT_OPTIONS_INIT;
+    mo.http = true;
+    kamak_status st = kamak_memory_transport_create(srv, &mo, &tr);
     kamak_client *c = NULL;
     if (st == KAMAK_OK) {
         kamak_client_options o = KAMAK_CLIENT_OPTIONS_INIT;

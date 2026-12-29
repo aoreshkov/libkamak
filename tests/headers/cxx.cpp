@@ -40,18 +40,22 @@ int main()
     CHECK_SIZE(kamak_client_transport, KAMAK_CLIENT_TRANSPORT_INIT);
     CHECK_SIZE(kamak_client_options, KAMAK_CLIENT_OPTIONS_INIT);
     CHECK_SIZE(kamak_client_request_options, KAMAK_CLIENT_REQUEST_OPTIONS_INIT);
-    CHECK_SIZE(kamak_http_options, KAMAK_HTTP_OPTIONS_INIT);
+    CHECK_SIZE(kamak_http_endpoint_options, KAMAK_HTTP_ENDPOINT_OPTIONS_INIT);
     CHECK_SIZE(kamak_http_request, KAMAK_HTTP_REQUEST_INIT);
     CHECK_SIZE(kamak_http_server_options, KAMAK_HTTP_SERVER_OPTIONS_INIT);
     CHECK_SIZE(kamak_http_client_options, KAMAK_HTTP_CLIENT_OPTIONS_INIT);
     CHECK_SIZE(kamak_http_agent_options, KAMAK_HTTP_AGENT_OPTIONS_INIT);
-    CHECK_SIZE(kamak_http_callbacks, KAMAK_HTTP_CALLBACKS_INIT);
+    CHECK_SIZE(kamak_http_transfer_callbacks, KAMAK_HTTP_TRANSFER_CALLBACKS_INIT);
     CHECK_SIZE(kamak_http_transfer_options, KAMAK_HTTP_TRANSFER_OPTIONS_INIT);
+    CHECK_SIZE(kamak_http_responder, KAMAK_HTTP_RESPONDER_INIT);
+    CHECK_SIZE(kamak_json_error, KAMAK_JSON_ERROR_INIT);
     CHECK_SIZE(kamak_json_limits, KAMAK_JSON_LIMITS_INIT);
+    CHECK_SIZE(kamak_memory_transport_options, KAMAK_MEMORY_TRANSPORT_OPTIONS_INIT);
     CHECK_SIZE(kamak_oauth_client_options, KAMAK_OAUTH_CLIENT_OPTIONS_INIT);
     CHECK_SIZE(kamak_oauth_loopback_options, KAMAK_OAUTH_LOOPBACK_OPTIONS_INIT);
     CHECK_SIZE(kamak_schema_options, KAMAK_SCHEMA_OPTIONS_INIT);
     CHECK_SIZE(kamak_server_options, KAMAK_SERVER_OPTIONS_INIT);
+    CHECK_SIZE(kamak_sink, KAMAK_SINK_INIT);
     CHECK_SIZE(kamak_sse_options, KAMAK_SSE_OPTIONS_INIT);
     CHECK_SIZE(kamak_tool_def, KAMAK_TOOL_DEF_INIT);
     CHECK_SIZE(kamak_resource_def, KAMAK_RESOURCE_DEF_INIT);
@@ -69,15 +73,15 @@ int main()
     kamak_stdio_client_options so = KAMAK_STDIO_CLIENT_OPTIONS_INIT;
     CHECK(so.read_fd == -1 && so.write_fd == -1 && so.argv == nullptr);
     kamak_json_limits lim = KAMAK_JSON_LIMITS_INIT;
-    CHECK(lim.max_depth == 64 && lim.max_input_bytes == 4u * 1024 * 1024 &&
-          lim.max_string_bytes == 1024u * 1024 && lim.max_container_items == 100000 &&
-          !lim.allow_duplicate_keys);
+    CHECK(lim.max_depth == 0 && lim.max_input_bytes == 0 && lim.max_string_bytes == 0 &&
+          lim.max_container_items == 0 && !lim.allow_duplicate_keys);
+    kamak_json_error je = KAMAK_JSON_ERROR_INIT;
+    CHECK(je.status == KAMAK_OK && je.offset == 0 && je.message[0] == '\0');
     kamak_server_options o = KAMAK_SERVER_OPTIONS_INIT;
-    CHECK(o.limits == nullptr && o.page_size == 100 && o.state_ttl_ms == 600000u &&
-          o.max_input_rounds == 8 && o.max_input_requests == 16 &&
-          o.max_state_bytes == 16u * 1024 && o.subscribe_check == nullptr &&
-          !o.validate_tool_arguments && o.tool_schema_options == nullptr &&
-          o.on_warning == nullptr && o.warning_user == nullptr);
+    CHECK(o.limits == nullptr && o.page_size == 0 && o.state_ttl_ms == 0 &&
+          o.max_input_rounds == 0 && o.max_input_requests == 0 && o.max_state_bytes == 0 &&
+          o.subscribe_check == nullptr && !o.validate_tool_arguments &&
+          o.tool_schema_options == nullptr && o.on_warning == nullptr && o.warning_user == nullptr);
     kamak_client_options co = KAMAK_CLIENT_OPTIONS_INIT;
     CHECK(co.limits == nullptr && co.allocator == nullptr && !co.validate_structured_content &&
           co.output_schema_options == nullptr);

@@ -448,8 +448,8 @@ kamak_status kamak_http_transfer_start(kamak_http_agent *a,
         (o.body.len != 0 && o.body.ptr == NULL) || !http_url(o.url)) {
         return KAMAK_ERR_INVALID_ARGUMENT;
     }
-    if (!KAMAK__OPTS_VALID(o.callbacks, kamak_http_callbacks)) {
-        return KAMAK__OPTS_ERROR(o.callbacks, kamak_http_callbacks);
+    if (!KAMAK__OPTS_VALID(o.callbacks, kamak_http_transfer_callbacks)) {
+        return KAMAK__OPTS_ERROR(o.callbacks, kamak_http_transfer_callbacks);
     }
     bool has_body = o.body.ptr != NULL;
     const char *method = o.method != NULL ? o.method : has_body ? "POST" : "GET";
@@ -519,7 +519,7 @@ void kamak__http_transfer_abandon(kamak_http_transfer *r)
     if (r == NULL || r->done) {
         return;
     }
-    r->resp.cb = (kamak_http_callbacks)KAMAK_HTTP_CALLBACKS_INIT; /* no on_done */
+    r->resp.cb = (kamak_http_transfer_callbacks)KAMAK_HTTP_TRANSFER_CALLBACKS_INIT; /* no on_done */
     kamak_http_transfer_cancel(r);
 }
 

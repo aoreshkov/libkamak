@@ -128,7 +128,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     s.max_body = small ? SMALL_BODY : KAMAK__HTTP_DEFAULT_MAX_BODY;
     s.stop_at = (flags & 4) != 0 ? 3 : 0;
     kamak__buf_init(&s.body, NULL, 0);
-    kamak_http_callbacks cb = KAMAK_HTTP_CALLBACKS_INIT;
+    kamak_http_transfer_callbacks cb = KAMAK_HTTP_TRANSFER_CALLBACKS_INIT;
     cb.on_response = on_response;
     cb.on_data = on_data;
     cb.on_event = on_event;

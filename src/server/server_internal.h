@@ -40,7 +40,7 @@ typedef enum kamak__method {
    shared by the catalogs that contain it. */
 typedef struct kamak__entry {
     kamak__atomic refs;
-    kamak_arena *arena;          /* key, required argument names, header parameter paths */
+    kamak__arena *arena;         /* key, required argument names, header parameter paths */
     kamak_str key;               /* name, URI or URI template */
     kamak_json_doc *desc;        /* the descriptor sent in list results */
     kamak_json_doc *legacy_desc; /* the one for session-based revisions if it differs, or NULL */
@@ -158,7 +158,7 @@ struct kamak_session {
 
 struct kamak_server {
     const kamak_allocator *alloc;
-    kamak_arena *arena;        /* server-lifetime copies */
+    kamak__arena *arena;       /* server-lifetime copies */
     kamak_server_options opts; /* opts.limits points at limits */
     kamak_json_limits limits;
     kamak_str *versions; /* stateless revisions, preferred first */
@@ -222,8 +222,8 @@ struct kamak__sub {
     kamak_sink sink;
     kamak_json_doc *doc; /* owns id */
     const kamak_json *id;
-    kamak_arena *arena; /* uris */
-    kamak_str *uris;    /* honored resourceSubscriptions */
+    kamak__arena *arena; /* uris */
+    kamak_str *uris;     /* honored resourceSubscriptions */
     size_t uri_count;
     kamak__sub_task *tasks; /* honored taskIds, in arena */
     size_t task_count;
@@ -314,7 +314,7 @@ struct kamak_call {
     /* resource templates */
     kamak__uri_var vars[KAMAK__URITEMPLATE_MAX_VARS];
     size_t var_count;
-    kamak_arena *arena; /* lazily created: decoded URI variables */
+    kamak__arena *arena; /* lazily created: decoded URI variables */
     /* progress */
     double last_progress;
     /* completion */
@@ -371,6 +371,8 @@ KAMAK__HIDDEN kamak_status kamak__params_check(const kamak_server *srv, const ka
                                                const kamak_json *params, kamak__buf *msg);
 
 /* call.c */
+/* Copies the struct_size bytes of the application's sink; later members keep their defaults. */
+KAMAK__HIDDEN kamak_status kamak__sink_resolve(const kamak_sink *in, kamak_sink *out);
 KAMAK__HIDDEN kamak_status kamak__call_new(kamak_server *srv, const kamak_sink *sink,
                                            kamak_call **out);
 /* Prepares a call for its handler's next multi round-trip round: the state set
