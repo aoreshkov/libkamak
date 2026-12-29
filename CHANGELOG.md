@@ -8,7 +8,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-28
+## [0.3.0] - 2026-12-29
 
 Lets servers add extensions and methods of their own, and fixes many defects in the transports, the
 client, the OAuth client and the schema validator. The MCP protocol revisions supported are the
