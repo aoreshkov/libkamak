@@ -1,4 +1,4 @@
 sources:
-  "0.2.0":
-    url: "https://github.com/aoreshkov/libkamak/releases/download/v0.2.0/libkamak-0.2.0.tar.gz"
-    sha256: "d583fff5717b69030b42387df06f48bcfc31c4d382f1846532be4bdcbc7fb848"
+  "0.3.0":
+    url: "https://github.com/aoreshkov/libkamak/releases/download/v0.3.0/libkamak-0.3.0.tar.gz"
+    sha256: "374cc36e3ec76e82b7f744bfe7833ed526702929da4733a060bf6940460bca36"

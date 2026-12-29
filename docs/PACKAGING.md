@@ -13,7 +13,7 @@ Windows. Both build against their package manager's yyjson. To use them from a c
 
 ```sh
 vcpkg install 'libkamak[http-client]' --overlay-ports=packaging/vcpkg/ports
-conan create packaging/conan/recipes/libkamak/all --version 0.2.0 --build=missing
+conan create packaging/conan/recipes/libkamak/all --version 0.3.0 --build=missing
 ```
 
 - **vcpkg:** the HTTP client is the feature `http-client`, off by default. The triplet chooses a

@@ -1,7 +1,7 @@
 vcpkg_download_distfile(ARCHIVE
     URLS "https://github.com/aoreshkov/libkamak/releases/download/v${VERSION}/libkamak-${VERSION}.tar.gz"
     FILENAME "libkamak-${VERSION}.tar.gz"
-    SHA512 22f285eace26ffedaa08061ccff73be59c47fd6f7e79b094b0ec62c552dabe3ad692dd4968f2f0ae87a1feb9a458d2e21b58086735b4730376a7e9244cc8bda8
+    SHA512 dfa525305ca1e71fae5704d36a6aa145db168abcd5507ad498735b78a9dec0a43a9e80d68e6523ca5bfeab53e0b8aec1e80c74669af3f6d5830fd7fe76650809
 )
 vcpkg_extract_source_archive(SOURCE_PATH ARCHIVE "${ARCHIVE}")
 
