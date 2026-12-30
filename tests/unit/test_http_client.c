@@ -39,6 +39,8 @@ UTEST(http_client, unavailable_without_libcurl)
 #  include <curl/curl.h>
 
 #  include "ext_loop.h"
+#  include "http_client_internal.h"
+#  include "test_alloc.h"
 
 #  if !defined(_WIN32)
 #    include <arpa/inet.h>
@@ -526,20 +528,27 @@ typedef struct fake {
     char last_event_id[64]; /* the Last-Event-ID of the latest GET; written before gets grows */
     atomic_int armed;       /* the broken tools/call stream was sent */
     /* More behaviors, set between fake_init() and fake_run(). */
-    const char *long_sid;  /* the id of the first session, instead of s1 */
-    int polls;             /* tools/call: this many streams with a new event id and no message */
-    bool chatty;           /* those streams have a message, and `retry: 0` */
-    bool retry_once;       /* only the first listen stream has a `retry` */
-    atomic_llong last_get; /* when the latest GET was answered (monotonic ms) */
-    atomic_llong get_gap;  /* the time between the last two */
-    bool empty_listen;     /* each GET without Last-Event-ID: a stream that ends at once */
-    int asks;              /* the first GET: a stream with this many pings; POSTs of their
-                              answers get no response */
-    bool keep_open;        /* tools/call: the response on a stream the server leaves open */
-    atomic_int long_ids;   /* requests with long_sid */
-    atomic_int answers;    /* answers to pings received */
-    atomic_int closed;     /* the client closed the stream left open */
-    CURLM *other;          /* configure_fail adds the armed easy handle here */
+    const char *long_sid;    /* the id of the first session, instead of s1 */
+    int polls;               /* tools/call: this many streams with a new event id and no message */
+    bool chatty;             /* those streams have a message, and `retry: 0` */
+    bool retry_once;         /* only the first listen stream has a `retry` */
+    atomic_llong last_get;   /* when the latest GET was answered (monotonic ms) */
+    atomic_llong get_gap;    /* the time between the last two */
+    bool empty_listen;       /* each GET without Last-Event-ID: a stream that ends at once */
+    int asks;                /* the first GET: a stream with this many pings; POSTs of their
+                                answers get no response */
+    bool keep_open;          /* tools/call: the response on a stream the server leaves open */
+    const char *call_stream; /* tools/call: this stream, closed before the result */
+    const char *const *resumes; /* what the GETs resuming it get: a stream, or NULL for one with
+                                   the result; the last one again and again */
+    int resume_count;
+    int resume_status;   /* they are refused with this status instead; 0: no */
+    int listen_status;   /* every GET without Last-Event-ID gets this status; 0: no */
+    atomic_int resumed;  /* those GETs answered */
+    atomic_int long_ids; /* requests with long_sid */
+    atomic_int answers;  /* answers to pings received */
+    atomic_int closed;   /* the client closed the stream left open */
+    CURLM *other;        /* configure_fail adds the armed easy handle here */
     int failed_adds;
     char req[16384];
 } fake;
@@ -662,6 +671,22 @@ static void serve_fake(void *arg)
         bool stale = atomic_load(&f->expired) && strcmp(sid, "s1") == 0;
         if (strncmp(f->req, "GET ", 4) == 0) {
             header_value(f->req, "\r\nLast-Event-ID: ", f->last_event_id, sizeof f->last_event_id);
+            if (f->call_stream != NULL && f->last_event_id[0] != '\0') {
+                int i = atomic_load(&f->resumed);
+                i = i < f->resume_count ? i : f->resume_count - 1;
+                (void)snprintf(body, sizeof body,
+                               "id: end\ndata: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{}}\n\n",
+                               call_id);
+                atomic_fetch_add(&f->resumed, 1);
+                if (f->resume_status != 0) {
+                    reply(s, f->resume_status, "", "text/plain", "");
+                } else {
+                    reply(s, 200, "", "text/event-stream",
+                          f->resumes[i] != NULL ? f->resumes[i] : body);
+                }
+                tclose(s);
+                continue;
+            }
             if (f->polls != 0 && f->last_event_id[0] != '\0') {
                 /* The call's stream, continued: no message until the last one. */
                 polled++;
@@ -688,6 +713,8 @@ static void serve_fake(void *arg)
                     atomic_store(&f->expired, 1);
                 }
                 reply(s, f->bad_status, "", "text/plain", "");
+            } else if (f->listen_status != 0) {
+                reply(s, f->listen_status, "", "text/plain", "");
             } else if (f->empty_listen) {
                 reply(s, 200, "", "text/event-stream", "retry: 1\n\n");
             } else if (f->asks != 0 && streams == 0) {
@@ -730,6 +757,9 @@ static void serve_fake(void *arg)
         } else if (f->break_call && strstr(f->req, "\"method\":\"tools/call\"") != NULL) {
             atomic_store(&f->armed, 1);
             reply(s, 200, "", "text/event-stream", "id: e1\nretry: 1\ndata: " NOTE "\n\n");
+        } else if (f->call_stream != NULL && strstr(f->req, "\"method\":\"tools/call\"") != NULL) {
+            memcpy(call_id, id, sizeof call_id);
+            reply(s, 200, "", "text/event-stream", f->call_stream);
         } else if (f->polls != 0 && strstr(f->req, "\"method\":\"tools/call\"") != NULL) {
             memcpy(call_id, id, sizeof call_id);
             reply(s, 200, "", "text/event-stream", "id: p0\nretry: 1\ndata:\n\n");
@@ -844,7 +874,9 @@ static void configure_fail(void *user, void *easy)
     }
 }
 
-static kamak_client *fake_client(fake *f, uint32_t connect_timeout_ms, bool fail_armed)
+/* @p alloc: the transport's allocator. NULL if out of memory. */
+static kamak_client *fake_client_alloc(fake *f, uint32_t connect_timeout_ms, bool fail_armed,
+                                       const kamak_allocator *alloc)
 {
     char url[64];
     (void)snprintf(url, sizeof url, "http://127.0.0.1:%u/mcp", (unsigned)f->port);
@@ -856,7 +888,7 @@ static kamak_client *fake_client(fake *f, uint32_t connect_timeout_ms, bool fail
         ho.user = f;
     }
     kamak_client_transport tr = KAMAK_CLIENT_TRANSPORT_INIT;
-    if (kamak_http_client_transport_create(&ho, &tr) != KAMAK_OK) {
+    if (kamak__http_client_transport_create(&ho, alloc, &tr) != KAMAK_OK) {
         return NULL;
     }
     static const kamak_str legacy[] = {
@@ -869,6 +901,11 @@ static kamak_client *fake_client(fake *f, uint32_t connect_timeout_ms, bool fail
     o.version_count = 1;
     kamak_client *c = NULL;
     return kamak_client_create(&o, &tr, &c) == KAMAK_OK ? c : NULL;
+}
+
+static kamak_client *fake_client(fake *f, uint32_t connect_timeout_ms, bool fail_armed)
+{
+    return fake_client_alloc(f, connect_timeout_ms, fail_armed, kamak_allocator_default());
 }
 
 UTEST(http_client, session_stream_resumes_after_last_event_id)
@@ -1182,6 +1219,237 @@ UTEST(http_client, failed_resume_ends_its_exchange)
     kamak_client_destroy(c);
     fake_stop(f);
     (void)curl_multi_cleanup(f->other);
+}
+
+/* ---- The pace of reconnections, and memory running out ----------------------------------- */
+
+/* Polls until no transfer runs any more and @p count has reached @p want, so that the client only
+   waits for a timer. Returns the milliseconds until it is due, or -1. */
+static int wait_for_timer(kamak_client *c, const atomic_int *count, int want)
+{
+    uint64_t until = kamak__os_mono_ms() + 10000;
+    while (kamak__os_mono_ms() < until) {
+        if (kamak_client_poll(c, 5) != KAMAK_OK) {
+            return -1;
+        }
+        kamak_poll_fd fds[8];
+        size_t n = 0;
+        int wait = 0;
+        if (kamak_client_poll_fds(c, fds, 8, &n, &wait) != KAMAK_OK) {
+            return -1;
+        }
+        if (atomic_load(count) >= want && n == 0 && wait > 0) {
+            return wait;
+        }
+    }
+    return -1;
+}
+
+/* Starts a call on the scripted server; the test ends it. */
+static kamak_client_request *call_x(kamak_client *c)
+{
+    kamak_client_request *rq = NULL;
+    return kamak_client_call_tool(c, KAMAK_STR("x"), KAMAK_STR(""), NULL, &rq) == KAMAK_OK ? rq
+                                                                                           : NULL;
+}
+
+UTEST(http_client, a_resumption_waits_as_long_as_the_server_asked)
+{
+    /* The resumed stream asks for a longer time than the first one. */
+    static const char *const resumes[] = {"id: b\nretry: 3000\ndata: " NOTE "\n\n"};
+    fake *f = fake_init();
+    ASSERT_TRUE(f != NULL);
+    f->call_stream = "id: a\nretry: 300\ndata: " NOTE "\n\n";
+    f->resumes = resumes;
+    f->resume_count = 1;
+    ASSERT_TRUE(fake_run(f));
+    kamak_client *c = fake_client(f, 2000, false);
+    ASSERT_TRUE(c != NULL);
+    ASSERT_TRUE(ping_ok(c));
+    uint64_t start = kamak__os_mono_ms();
+    kamak_client_request *rq = call_x(c);
+    ASSERT_TRUE(rq != NULL);
+    int wait = wait_for_timer(c, &f->resumed, 1);
+    EXPECT_GE(kamak__os_mono_ms() - start, (uint64_t)300);
+    EXPECT_GT(wait, 1000); /* neither the time asked for before nor the default */
+    EXPECT_LE(wait, 3000);
+    EXPECT_STREQ("a", f->last_event_id);
+    /* A request cancelled meanwhile is not resumed. */
+    kamak_client_request_cancel(rq);
+    kamak_client_request_free(rq);
+    EXPECT_TRUE(ping_ok(c));
+    EXPECT_EQ(1, atomic_load(&f->resumed));
+    kamak_client_destroy(c);
+    fake_stop(f);
+}
+
+UTEST(http_client, a_resumption_keeps_the_time_asked_for_before)
+{
+    static const char *const resumes[] = {"id: b\ndata: " NOTE "\n\n"}; /* no `retry` */
+    fake *f = fake_init();
+    ASSERT_TRUE(f != NULL);
+    f->call_stream = "id: a\nretry: 200\ndata: " NOTE "\n\n";
+    f->resumes = resumes;
+    f->resume_count = 1;
+    ASSERT_TRUE(fake_run(f));
+    kamak_client *c = fake_client(f, 2000, false);
+    ASSERT_TRUE(c != NULL);
+    ASSERT_TRUE(ping_ok(c));
+    kamak_client_request *rq = call_x(c);
+    ASSERT_TRUE(rq != NULL);
+    int wait = wait_for_timer(c, &f->resumed, 1);
+    EXPECT_GT(wait, 0);
+    EXPECT_LE(wait, 200); /* not the default */
+    kamak_client_request_free(rq);
+    kamak_client_destroy(c);
+    fake_stop(f);
+}
+
+UTEST(http_client, a_resumption_waits_a_second_by_default)
+{
+    static const char *const resumes[] = {NULL};
+    fake *f = fake_init();
+    ASSERT_TRUE(f != NULL);
+    f->call_stream = "id: a\ndata: " NOTE "\n\n";
+    f->resumes = resumes;
+    f->resume_count = 1;
+    ASSERT_TRUE(fake_run(f));
+    kamak_client *c = fake_client(f, 2000, false);
+    ASSERT_TRUE(c != NULL);
+    ASSERT_TRUE(ping_ok(c));
+    uint64_t start = kamak__os_mono_ms();
+    kamak_client_request *rq = call_x(c);
+    ASSERT_TRUE(rq != NULL);
+    EXPECT_EQ(KAMAK_OK, kamak_client_wait(rq));
+    EXPECT_GE(kamak__os_mono_ms() - start, (uint64_t)1000);
+    EXPECT_EQ(1, atomic_load(&f->resumed));
+    kamak_client_request_free(rq);
+    kamak_client_destroy(c);
+    fake_stop(f);
+}
+
+UTEST(http_client, resumptions_without_progress_are_bounded)
+{
+    static const char *const resumes[] = {"retry: 1\n\n"}; /* neither a message nor an id */
+    fake *f = fake_init();
+    ASSERT_TRUE(f != NULL);
+    f->call_stream = "id: a\nretry: 1\ndata: " NOTE "\n\n";
+    f->resumes = resumes;
+    f->resume_count = 1;
+    ASSERT_TRUE(fake_run(f));
+    kamak_client *c = fake_client(f, 2000, false);
+    ASSERT_TRUE(c != NULL);
+    ASSERT_TRUE(ping_ok(c));
+    kamak_client_request *rq = call_x(c);
+    ASSERT_TRUE(rq != NULL);
+    EXPECT_EQ(KAMAK_ERR_IO, kamak_client_wait(rq));
+    EXPECT_EQ(17, atomic_load(&f->resumed)); /* the first one follows a message */
+    EXPECT_STREQ("a", f->last_event_id);
+    kamak_client_request_free(rq);
+    kamak_client_destroy(c);
+    fake_stop(f);
+}
+
+UTEST(http_client, a_refused_resumption_ends_its_request)
+{
+    static const int statuses[] = {400, 405, 500};
+    static const char *const resumes[] = {NULL};
+    for (size_t i = 0; i < sizeof statuses / sizeof statuses[0]; i++) {
+        fake *f = fake_init();
+        ASSERT_TRUE(f != NULL);
+        f->call_stream = "id: a\nretry: 1\ndata: " NOTE "\n\n";
+        f->resumes = resumes;
+        f->resume_count = 1;
+        f->resume_status = statuses[i];
+        ASSERT_TRUE(fake_run(f));
+        kamak_client *c = fake_client(f, 2000, false);
+        ASSERT_TRUE(c != NULL);
+        ASSERT_TRUE(ping_ok(c));
+        kamak_client_request *rq = call_x(c);
+        ASSERT_TRUE(rq != NULL);
+        EXPECT_EQ(KAMAK_ERR_IO, kamak_client_wait(rq));
+        EXPECT_EQ(1, atomic_load(&f->resumed));
+        kamak_client_request_free(rq);
+        EXPECT_TRUE(ping_ok(c)); /* the session goes on */
+        kamak_client_destroy(c);
+        fake_stop(f);
+    }
+}
+
+UTEST(http_client, a_failing_session_stream_is_tried_less_and_less_often)
+{
+    fake *f = fake_init();
+    ASSERT_TRUE(f != NULL);
+    f->listen_status = 503;
+    ASSERT_TRUE(fake_run(f));
+    kamak_client *c = fake_client(f, 2000, false);
+    ASSERT_TRUE(c != NULL);
+    ASSERT_TRUE(ping_ok(c));
+    int first = wait_for_timer(c, &f->gets, 1);
+    EXPECT_GT(first, 0);
+    EXPECT_LE(first, 1000);
+    int second = wait_for_timer(c, &f->gets, 2);
+    EXPECT_GE(atomic_load(&f->get_gap), 950);
+    EXPECT_GT(second, 1000);
+    EXPECT_LE(second, 2000);
+    kamak_client_destroy(c);
+    fake_stop(f);
+}
+
+/*
+ * Fails each allocation of the transport in turn, from its creation or, with @p warm, from the
+ * first one after a successful request: the request succeeds or runs out of memory, at once, and
+ * nothing leaks.
+ */
+static void sweep_oom(int *utest_result, bool warm, bool call)
+{
+    static const char *const resumes[] = {NULL};
+    fake *f = fake_init();
+    ASSERT_TRUE(f != NULL);
+    f->call_stream = "id: a\nretry: 1\ndata: " NOTE "\n\n";
+    f->resumes = resumes;
+    f->resume_count = 1;
+    ASSERT_TRUE(fake_run(f));
+    bool passed = false;
+    long n = 0;
+    for (; n < 500 && !passed; n++) {
+        test_alloc ta;
+        test_alloc_init(&ta, warm ? -1 : n);
+        kamak_status st = KAMAK_ERR_NO_MEMORY;
+        kamak_client *c = fake_client_alloc(f, 2000, false, &ta.base);
+        if (c != NULL) {
+            if (warm) {
+                ASSERT_TRUE(ping_ok(c));
+                ta.fail_at = ta.calls + n;
+            }
+            uint64_t start = kamak__os_mono_ms();
+            kamak_client_request *rq = NULL;
+            st = call ? kamak_client_call_tool(c, KAMAK_STR("x"), KAMAK_STR(""), NULL, &rq)
+                      : kamak_client_ping(c, NULL, &rq);
+            if (st == KAMAK_OK) {
+                st = kamak_client_wait(rq);
+                kamak_client_request_free(rq);
+            }
+            EXPECT_LT(kamak__os_mono_ms() - start, (uint64_t)4000); /* no lost request timed out */
+            passed = ta.failures == 0;
+            kamak_client_destroy(c);
+        }
+        EXPECT_TRUE(st == KAMAK_OK || (st == KAMAK_ERR_NO_MEMORY && ta.failures != 0));
+        EXPECT_EQ(0, (int)ta.live);
+    }
+    EXPECT_TRUE(passed);
+    EXPECT_GT(n, 10);
+    fake_stop(f);
+}
+
+UTEST(http_client, a_new_session_survives_running_out_of_memory)
+{
+    sweep_oom(utest_result, false, false);
+}
+
+UTEST(http_client, a_resumed_call_survives_running_out_of_memory)
+{
+    sweep_oom(utest_result, true, true);
 }
 
 #  if !defined(_WIN32)

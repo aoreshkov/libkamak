@@ -45,6 +45,7 @@ kamak_status kamak_http_client_transport_create(const kamak_http_client_options 
 #  include "crypto.h"
 #  include "deprecation.h"
 #  include "http_agent_internal.h"
+#  include "http_client_internal.h"
 #  include "internal.h"
 #  include "kamak/http_agent.h"
 #  include "oauth_internal.h"
@@ -1014,7 +1015,10 @@ static void finalize(hc *t, hx *x, kamak_status res, int http)
     } else if (refused) {
         st = KAMAK_ERR_UNAUTHORIZED; /* the body is no JSON-RPC message */
     } else if (!expired && x->json && x->buf.len != 0 && x->exchange != 0) {
-        queue(t, x->exchange, false, KAMAK_OK, 0, (kamak_str){x->buf.data, x->buf.len});
+        if (queue(t, x->exchange, false, KAMAK_OK, 0, (kamak_str){x->buf.data, x->buf.len}) ==
+            NULL) {
+            st = KAMAK_ERR_NO_MEMORY; /* not a server that did not answer */
+        }
     } else if (expired || (!x->sse && http != 202)) {
         /* Expired: the engine starts a new session and sends the request again.
            Otherwise neither JSON-RPC nor a stream: e.g. a proxy error page. */
@@ -1549,8 +1553,9 @@ static void h_destroy(void *ctx)
     kamak__free(t->alloc, t);
 }
 
-kamak_status kamak_http_client_transport_create(const kamak_http_client_options *options,
-                                                kamak_client_transport *out)
+kamak_status kamak__http_client_transport_create(const kamak_http_client_options *options,
+                                                 const kamak_allocator *alloc,
+                                                 kamak_client_transport *out)
 {
     if (!KAMAK__OUT_VALID(out)) {
         return KAMAK_ERR_INVALID_ARGUMENT;
@@ -1572,7 +1577,6 @@ kamak_status kamak_http_client_transport_create(const kamak_http_client_options 
     if (o.oauth != NULL && !kamak__oauth_url_secure(o.url)) {
         return KAMAK_ERR_INVALID_ARGUMENT; /* a bearer token never goes over cleartext */
     }
-    const kamak_allocator *alloc = kamak_allocator_default();
     hc *t = kamak__calloc(alloc, 1, sizeof *t);
     if (t == NULL) {
         return KAMAK_ERR_NO_MEMORY;
@@ -1614,6 +1618,12 @@ kamak_status kamak_http_client_transport_create(const kamak_http_client_options 
     tr.flags = KAMAK_CLIENT_TRANSPORT_HTTP;
     kamak__out_copy(out, &tr, sizeof tr);
     return KAMAK_OK;
+}
+
+kamak_status kamak_http_client_transport_create(const kamak_http_client_options *options,
+                                                kamak_client_transport *out)
+{
+    return kamak__http_client_transport_create(options, kamak_allocator_default(), out);
 }
 
 #endif /* KAMAK_HAS_HTTP_CLIENT */

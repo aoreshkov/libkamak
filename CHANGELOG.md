@@ -8,6 +8,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described 
 
 ## [Unreleased]
 
+### Fixed
+
+- The HTTP client reports `KAMAK_ERR_NO_MEMORY`, not `KAMAK_ERR_IO`, when memory runs out while it
+  takes in a JSON response.
+
 ## [0.4.0] - 2026-12-29
 
 Settles the API ahead of 1.0. This release breaks source and binary compatibility: programs must be
